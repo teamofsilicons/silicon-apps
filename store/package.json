@@ -24,7 +24,7 @@
     "ignore": []
   },
   "dependencies": {
-    "@teamofsilicons/silicon-ui": "0.5.0",
+    "@teamofsilicons/silicon-ui": "0.7.1",
     "lucide-react": "1.52.0",
     "next": "16.3.8",
     "react": "19.2.8",
