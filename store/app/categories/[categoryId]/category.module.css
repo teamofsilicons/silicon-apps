@@ -17,3 +17,6 @@
 .empty { margin: 0; color: var(--text-secondary); font: var(--body); letter-spacing: var(--body-tracking); }
 .empty a { color: var(--accent); }
 .more { display: flex; justify-content: center; margin-top: var(--space-block); }
+/* Under Silicon UI's PageBar the page starts the account site's 16px below it; the larger room level with the sidebar's
+   first row (--page-top, shell.module.css) is only for pages without a bar. */
+.pageBar + * { --page-top: var(--space-section); }

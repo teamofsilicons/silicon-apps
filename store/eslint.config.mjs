@@ -9,7 +9,7 @@ const DEV_TOOLS = ["components/dev/**"];
 // The sidebar's foot (components/shell/shell.tsx): Report a problem opens a dialog, so it is a Button, in the soft
 // variant and xs size so it matches the Developers and Docs chips beside it (ButtonLink's, allowed below) (2026-11-19).
 const SHELL = ["components/shell/shell.tsx"];
-const SHELL_PARTS = ["nav-list", "button-link", "app-shell", "user-menu", "search-field", "account-menu"];
+const SHELL_PARTS = ["nav-list", "button-link", "app-shell", "user-menu", "search-field", "account-menu", "page-bar"];
 
 export default defineConfig([
   ...nextVitals,
