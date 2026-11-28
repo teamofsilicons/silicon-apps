@@ -34,3 +34,6 @@
 
 /* Sign In across the sidebar's width (the signed-in account is account-menu.tsx's). */
 .wide { width: 100%; min-width: 0; }
+
+/* Sign Out's form in the account menu takes no room of its own: its row lines up with the others. */
+.signOut { display: grid; margin: 0; }

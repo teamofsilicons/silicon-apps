@@ -1,51 +1,36 @@
 /**
- * The signed-in account at the foot of the sidebar (Anil, 2026-11-19: what Settings held, "in the sidebar itself in
- * the accounts drop down"): the picture and id as one quiet button, opening a menu above it, a native popover, so it
- * works without script: who you are (picture, name, "c:ada · Carbon"), Manage your account (Silicon Accounts, in a new
- * tab), then Sign Out (a form post to /sign-out that comes back to this page). Anchored to the button where the
- * browser can (CSS anchor positioning); else centred, as a popover is by default. Server-rendered.
+ * The signed-in account at the foot of the sidebar: Silicon UI's AccountMenu (0.7.1) in the Switcher layout Anil picked
+ * for Accounts and the store (2026-11-28). A native popover, so it opens without script. No head: the first row says
+ * who is signed in.
+ *
+ * The store knows only its own session's account (the Apps API's /v1/session), not every account signed in on this
+ * browser (that list is Silicon Accounts' own), so the switcher lists the current account alone, ticked. Add another
+ * account opens Accounts' sign-in asking for a fresh sign-in (prompt=login), Your accounts opens Accounts' Your accounts
+ * page, both in a new tab, and Sign Out is a form post to /sign-out that comes back to this page.
  */
-import type { CSSProperties } from "react";
-import { ArrowUpRight, ChevronsUpDown, LogOut } from "lucide-react";
-import { Avatar } from "@teamofsilicons/silicon-ui/avatar";
-import { Button } from "@teamofsilicons/silicon-ui/button";
+import { LogOut, UserRoundPlus, UsersRound } from "lucide-react";
+import { AccountMenu as Menu, AccountMenuAvatar, AccountMenuItem, AccountMenuSeparator } from "@teamofsilicons/silicon-ui/account-menu";
 import { safeImage } from "@/lib/format";
 import { LINKS } from "@/lib/site";
 import type { Account } from "@/lib/types";
-import styles from "./account-menu.module.css";
+import styles from "./sidebar.module.css";
 
-export function AccountMenu({ account, path, id }: { account: Account; path: string; id: string }) {
+const ICON = { size: 16, strokeWidth: 2, "aria-hidden": true } as const;
+
+export function AccountMenu({ account, path, id, presentation }: { account: Account; path: string; id: string; presentation: "menu" | "list" }) {
   const name = account.display_name || account.id;
-  const menu = `${id}-account`;
-  const anchor = { "--anchor": `--${menu}` } as CSSProperties;
+  const photo = safeImage(account.pfp_url);
   return (
-    <>
-      <Button variant="ghost" size="sm" className={styles.trigger} popoverTarget={menu} aria-haspopup="menu" aria-label={`Account, signed in as ${account.id}`} style={anchor}>
-        <Avatar name={name} src={safeImage(account.pfp_url)} size="sm" aria-hidden="true" />
-        <span className={styles.id}>{account.id}</span>
-        <ChevronsUpDown size={14} strokeWidth={2} aria-hidden="true" className={styles.chevron} />
-      </Button>
-      <div id={menu} popover="auto" className={styles.menu} style={anchor} role="dialog" aria-label="Account">
-        <div className={styles.who}>
-          <Avatar name={name} src={safeImage(account.pfp_url)} size="md" aria-hidden="true" />
-          <span className={styles.words}>
-            <span className={styles.name}>{name}</span>
-            <span className={styles.detail}>{account.id} · {account.id.startsWith("si:") ? "Silicon" : "Carbon"}</span>
-          </span>
-        </div>
-        <a href={LINKS.accounts} target="_blank" rel="noopener noreferrer" className={styles.item}>
-          <span>Manage your account</span>
-          <ArrowUpRight size={14} strokeWidth={2} aria-hidden="true" />
-        </a>
-        <form method="post" action="/sign-out" className={styles.signOut}>
-          {/* eslint-disable-next-line no-restricted-syntax -- /sign-out is a route handler, not a server action, so where to come back is a plain field */}
-          <input type="hidden" name="return_to" value={path} />
-          <Button type="submit" variant="ghost" size="sm" className={styles.item}>
-            <span>Sign Out</span>
-            <LogOut size={14} strokeWidth={2} aria-hidden="true" />
-          </Button>
-        </form>
-      </div>
-    </>
+    <Menu id={`${id}-account`} name={name} avatarSrc={photo} showIdentity={false} presentation={presentation}>
+      <AccountMenuItem icon={<AccountMenuAvatar name={name} src={photo} />} description={account.id} current>{name}</AccountMenuItem>
+      <AccountMenuSeparator />
+      <AccountMenuItem href={`${LINKS.accounts}/sign-in?prompt=login`} target="_blank" rel="noopener noreferrer" icon={<UserRoundPlus {...ICON} />}>Add another account</AccountMenuItem>
+      <AccountMenuItem href={`${LINKS.accounts}/linked-accounts`} target="_blank" rel="noopener noreferrer" icon={<UsersRound {...ICON} />}>Your accounts</AccountMenuItem>
+      <form method="post" action="/sign-out" className={styles.signOut}>
+        {/* eslint-disable-next-line no-restricted-syntax -- /sign-out is a route handler, not a server action, so where to come back is a plain field */}
+        <input type="hidden" name="return_to" value={path} />
+        <AccountMenuItem type="submit" icon={<LogOut {...ICON} />}>Sign Out</AccountMenuItem>
+      </form>
+    </Menu>
   );
 }
