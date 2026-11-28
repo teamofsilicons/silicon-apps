@@ -15,7 +15,7 @@ import { Gallery } from "@/components/gallery/gallery";
 import { AppRows } from "@/components/home/all-apps";
 import { ChoiceMenu } from "@/components/parts/choice-menu";
 import { Page } from "@/components/parts/page";
-import { PageBar } from "@/components/parts/page-bar";
+import { PageBar } from "@teamofsilicons/silicon-ui/page-bar";
 import { listAll } from "@/lib/catalog";
 import { arrange, CATEGORIES, CATEGORY_SORTS, CATEGORY_SYSTEMS, findCategory, type CategorySort } from "@/lib/categories";
 import { pageMetadata } from "@/lib/seo";
@@ -77,7 +77,7 @@ export default async function CategoryPage({ params, searchParams }: Props) {
 
   return (
     <div>
-      <PageBar parent={{ label: "All Apps", href: "/apps" }} title={category.title} />
+      <PageBar className={styles.pageBar} parent={{ label: "All Apps", href: "/apps" }} title={category.title} />
       <Page wide>
         <header className={styles.intro}>
           {GRADIENT.has(category.id) ? (
