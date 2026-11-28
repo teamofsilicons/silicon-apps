@@ -9,6 +9,7 @@ const DEV_TOOLS = ["components/dev/**"];
 // The sidebar's foot (components/shell/shell.tsx): Report a problem opens a dialog, so it is a Button, in the soft
 // variant and xs size so it matches the Developers and Docs chips beside it (ButtonLink's, allowed below) (2026-11-19).
 const SHELL = ["components/shell/shell.tsx"];
+const SHELL_PARTS = ["nav-list", "button-link", "app-shell", "user-menu", "search-field"];
 
 export default defineConfig([
   ...nextVitals,
@@ -22,8 +23,9 @@ export default defineConfig([
   // Silicon UI's guardrails, as on the account site: no raw <button>, <input>, <select>, <textarea> or <dialog>, no
   // borrowed component CSS, no local component copies (CSS tokens are checked by silicon-ui-check in `pnpm lint`).
   // nav-list: the sidebar (the account site's, experimental in 0.4). button-link: its soft variant for the sidebar's
-  // chips, as the account site and Silicon Starter have them.
-  ...siliconUi({ allowExperimental: ["nav-list", "button-link"], ignores: [...DEV_TOOLS, ...SHELL] }),
-  ...siliconUi({ allowExperimental: ["nav-list", "button", "button-link"], files: SHELL }),
-  ...siliconUi({ allowExperimental: ["nav-list", "button", "button-link", "segmented-control"], files: DEV_TOOLS }),
+  // chips, as the account site and Silicon Starter have them. app-shell, user-menu and search-field: the frame, the
+  // account row and the sidebar's search (Silicon UI 0.7.0, experimental).
+  ...siliconUi({ allowExperimental: [...SHELL_PARTS], ignores: [...DEV_TOOLS, ...SHELL] }),
+  ...siliconUi({ allowExperimental: [...SHELL_PARTS, "button"], files: SHELL }),
+  ...siliconUi({ allowExperimental: [...SHELL_PARTS, "button", "segmented-control"], files: DEV_TOOLS }),
 ]);

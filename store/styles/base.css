@@ -95,29 +95,9 @@ hr { height: 1px; margin: 0; border: 0; background: var(--border); }
 [data-results] { transition: opacity var(--duration-fast) var(--ease-standard); }
 :root[data-busy] [data-results] { opacity: .45; pointer-events: none; }
 
-/* Skip link (the shell's first Tab stop): invisible until keyboard focus reaches it. A squircle
-   ([data-sq]): its corners come from --sq-r and its fill from --sq-fill, never border-radius. A skip link without
-   data-sq (write <SkipLink>) has square corners. */
-.skip-link {
-  position: fixed;
-  top: 12px;
-  left: 12px;
-  z-index: 200;
-  padding: var(--space-2) var(--space-4);
-  --sq-r: var(--radius-control);
-  --sq-fill: var(--foreground);
-  background: var(--sq-fill);
-  color: var(--background);
-  font-size: var(--text-sm);
-  text-decoration: none;
-  transform: translateY(-160%);
-  transition: transform var(--duration-standard) var(--ease-enter);
-}
-.skip-link:focus-visible { transform: none; color: var(--background); }
 
 @media (prefers-reduced-motion: reduce) {
   body { transition: none; }
-  .skip-link { transition: none; }
 }
 
 /* A value named in a dialog's copy (an id, an email, a date) is bold: the label weight in --foreground, so it stands

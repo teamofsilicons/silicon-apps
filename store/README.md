@@ -147,18 +147,17 @@ Organizations are:
   (display, h1, h2, h3, body, label, small, caption, hint, each with its `-tracking`), compact spacing and controls (32,
   36, 40), a neutral #FCFCFC page, near-black ink and the blue accent. Light only. Change it with the account site,
   never per screen. `styles/base.css` and `styles/squircle.css` (the native half only) are the account site's too.
-- **Shell** (`components/shell`, 2026-11-14): the account site's. From 900px there is no top bar: the sidebar and
-  the page (a white box that scrolls on its own) fill the window's height, and the sidebar is the account site's in its
-  inset form: the wordmark "Team of Silicons **Apps**" at its head, search under it (a plain GET form to `/`, so Enter
-  searches without script), the section list (NavList: Home, more as pages are designed), then at its foot the profile
-  across its width (the signed-in account, which opens Settings, or Sign In) over a hairline, and Developers and Docs
-  as small grey chips under it. A page without a page bar starts level with the sidebar's search field (`--page-top`).
-  The sidebar's width can be changed (2026-11-17, `sidebar-resize.tsx`, the account site's handle): drag the page box's
-  left edge, where a grip forms on hover, and it snaps between 200, 248 and 296px; arrow keys step, Home and End jump,
-  a double-click goes back to 248, and the choice is remembered in this browser (`store.sidebar-step`). It needs
-  script, so the handle only appears once script runs; without it the sidebar stays at 248px.
-  Under 900px a top bar holds the mark and the menu button, which opens the same sidebar as a native popover sheet,
-  and pages start 24px under it.
+- **Shell** (`components/shell`, 2026-11-14; on Silicon UI 0.7.0's AppShell since 2026-11-28): the account site's.
+  From 900px there is no top bar: the sidebar and the page box (AppShell's: 14px squircle, the only thing that
+  scrolls) fill the window's height. The sidebar: the wordmark "Team of Silicons **Apps**" at its head, search under it
+  (SearchField with `hideLabel` in a plain GET form to `/`, so Enter searches without script; a content search, not a
+  command palette), the section list (NavList: Home, All Apps, then the categories), then at its foot the profile
+  across its width (the signed-in account, which opens the account menu, a native popover, or Sign In) over a
+  hairline, and Developers, Docs and Report a problem as small grey chips under it. A page without a page bar starts
+  level with the sidebar's search field (`--page-top`, `sidebar.module.css`). AppShell steps the sidebar's width
+  between 200, 248 and 296px by dragging the page box's left edge, remembered in this browser (`store.sidebar-step`);
+  without script the sidebar stays at 248px. Under 900px a top bar holds the mark and the menu button, which opens
+  the same sidebar as a sheet from the bottom (a native popover until script runs), and pages start 24px under it.
 - **Page parts** (`components/parts`, kept for the pages to come): the account site's page column (`Page`, 896px, or
   `wide` across 1120px), page bar, sections and rows, and Starter's Box.
 - **Guardrails** (`pnpm lint`): Silicon UI's ESLint rules (no raw `<button>`, `<input>`, `<select>`, `<textarea>` or
