@@ -22,18 +22,26 @@
 .shell form[role="search"] { --search-field-border: var(--page-line); }
 
 /* The sections and the categories, a block apart, as the sidebar's own gap. */
-.sections { display: grid; gap: var(--space-block); }
+.sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-block); }
 /* As the account site: the section icons at 18px and labels at --text-base (16px), not NavList's 16px and 14px (a
    tolerated reach into its rows until Silicon UI has a size option). */
 .sections nav svg { width: 18px; height: 18px; }
 .sections nav a { font-size: var(--text-base); }
 /* The categories under a small label (the account site's sidebar has no second group, so this follows its section
    titles' caption role). */
-.group { display: grid; gap: var(--space-tight); }
+.group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-tight); }
 .groupLabel { padding-inline: var(--space-related); color: var(--text-secondary); font: var(--caption); letter-spacing: var(--caption-tracking); text-transform: uppercase; }
+/* In the rail the label keeps its height, so the icons under it stay put, and a hairline across it marks the group, as
+   NavList draws a section's heading there. */
+.groupLabel { position: relative; }
+.shell [data-place][data-rail] .groupLabel { overflow: hidden; color: transparent; white-space: nowrap; }
+.shell [data-place][data-rail] .groupLabel::after { content: ""; position: absolute; top: 50%; right: var(--space-tight); left: var(--space-tight); height: 1px; background: var(--border-subtle); }
 
 /* Sign In across the sidebar's width (the signed-in account is account-menu.tsx's). */
 .wide { width: 100%; min-width: 0; }
+/* In the rail Sign In keeps its room but is hidden, as AppShell hides the other sites there: Silicon UI has no folded
+   form for a sign-in button yet (the signed-in AccountMenu folds to its photo). Unfolding shows it again. */
+.shell [data-place][data-rail] .wide { visibility: hidden; }
 
 /* Sign Out's form in the account menu takes no room of its own: its row lines up with the others. */
 .signOut { display: grid; margin: 0; }

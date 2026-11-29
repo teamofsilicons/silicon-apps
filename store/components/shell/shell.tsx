@@ -1,7 +1,8 @@
 /**
- * The store's frame: Silicon UI's AppShell (0.7.0), the account site's shell. From 900px, the full-height sidebar beside
- * the page box (the only thing that scrolls), its width in three steps by dragging the box's left edge (remembered in
- * this browser); under 900px, a top bar with the wordmark and a menu button that opens the same sidebar in a sheet
+ * The store's frame: Silicon UI's AppShell (0.8.0), the account site's shell. From 900px, the full-height sidebar beside
+ * the page box (the only thing that scrolls), its width in three steps by dragging the box's left edge; dragged narrower
+ * than the first step, or with ⌘B (Ctrl B elsewhere), it folds into the rail, its icons alone with the words in a tip
+ * (the docs site's sidebar, 2026-11-29); both remembered in this browser. Under 900px, a top bar with the wordmark and a menu button that opens the same sidebar in a sheet
  * from the bottom (a native popover until script runs, so it works without script).
  *
  * The sidebar: the wordmark, then search (a plain GET form to the home page, so Enter searches with or without script:
@@ -48,6 +49,15 @@ function Brand() {
   );
 }
 
+/** The mark alone, for the rail's head: the same link home. */
+function BrandMark() {
+  return (
+    <a href="/" data-sq="surface" className={styles.brand} aria-label="Team of Silicons Apps, home">
+      <span className={styles.brandMark} aria-hidden="true"><BrandGlyph /></span>
+    </a>
+  );
+}
+
 function Sections({ path }: { path: string }) {
   const pathname = path.split("?")[0];
   return (
@@ -75,6 +85,8 @@ export function Shell({ path, account, children }: { path: string; account: Acco
       <AppShell
         className={styles.shell}
         brand={<Brand />}
+        brandMark={<BrandMark />}
+        rail
         search={
           <form method="get" action="/" role="search" aria-label="Search apps">
             <SearchInput defaultValue={queryOf(path)} />
