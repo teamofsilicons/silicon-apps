@@ -27,7 +27,7 @@ export function categorize(apps: App[]): FilledCategory[] {
   const placed = new Map(CATEGORIES.flatMap(c => c.apps.map(id => [id, c.id] as const)));
   for (const app of apps) {
     if (placed.has(app.app_id)) continue;
-    const category = CATEGORIES.find(c => app.tags.some(tag => tag.toLowerCase() === c.id));
+    const category = CATEGORIES.find(c => c.id !== "essentials" && app.tags.some(tag => tag.toLowerCase() === c.id));
     if (category) placed.set(app.app_id, category.id);
   }
   const ranked = (list: App[]) => [...list].sort((a, b) => byLevel(a, b) || b.installs - a.installs);

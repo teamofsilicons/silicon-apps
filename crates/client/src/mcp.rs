@@ -51,7 +51,13 @@ fn runtime_path(state: &LocalState, runtime: &Installed, server: &str) -> Result
         "A signed production silicon-mcp from {server} is required."
     );
     let root = state.root.join("installed").join(RUNTIME);
-    let manifest = package::validate_directory(&root)
+    let report = package::validate_directory(&root);
+    ensure!(
+        report.valid,
+        "Reinstall silicon-mcp to repair its package: {}",
+        report.errors.join(", ")
+    );
+    let manifest = report
         .manifest
         .context("Reinstall silicon-mcp to repair its manifest")?;
     // A production promotion can rename the release without repacking
@@ -93,6 +99,7 @@ pub(crate) async fn ensure_runtime(
         if existing.release_id == latest.release.id
             && existing.sha256 == latest.package.sha256
             && existing.signature_key_id.is_some()
+            && runtime_path(state, existing, &existing.server).is_ok()
         {
             return Ok(existing.clone());
         }
@@ -433,9 +440,9 @@ pub(crate) fn retire(state: &LocalState, item: &Installed) -> Result<()> {
     let binding = item.mcp.as_ref().context("Missing MCP binding")?;
     let home = profile(state, binding);
     if home.exists() {
-        let _guard = profile_lock(&home)?;
+        let guard = profile_lock(&home)?;
         checked(managed(state, &home, &manager(&home))?.args(["uninstall", &item.app_id]))?;
-        drop(_guard);
+        drop(guard);
         fs::remove_dir_all(&home)?;
     }
     Ok(())

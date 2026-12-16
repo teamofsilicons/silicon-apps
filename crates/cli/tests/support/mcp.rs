@@ -95,12 +95,24 @@ impl Fixture {
         .await;
     }
 
-    fn archive(&self, name: &str, version: &str, script: &str) -> PathBuf {
+    fn archive(&self, name: &str, version: &str) -> PathBuf {
         let src = self.work.path().join(format!("{name}-{version}"));
         fs::create_dir(&src).unwrap();
         let target = package::current_target().unwrap();
-        fs::write(src.join("apps.yaml"), format!("app_id: {name}\nversion: {version}\ncommand: {name}\ntargets:\n  {target}:\n    binary: {name}\n")).unwrap();
-        fs::write(src.join(name), script.replace("@VERSION@", version)).unwrap();
+        let binary = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        fs::write(src.join("apps.yaml"), format!("app_id: {name}\nversion: {version}\ncommand: {name}\ntargets:\n  {target}:\n    binary: {binary}\n")).unwrap();
+        // Produce actual native executables, including on Windows where a
+        // script cannot stand in for the .exe started by the MCP manager.
+        let result = std::process::Command::new("rustc")
+            .args(["--edition=2024", "-Cstrip=symbols"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/runtime_fixture.rs"))
+            .env("FIXTURE_NAME", name)
+            .env("FIXTURE_VERSION", version)
+            .arg("-o")
+            .arg(src.join(binary))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
         let path = src.with_extension("tgz");
         fs::write(&path, package::pack_directory(&src).unwrap()).unwrap();
         path
@@ -116,7 +128,15 @@ impl Fixture {
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        let out = Command::new(command)
+        #[cfg(unix)]
+        let mut program = Command::new(command);
+        #[cfg(windows)]
+        let mut program = {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.args(["/D", "/C", command]);
+            cmd
+        };
+        let out = program
             .args(args)
             .env("PATH", path)
             .env("APPS_TOKEN", "must-not-reach-runtime")
@@ -130,23 +150,6 @@ impl Fixture {
 
 const RUNTIME: &str = "silicon-mcp";
 const APP: &str = "paperdesk";
-const STUB: &str = r#"#!/bin/sh
-set -eu
-test -z "${APPS_TOKEN:-}" || exit 9
-cd "$SILICON_MCP_HOME"
-case "$(basename "$0")" in
-  paperdesk) printf '@VERSION@ <%s> <%s>\n' "$1" "$2"; exit 0;;
-esac
-case "$1" in
-  install) test "$3" = --tools-only; test "$4" = --no-mount; mkdir bin; cp "$0" bin/silicon-mcp;;
-  installed) echo '[{"server":"paperdesk","command":"paperdesk","enabled":false}]';;
-  mount) ln -s silicon-mcp "bin/$2";;
-  unmount|uninstall) rm -f "bin/$2";;
-  auth) echo "$2 $3";;
-  *) exit 2;;
-esac
-"#;
-
 async fn setup(real: Option<&Path>) -> Fixture {
     let work = tempfile::tempdir().unwrap();
     fs::create_dir(work.path().join("home with spaces")).unwrap();
@@ -165,7 +168,7 @@ async fn setup(real: Option<&Path>) -> Fixture {
     f.create(RUNTIME).await;
     let path = real
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| f.archive(RUNTIME, "0.1.1", STUB));
+        .unwrap_or_else(|| f.archive(RUNTIME, "0.1.1"));
     f.release(RUNTIME, "0.1.1", &path).await;
     f.run(&["publish", RUNTIME]).await;
     f.create(APP).await;
@@ -228,9 +231,9 @@ async fn mcp_only_then_dual_with_updates_and_review() {
     assert_eq!(status.stdout, b"status paperdesk\n");
     run_err(&mut f.cli(false), &["uninstall", RUNTIME]).await;
     let old = install["installed"]["mcp"]["profile"].clone();
-    let native = f.archive(APP, "1.0.0", "#!/bin/sh\necho native\n");
+    let native = f.archive(APP, "1.0.0");
     f.release(APP, "1.0.0", &native).await;
-    f.release(RUNTIME, "0.1.2", &f.archive(RUNTIME, "0.1.2", STUB))
+    f.release(RUNTIME, "0.1.2", &f.archive(RUNTIME, "0.1.2"))
         .await;
     let update = f.run(&["update"]).await;
     assert_eq!(update["items"][0]["variant"], "mcp", "{update}");
@@ -271,7 +274,11 @@ async fn mcp_only_then_dual_with_updates_and_review() {
         "0.1.2 <--help> <x>\n"
     );
     f.run(&["uninstall", APP]).await;
-    assert!(!f.bin().join(APP).exists());
+    assert!(
+        !f.bin()
+            .join(if cfg!(windows) { "paperdesk.cmd" } else { APP })
+            .exists()
+    );
     f.run(&["uninstall", RUNTIME]).await;
 }
 
@@ -309,6 +316,14 @@ async fn published_mcp_command() {
         result.lines().take(8).collect::<Vec<_>>().join("\n")
     );
     f.run(&["uninstall", APP]).await;
-    assert!(!f.bin().join(alias).exists());
+    assert!(
+        !f.bin()
+            .join(if cfg!(windows) {
+                "paperdesk1.cmd"
+            } else {
+                alias
+            })
+            .exists()
+    );
     assert_eq!(fs::read_to_string(f.bin().join(APP)).unwrap(), "preserve");
 }

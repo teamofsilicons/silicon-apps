@@ -7,7 +7,6 @@ use silicon_apps_server::{AppState, config::Config, router};
 use std::{fs, path::Path};
 use tokio::process::Command;
 
-#[cfg(unix)]
 #[path = "support/mcp.rs"]
 mod mcp;
 
