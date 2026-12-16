@@ -310,7 +310,10 @@ impl Client {
     ) -> Result<Value> {
         let mut params = vec![("q", query.to_owned()), ("mine", mine.to_string())];
         if let Some(n) = minimum {
-            ensure!((1..=6).contains(&n), "min_level must be 1 through 6");
+            ensure!(
+                package::SILICON_FRIENDLY_LEVELS.contains(&n),
+                "min_level must be 1 through 3"
+            );
             params.push(("min_level", n.to_string()));
         }
         if private {

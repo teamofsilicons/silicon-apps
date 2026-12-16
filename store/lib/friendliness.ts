@@ -1,16 +1,16 @@
 import type { App } from "./types";
 
 export const LEVELS = [
-  "Discoverable", "Scriptable", "Silicon sign-in", "Scoped access", "Reliable workflows", "Full support",
+  "Discoverable", "Scriptable", "Silicon sign-in",
 ] as const;
 
 export const LEVEL_OPTIONS = [
-  { value: "", label: "All levels" },
-  ...LEVELS.map((name, index) => ({ value: String(index + 1), label: `L${index + 1}${index < 5 ? "+" : ""} · ${name}` })),
+  { value: "", label: "All apps" },
+  ...LEVELS.map((name, index) => ({ value: String(index + 1), label: `L${index + 1}${index + 1 < LEVELS.length ? "+" : ""} · ${name}` })),
 ];
 
 export function minimumLevel(value?: string) {
-  return value && /^[1-6]$/.test(value) ? value : "";
+  return value && LEVEL_OPTIONS.some(option => option.value === value) ? value : "";
 }
 
 export function byLevel(a: App, b: App) {

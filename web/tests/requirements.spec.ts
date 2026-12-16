@@ -123,16 +123,16 @@ test("review CRUD keeps one review per immutable account and updates visible tot
 test("the level filter and MCP details work for a listing without a native release", async ({ page }) => {
   await mock(page, false, {
     published: true,
-    silicon_friendly_level: 5,
+    silicon_friendly_level: 3,
     mcp: { id: "revision", endpoint: { url: "https://tools.example.org/mcp", oauth: true } },
     mcp_targets: ["macos-aarch64"],
   });
   await page.goto("/store?q=productivity");
-  const filtered = page.waitForRequest(request => new URL(request.url()).searchParams.get("min_level") === "4");
-  await page.getByLabel("Silicon Friendly").selectOption("4");
+  const filtered = page.waitForRequest(request => new URL(request.url()).searchParams.get("min_level") === "2");
+  await page.getByLabel("Silicon Friendly").selectOption("2");
   expect(new URL((await filtered).url()).searchParams.get("q")).toBe("productivity");
   await page.goto("/store/test-app");
-  await expect(page.getByText("Silicon Friendly L5")).toBeVisible();
+  await expect(page.getByText("Silicon Friendly L3")).toBeVisible();
   await expect(page.getByText("silicon-apps mcp-auth test-app login")).toBeVisible();
   await expect(page.getByText(/tools\.example\.org/)).toBeVisible();
 });

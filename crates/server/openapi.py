@@ -225,7 +225,7 @@ op("GET","/v1/me","getMe","Get the signed-in account","Accounts","The account be
 op("GET","/v1/targets","getTargets","Get target populations","Catalog","Supported targets, how many signed-in accounts were seen on each, and whether an upload worker is configured. `targets` selects targets for `total_reach`.",{"200":ok(ref("TargetPopulation"))},parameters_=[{"name":"targets","in":"query","required":False,"description":"Comma-separated targets to count reach for.","schema":{"type":"string"}}],errors=("Unauthorized","RateLimited"))
 
 # App-wide MCP endpoint and independent team review
-level = {"type":"integer","minimum":1,"maximum":6}
+level = {"type":"integer","minimum":1,"maximum":3}
 schemas["McpEndpoint"] = obj({"url":{"type":"string","format":"uri","pattern":"^https://","maxLength":2048},"oauth":B},["url"],extra=False)
 schemas["McpListing"] = obj({"id":S,"endpoint":ref("McpEndpoint")},["id","endpoint"])
 schemas["FriendlinessRequest"] = obj({"id":S,"requested_at":S,"reason":S},["id","requested_at","reason"])
@@ -240,7 +240,7 @@ op("GET","/v1/apps","searchApps","Search and list apps","Catalog",
    "Published apps you can see, best match first. Exact ID, name and prefix matches rank first. Other matches prefer higher Silicon Friendly levels, then match quality and rating. `mine=true` lists apps you author, drafts included.",
    {"200":ok(ref("AppPage"))},
    parameters_=[
-     {"name":"min_level","in":"query","required":False,"description":"Minimum reviewed Silicon Friendly level, inclusive.","schema":level},
+     {"name":"min_level","in":"query","required":False,"description":"Minimum Silicon Friendly level, inclusive. Omit to include apps without a badge.","schema":level},
      {"name":"q","in":"query","required":False,"description":"Search text over IDs, names, tags and descriptions, with typo tolerance. Up to 512 bytes. Tags are matched only through q; there is no separate tag filter.","schema":{"type":"string","maxLength":512}},
      {"name":"target","in":"query","required":False,"description":"Apps supporting the target through a package or Silicon MCP.","schema":{"type":"string","enum":TARGETS}},
      {"name":"visibility","in":"query","required":False,"description":"`private` needs sign-in and lists private apps shared with you.","schema":{"type":"string","enum":["public","private"]}},

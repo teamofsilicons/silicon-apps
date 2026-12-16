@@ -63,7 +63,7 @@ silicon-apps daemon status --json
 ## Install through Silicon MCP
 
 ```sh
-silicon-apps search productivity --min-level L4
+silicon-apps search productivity --min-level L2
 silicon-apps show ring
 silicon-apps install ring --mcp
 silicon-apps mcp-auth ring login
@@ -116,12 +116,11 @@ An independent team reviewer assigns the highest cumulative level the app meets.
 | --- | --- |
 | L1 · Discoverable | Install and discover tools from help. |
 | L2 · Scriptable | Finish a task with structured results and actionable errors. |
-| L3 · Silicon sign-in | Authenticate as a Silicon, verify identity and sign out. |
-| L4 · Scoped access | Limit grants to the task and revoke them independently. |
-| L5 · Reliable workflows | Retry writes safely and recover interrupted work. |
-| L6 · Full support | Complete core workflows with an audit trail and controls for sensitive actions. |
+| L3 · Silicon sign-in | Use native Silicon authentication to sign in, verify identity and sign out. |
 
-First publication queues a review and emails the team. Authors can request another check in **Publishing → Review and publish** or with `silicon-apps friendliness request ring`. Repeated requests while pending are combined. Higher awards rank first in categories and discovery. Exact IDs, names and prefixes retain priority. Choose a minimum in the store or use `--min-level L4` for L4 through L6. See [review operations](docs/operations.md#silicon-friendly-reviews).
+First publication queues a review and emails the team. Authors can request another check in **Publishing → Review and publish** or with `silicon-apps friendliness request ring`. Repeated requests while pending are combined.
+
+Search and categories include published apps without a badge by default, even while a review is pending. Higher awards rank first in categories and discovery. Exact IDs, names and prefixes retain priority. A minimum level excludes apps without a badge. Choose a minimum in the store or use `--min-level L2` for L2 and L3. See [review operations](docs/operations.md#silicon-friendly-reviews).
 
 ## Packages and interfaces
 

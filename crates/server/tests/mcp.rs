@@ -295,14 +295,14 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
             "POST",
             route,
             Some(ALICE),
-            json!({"level":6}),
+            json!({"level":3}),
             Some("test-mcp-set")
         )
         .await
         .0,
         400
     );
-    let decision = json!({"level":4,"request_id":first["id"]});
+    let decision = json!({"level":2,"request_id":first["id"]});
     for token in [ALICE, CAROL] {
         assert_eq!(
             call(
@@ -318,7 +318,7 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
             403
         );
     }
-    for n in [0, 7] {
+    for n in [0, 4, 257] {
         let bad = json!({"level":n,"request_id":first["id"]});
         assert_eq!(
             call(
@@ -365,27 +365,32 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
         "PUT",
         "/v1/friendliness/zebra",
         BOB,
-        json!({"request_id":zebra["id"],"level":6}),
+        json!({"request_id":zebra["id"],"level":3}),
         "award",
     )
     .await;
-    let page = get(&app, "/v1/apps?q=writing&min_level=4&limit=1", None).await;
+    let page = get(&app, "/v1/apps?q=writing&min_level=2&limit=1", None).await;
     assert_eq!(page["items"][0]["app_id"], "zebra");
     assert_eq!(page["total"], 2);
     assert_eq!(
-        get(&app, "/v1/apps?q=writing&min_level=4&offset=1", None).await["items"][0]["app_id"],
+        get(&app, "/v1/apps?q=writing&min_level=2&offset=1", None).await["items"][0]["app_id"],
         "atlas"
     );
     assert_eq!(
-        get(&app, "/v1/apps?q=writing&min_level=5", None).await["total"],
+        get(&app, "/v1/apps?q=writing&min_level=3", None).await["total"],
         1
     );
+    // An app still in the queue remains discoverable, even with no award.
+    let all = get(&app, "/v1/apps?q=writing", None).await;
+    assert_eq!(all["total"], 3);
+    assert_eq!(all["items"][2]["app_id"], "beta-app");
+    assert!(all["items"][2]["silicon_friendly_level"].is_null());
     assert_eq!(
-        get(&app, "/v1/apps?q=writing", None).await["items"][2]["app_id"],
-        "beta-app"
+        get(&app, "/v1/apps?q=writing&min_level=1", None).await["total"],
+        2
     );
     assert_eq!(
-        send(&app, "GET", "/v1/apps?min_level=7", None, None, None, &[])
+        send(&app, "GET", "/v1/apps?min_level=4", None, None, None, &[])
             .await
             .status,
         400
@@ -399,7 +404,14 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
         "decline",
     )
     .await;
-    assert!(get(&app, "/v1/apps/atlas", None).await["silicon_friendly_level"].is_null());
+    // Declining a badge must not remove the published listing.
+    let declined = get(&app, "/v1/apps?q=atlas", None).await;
+    assert_eq!(declined["items"][0]["app_id"], "atlas");
+    assert!(declined["items"][0]["silicon_friendly_level"].is_null());
+    assert_eq!(
+        get(&app, "/v1/apps?q=atlas&min_level=1", None).await["total"],
+        0
+    );
     write(
         &app,
         "PUT",

@@ -238,7 +238,7 @@ Publication and review requests commit together in the existing SQLite catalog a
 
 ```sh
 silicon-apps friendliness queue
-silicon-apps friendliness decide ring --request-id REQUEST_UUID --level L4
+silicon-apps friendliness decide ring --request-id REQUEST_UUID --level L3
 # Or close a request without an award
 silicon-apps friendliness decide ring --request-id REQUEST_UUID --decline
 ```

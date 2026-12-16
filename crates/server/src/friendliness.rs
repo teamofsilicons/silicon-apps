@@ -100,16 +100,16 @@ pub fn decide(app: &mut App, reviewer: &Identity, body: &Value) -> Result<Value>
             "This review is out of date. Refresh the queue.",
         ));
     }
-    let level = match body.get("level") {
-        Some(Value::Null) => None,
-        Some(v) if v.as_u64().is_some_and(|n| (1..=6).contains(&n)) => {
-            Some(v.as_u64().unwrap() as u8)
-        }
-        _ => {
-            return Err(ApiError::bad(
-                "Supply an integer level from 1 to 6, or null for no award.",
-            ));
-        }
+    let level = match &body["level"] {
+        Value::Null => None,
+        v => Some(
+            v.as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| silicon_apps_package::SILICON_FRIENDLY_LEVELS.contains(n))
+                .ok_or_else(|| {
+                    ApiError::bad("Supply an integer level from 1 to 3, or null for no award.")
+                })?,
+        ),
     };
     let result =
         json!({"app_id":app.app_id,"request_id":request.id,"silicon_friendly_level":level});

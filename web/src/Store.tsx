@@ -39,6 +39,9 @@ import {
   date,
   safeUrl,
 } from "./ui";
+
+const friendlyLevels = ["1", "2", "3"];
+
 export function Store() {
   const { account } = useSession();
   const [params, setParams] = useSearchParams();
@@ -46,7 +49,7 @@ export function Store() {
   const [search, setSearch] = useState(query);
   const visibility = params.get("visibility") || "all";
   const [page, setPage] = useState(0);
-  const level = params.get("min_level") || "";
+  const level = friendlyLevels.find(n => n === params.get("min_level")) || "";
   function filter(key: string, value: string) {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
@@ -132,8 +135,8 @@ export function Store() {
           <label className="field-label">
             Silicon Friendly
             <select value={level} onChange={(event) => filter("min_level", event.target.value)}>
-              <option value="">All levels</option>
-              {[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={n}>L{n}{n < 6 ? " and above" : ""}</option>)}
+              <option value="">All apps</option>
+              {friendlyLevels.map((n, index) => <option key={n} value={n}>L{n}{index + 1 < friendlyLevels.length ? " and above" : ""}</option>)}
             </select>
           </label>
           <SegmentedControl

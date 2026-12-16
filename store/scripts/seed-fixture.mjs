@@ -221,7 +221,7 @@ const apps = [
 
 // Both distribution choices and an MCP-only app. The less-installed app
 // has the higher award, so popularity alone cannot pass the ranking tests.
-for (const [name, level] of [["notes", 5], ["remind", 3]]) {
+for (const [name, level] of [["notes", 3], ["remind", 2]]) {
   const entry = apps.find(a => a.app_id === name);
   entry.friendliness = { level, pending: null };
   entry.mcp = { id: randomUUID(), endpoint: { url: `https://${name}.example.com/mcp`, oauth: name === "remind" } };

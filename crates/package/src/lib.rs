@@ -34,6 +34,11 @@ pub const TARGETS: [&str; 9] = [
     "macos-x86_64",
     "macos-aarch64",
 ];
+
+/// Levels a reviewer can award and a user can request as a minimum.
+/// No badge is represented by None, outside this range.
+pub const SILICON_FRIENDLY_LEVELS: std::ops::RangeInclusive<u8> = 1..=3;
+
 /// Store listings may point at a remote server. A listing must never instruct
 /// a client to run a local program or forward one of its environment variables.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

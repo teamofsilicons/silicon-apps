@@ -601,9 +601,11 @@ impl Store {
                 .map(|v| {
                     v.parse::<u8>()
                         .ok()
-                        .filter(|level| (1..=6).contains(level))
+                        .filter(|level| {
+                            silicon_apps_package::SILICON_FRIENDLY_LEVELS.contains(level)
+                        })
                         .ok_or_else(|| {
-                            ApiError::bad("min_level must be an integer between 1 and 6.")
+                            ApiError::bad("min_level must be an integer between 1 and 3.")
                         })
                 })
                 .transpose()?;

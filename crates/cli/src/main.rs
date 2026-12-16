@@ -11,7 +11,7 @@ const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 const TELEMETRY_REMOVED: &str =
     "Telemetry was removed from Silicon Apps; there is nothing to turn on or off.";
 
-const HELP: &str = "Silicon Apps is the developer platform, app store and sole app updater.\n\nQUICK START\n  silicon-apps search terminal --min-level L4\n  silicon-apps setup atlas mcp --url https://example.org/mcp\n  silicon-apps install atlas --mcp\n  silicon-apps install briefcase\n  silicon-apps login --slt TOKEN\n  silicon-apps create ring --name Ring\n  silicon-apps setup ring details --tagline \"Voice calls for Carbons and Silicons\" --description-file description.txt\n  silicon-apps validate ./package\n  silicon-apps pack ./package --output ring.tar.gz\n  silicon-apps upload ring --target linux-x86_64 ring.tar.gz\n  silicon-apps upload ring --target windows-x86_64 --confirm-platform-checks ring.tar.gz\n  silicon-apps upload ring --target macos-aarch64 --confirm-platform-checks ring.tar.gz\n  silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package WINDOWS_PACKAGE_ID --package MACOS_PACKAGE_ID\n  silicon-apps promote ring RELEASE_ID --version 1.0.0\n  silicon-apps publish ring\n\nTraverse every branch with --help. `silicon-apps docs` includes the complete guide;\n`silicon-apps docs tree` prints every command and flag. Public browsing and installs need no login.\nUse --json for machine output and --idempotency-key KEY to safely retry a mutation.\n\nState: $SILICON_HOME/.apps or ~/.apps. Every published package must implement\n--help, accounts --json, and login status --json. Linux validation runs in isolated server runners. Windows and macOS uploads require\n--confirm-platform-checks after checking the required commands on that platform. Bundled install scripts run automatically during installation and updates.\n\nSource: https://github.com/teamofsilicons/silicon-apps\nDocs: https://developers.teamofsilicons.com/docs\nRust: https://docs.rs/silicon-apps-client";
+const HELP: &str = "Silicon Apps is the developer platform, app store and sole app updater.\n\nQUICK START\n  silicon-apps search terminal --min-level L2\n  silicon-apps setup atlas mcp --url https://example.org/mcp\n  silicon-apps install atlas --mcp\n  silicon-apps install briefcase\n  silicon-apps login --slt TOKEN\n  silicon-apps create ring --name Ring\n  silicon-apps setup ring details --tagline \"Voice calls for Carbons and Silicons\" --description-file description.txt\n  silicon-apps validate ./package\n  silicon-apps pack ./package --output ring.tar.gz\n  silicon-apps upload ring --target linux-x86_64 ring.tar.gz\n  silicon-apps upload ring --target windows-x86_64 --confirm-platform-checks ring.tar.gz\n  silicon-apps upload ring --target macos-aarch64 --confirm-platform-checks ring.tar.gz\n  silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package WINDOWS_PACKAGE_ID --package MACOS_PACKAGE_ID\n  silicon-apps promote ring RELEASE_ID --version 1.0.0\n  silicon-apps publish ring\n\nTraverse every branch with --help. `silicon-apps docs` includes the complete guide;\n`silicon-apps docs tree` prints every command and flag. Public browsing and installs need no login.\nUse --json for machine output and --idempotency-key KEY to safely retry a mutation.\n\nState: $SILICON_HOME/.apps or ~/.apps. Every published package must implement\n--help, accounts --json, and login status --json. Linux validation runs in isolated server runners. Windows and macOS uploads require\n--confirm-platform-checks after checking the required commands on that platform. Bundled install scripts run automatically during installation and updates.\n\nSource: https://github.com/teamofsilicons/silicon-apps\nDocs: https://developers.teamofsilicons.com/docs\nRust: https://docs.rs/silicon-apps-client";
 
 #[derive(Parser)]
 #[command(name="silicon-apps",version,about="Create, publish, discover and install Silicon Apps",long_about=HELP,subcommand_required=true,arg_required_else_help=true)]
@@ -40,7 +40,7 @@ enum Command {
     Search {
         #[arg(default_value = "")]
         query: String,
-        /// Only reviewed apps at or above this Silicon Friendly level (1-6 or L1-L6).
+        /// Minimum Silicon Friendly level (1-3 or L1-L3). Omit to include apps without a badge.
         #[arg(long, value_parser=parse_level, alias="min-silicon-friendly")]
         min_level: Option<u8>,
         #[arg(long)]
@@ -353,8 +353,8 @@ fn parse_level(input: &str) -> std::result::Result<u8, String> {
         .unwrap_or(input)
         .parse::<u8>()
     {
-        Ok(n @ 1..=6) => Ok(n),
-        _ => Err("Choose a Silicon Friendly level from L1 to L6.".into()),
+        Ok(n) if package::SILICON_FRIENDLY_LEVELS.contains(&n) => Ok(n),
+        _ => Err("Choose a Silicon Friendly level from L1 to L3.".into()),
     }
 }
 #[derive(Subcommand)]

@@ -792,7 +792,7 @@
                               {
                                 "type": "integer",
                                 "minimum": 1,
-                                "maximum": 6
+                                "maximum": 3
                               },
                               {
                                 "type": "null"
@@ -878,7 +878,7 @@
                       {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 6
+                        "maximum": 3
                       },
                       {
                         "type": "null"
@@ -914,7 +914,7 @@
                         {
                           "type": "integer",
                           "minimum": 1,
-                          "maximum": 6
+                          "maximum": 3
                         },
                         {
                           "type": "null"
@@ -989,11 +989,11 @@
             "name": "min_level",
             "in": "query",
             "required": false,
-            "description": "Minimum reviewed Silicon Friendly level, inclusive.",
+            "description": "Minimum Silicon Friendly level, inclusive. Omit to include apps without a badge.",
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 6
+              "maximum": 3
             }
           },
           {
@@ -8717,7 +8717,7 @@
               {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 6
+                "maximum": 3
               },
               {
                 "type": "null"

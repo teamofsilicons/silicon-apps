@@ -197,17 +197,36 @@ async fn mcp_only_then_dual_with_updates_and_review() {
             "--request-id",
             requested["id"].as_str().unwrap(),
             "--level",
-            "L4",
+            "L2",
         ],
     )
     .await;
-    let page = f.run(&["search", "--min-level", "4"]).await;
+    let all = f.run(&["search"]).await;
+    assert_eq!(all["items"].as_array().unwrap().len(), 2);
+    assert_eq!(all["items"][0]["app_id"], APP);
+    assert_eq!(all["items"][1]["app_id"], RUNTIME);
+    assert!(all["items"][1]["silicon_friendly_level"].is_null());
+    let unbadged = f.run(&["search", RUNTIME]).await;
+    assert_eq!(unbadged["items"][0]["app_id"], RUNTIME);
+    assert_eq!(
+        f.run(&["search", RUNTIME, "--min-level", "L1"]).await["total"],
+        0
+    );
+    let page = f.run(&["search", "--min-level", "2"]).await;
     assert_eq!(page["items"][0]["app_id"], APP, "{page}");
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(
-        f.run(&["search", "--min-level", "L5"]).await["items"],
+        f.run(&["search", "--min-level", "L3"]).await["items"],
         json!([])
     );
+    let invalid = f
+        .cli(false)
+        .args(["search", "--min-level", "L4"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("L1 to L3"));
     let install = f.run(&["install", APP]).await;
     assert_eq!(install["installed"]["version"], "mcp");
     assert_eq!(install["count_recorded"], true, "{install}");

@@ -293,6 +293,20 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
     let c = r.body;
     assert_eq!(c["api"]["current"], "2026-10-09");
     assert_eq!(c["targets"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        c["silicon_friendly"],
+        json!({"minimum":1, "maximum":3, "filter":"min_level"})
+    );
+    let spec: Value = serde_json::from_str(discovery::OPENAPI).unwrap();
+    let filter = spec["paths"]["/v1/apps"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "min_level")
+        .unwrap();
+    for bound in ["minimum", "maximum"] {
+        assert_eq!(filter["schema"][bound], c["silicon_friendly"][bound]);
+    }
     assert!(
         c["targets"]
             .as_array()
