@@ -20,6 +20,8 @@ import { listAll } from "@/lib/catalog";
 import { arrange, CATEGORIES, CATEGORY_SORTS, CATEGORY_SYSTEMS, findCategory, type CategorySort } from "@/lib/categories";
 import { pageMetadata } from "@/lib/seo";
 import type { App } from "@/lib/types";
+import { LevelFilter } from "@/components/parts/friendliness";
+import { minimumLevel } from "@/lib/friendliness";
 import styles from "./category.module.css";
 
 type Props = { params: Promise<{ categoryId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
@@ -51,18 +53,20 @@ export default async function CategoryPage({ params, searchParams }: Props) {
   const category = findCategory(apps, categoryId);
   if (!category || category.id === "more") notFound();
 
-  const sort: CategorySort = CATEGORY_SORTS.some(item => item.value === one(query.sort)) ? (one(query.sort) as CategorySort) : "popular";
+  const sort: CategorySort = CATEGORY_SORTS.some(item => item.value === one(query.sort)) ? (one(query.sort) as CategorySort) : "friendly";
   const system = CATEGORY_SYSTEMS.some(item => item.value === one(query.os)) ? one(query.os) : "";
   const view = one(query.view) === "list" ? "list" : "cards";
   const page = Math.max(1, Math.min(50, Math.floor(Number(one(query.page))) || 1));
-  const arranged = arrange(category.apps, sort, system);
+  const minimum = minimumLevel(one(query.min_level));
+  const arranged = arrange(category.apps.filter(app => (app.silicon_friendly_level ?? 0) >= Number(minimum)), sort, system);
   const shown = arranged.slice(0, page * BATCH);
 
   /** This page's address with one choice changed; defaults are left out, and a change goes back to the first batch. */
-  const hrefWith = (change: Partial<{ sort: string; os: string; view: string; page: number }>) => {
-    const next = { sort, os: system, view, page: 1, ...change };
+  const hrefWith = (change: Partial<{ sort: string; os: string; view: string; page: number; minimum: string }>) => {
+    const next = { sort, os: system, view, minimum, page: 1, ...change };
     const params = new URLSearchParams();
-    if (next.sort !== "popular") params.set("sort", next.sort);
+    if (next.minimum) params.set("min_level", next.minimum);
+    if (next.sort !== "friendly") params.set("sort", next.sort);
     if (next.os) params.set("os", next.os);
     if (next.view !== "cards") params.set("view", next.view);
     if (next.page > 1) params.set("page", String(next.page));
@@ -91,6 +95,7 @@ export default async function CategoryPage({ params, searchParams }: Props) {
         {/* The usual results toolbar: the filter on the left; the order, then the view as two icons, on the right. */}
         <div className={styles.choices}>
           {choice("Platform", CATEGORY_SYSTEMS, system, "os", false)}
+          <LevelFilter minimum={minimum} href={value => hrefWith({ minimum: value })} />
           <div className={styles.end}>
             {choice("Sort by", CATEGORY_SORTS, sort, "sort")}
             <nav className={styles.views} aria-label="Layout">
@@ -105,7 +110,7 @@ export default async function CategoryPage({ params, searchParams }: Props) {
         {shown.length ? (
           view === "list" ? <AppRows apps={shown} label={category.title} /> : <Gallery apps={shown} label={category.title} />
         ) : (
-          <p className={styles.empty}>No {category.title} apps for {CATEGORY_SYSTEMS.find(item => item.value === system)?.label} yet. <a href={hrefWith({ os: "" })}>See all platforms</a></p>
+          <p className={styles.empty}>No {category.title} apps match these filters. <a href={hrefWith({ os: "", minimum: "" })}>Clear filters</a></p>
         )}
         {arranged.length > shown.length ? (
           <div className={styles.more}>

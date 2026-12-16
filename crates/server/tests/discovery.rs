@@ -236,8 +236,8 @@ async fn openapi_and_agent_card_are_served_from_the_api() {
             serde_json::from_str::<Value>(discovery::OPENAPI).unwrap()
         );
     }
-    // The spec describes no MCP endpoint.
-    assert!(!discovery::OPENAPI.to_lowercase().contains("mcp"));
+    // Apps distributes MCP commands but does not host an MCP protocol endpoint.
+    assert!(discovery::OPENAPI.contains("/v1/apps/{app_id}/mcp"));
     for path in ["/.well-known/agent.json", "/.well-known/agent-card.json"] {
         let r = send(&app, "GET", path, None, None, None, &[]).await;
         assert_eq!(r.status, 200);
@@ -277,7 +277,7 @@ async fn openapi_and_agent_card_are_served_from_the_api() {
             .map(|i| i["protocol"].as_str().unwrap())
             .collect();
         assert_eq!(interfaces, ["REST"]);
-        assert!(!card.to_string().to_lowercase().contains("mcp"));
+        assert!(card.to_string().contains("--mcp"));
         assert_eq!(
             card["links"]["docs"],
             "https://developers.teamofsilicons.com/docs/apps"
@@ -313,7 +313,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
     );
     // No MCP server: no link, and `mcp` is not a capability this server offers.
     assert!(c["links"]["mcp"].is_null());
-    assert!(!c.to_string().to_lowercase().contains("mcp"));
+    assert_eq!(c["install_variants"]["runtime"], "silicon-mcp");
     let r = send(
         &app,
         "GET",

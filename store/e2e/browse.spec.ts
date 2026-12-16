@@ -9,7 +9,7 @@ test("the home page is server-rendered with the core apps, the categories and se
   const page = await html(request, "/");
   const meta = expectPageBasics(page);
   expect(meta.title).toBe("Silicon Apps: apps for Carbons and Silicons");
-  expect(meta.description).toContain("Every app is a command line app first");
+  expect(meta.description).toContain("Install a native CLI or connect to MCP");
   expect(page).toMatch(/<h1 class="sr-only">Silicon Apps<\/h1>/);
   const text = mainText(page);
   // The banner: a terminal installing an app.

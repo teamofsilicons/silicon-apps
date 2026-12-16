@@ -110,6 +110,7 @@ Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Emp
 | `APPS_RUNNER_URL`             | Unset                                 | Worker/gateway base URL; the API appends `/validate`.                                                   |
 | `APPS_RUNNER_TOKEN`           | Unset                                 | Bearer credential shared with that worker/gateway.                                                      |
 | `APPS_RUNNER_TARGETS`         | Empty                                 | Comma-separated targets for which an execution worker is actually configured.                           |
+| `APPS_FRIENDLINESS_REVIEWERS` | Empty | Comma-separated permanent Accounts UUIDs for independent reviewers. Empty disables reviewer access. |
 | `APPS_MAIL_URL`               | Unset                                 | Optional alternative mail adapter. Unset uses the Accounts private mail bridge.                         |
 | `APPS_MAIL_TOKEN`             | Unset                                 | Optional bearer credential for the alternative mail adapter.                                            |
 
@@ -225,9 +226,28 @@ Accounts must have its real mail provider configured and its delivery worker run
 
 Set `ACCOUNTS_SILICON_APPS_URL` in the **Accounts service's** environment to the store users can reach: `http://127.0.0.1:4311` locally or `https://apps.teamofsilicons.com` in production. Set `ACCOUNTS_DEVELOPER_URL` to the common developer frontend, `https://developers.teamofsilicons.com` in production. App invitation links use its `/invitations` page.
 
-An optional `APPS_MAIL_URL` adapter receives `{id,kind,data}` with `Idempotency-Key: <outbox-id>` and the optional mail bearer token. It must implement idempotent processing for `mail.invite` and `mail.report`, including private Carbon contact resolution where needed. A `mail.report` with a screenshot carries `data.screenshot` `{name,content_type,size,url}` and already ends its `message` with that link; the image itself is kept in the `report_screenshots` table, served only to holders of the mailed key, and is never put in the outbox. The durable worker retries undelivered records every ten seconds. Inspect `outbox.attempts`, `last_error` and `delivered_at`; do not delete pending records to hide a delivery failure.
+An optional `APPS_MAIL_URL` adapter receives `{id,kind,data}` with `Idempotency-Key: <outbox-id>` and the optional mail bearer token. It must implement idempotent processing for `mail.invite`, `mail.report` and `mail.friendliness`, including private Carbon contact resolution where needed. A `mail.report` with a screenshot carries `data.screenshot` `{name,content_type,size,url}` and already ends its `message` with that link; the image itself is kept in the `report_screenshots` table, served only to holders of the mailed key, and is never put in the outbox. The durable worker retries undelivered records every ten seconds. Inspect `outbox.attempts`, `last_error` and `delivered_at`; do not delete pending records to hide a delivery failure.
 
 Registered platform counts are product data, not telemetry. The Packages step’s market counts describe distinct observed registered accounts, including deduplicated reach across selected targets; they do not estimate every ecosystem user.
+
+## Silicon Friendly reviews
+
+Deploy the Accounts mail handler before enabling the Apps API changes. Check `ACCOUNTS_REPORT_RECIPIENTS` and configure `APPS_FRIENDLINESS_REVIEWERS` with the team's permanent Accounts UUIDs. Then release the developer portal, store and CLI. For a custom mail adapter support `mail.friendliness` with `{app_id,request_id,reason}` and route to a fixed team address. Use the outbox idempotency key. Never accept recipient addresses from publishers.
+
+Publication and review requests commit together in the existing SQLite catalog and outbox. An email failure leaves a retryable job and never blocks publication. Reasons are `published`, `manual` and `endpoint_changed`. Authors can request checks of previously published apps. The active queue is authoritative. A changed endpoint replaces a pending request ID without duplicating mail.
+
+```sh
+silicon-apps friendliness queue
+silicon-apps friendliness decide ring --request-id REQUEST_UUID --level L4
+# Or close a request without an award
+silicon-apps friendliness decide ring --request-id REQUEST_UUID --decline
+```
+
+Use [the cumulative checks](../README.md#silicon-friendly). A reviewer cannot decide on an app they author. Requests and decisions are recorded in author history. Publication and ratings remain independent of the award.
+
+## Managed MCP installations
+
+The selected registry needs a signed, public `silicon-mcp` production build for each supported target. The standard updater checks this package along with every other installed CLI. A selected MCP command keeps its own profile under `.apps/mcp/<uuid>`. Its next invocation refreshes the profile runtime from the verified install, preserving the original endpoint and authentication. With `SILICON_APPS_NO_DAEMON=1` run `silicon-apps update` explicitly. A publisher's endpoint edit requires explicit reinstallation and a new credential profile. Remove dependent commands with `silicon-apps uninstall APP` before removing `silicon-mcp`.
 
 ## Host both websites
 

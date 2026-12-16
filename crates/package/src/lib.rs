@@ -34,6 +34,55 @@ pub const TARGETS: [&str; 9] = [
     "macos-x86_64",
     "macos-aarch64",
 ];
+/// Store listings may point at a remote server. A listing must never instruct
+/// a client to run a local program or forward one of its environment variables.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct McpEndpoint {
+    pub url: String,
+    #[serde(default)]
+    pub oauth: bool,
+}
+
+impl McpEndpoint {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let raw = &self.url;
+        let url = url::Url::parse(raw)?;
+        anyhow::ensure!(
+            raw.len() <= 2048
+                && raw.starts_with("https://")
+                && !raw
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+                && !raw[8..].split('/').next().unwrap_or_default().contains('@')
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "Use an HTTPS MCP URL without credentials, query parameters or a fragment."
+        );
+        let host = url.domain().unwrap_or("").trim_end_matches('.');
+        anyhow::ensure!(
+            host.contains('.')
+                && !host.ends_with(".localhost")
+                && !host.ends_with(".local")
+                && host.split('.').all(|label| !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+            "Use a public hostname for the MCP server."
+        );
+        Ok(())
+    }
+}
+
+/// The revision identifies an endpoint change, independent of CLI versions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpListing {
+    pub id: String,
+    pub endpoint: McpEndpoint,
+}
+
 pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 20_000;

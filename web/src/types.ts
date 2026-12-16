@@ -45,6 +45,9 @@ export type App = {
   updated_at: string;
   authors: Author[];
   targets: string[];
+  silicon_friendly_level?: number | null;
+  mcp?: { id: string; endpoint: { url: string; oauth: boolean } } | null;
+  mcp_targets?: string[];
   unsupported_targets?: Record<string, string>;
   latest_production: Release | null;
   latest_development: Release | null;

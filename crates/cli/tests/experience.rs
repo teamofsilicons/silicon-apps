@@ -151,6 +151,7 @@ async fn daemon_once_exits_unsuccessfully_when_an_app_cannot_be_updated() {
     let server = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     let item = Installed {
+        mcp: None,
         app_id: "fixture".into(),
         channel: "production".into(),
         version: "1.0.0".into(),

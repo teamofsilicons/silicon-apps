@@ -9,6 +9,7 @@ use silicon_publishing_policy::{Permission, ResourceKind, ResourcePolicy};
 use std::{collections::BTreeMap, path::Path};
 
 pub struct Store {
+    pub reviewers: std::collections::BTreeSet<String>,
     pub connection: Connection,
     /// Bumped after every commit that appends events; streams and the
     /// webhook worker wait on it.
@@ -136,7 +137,7 @@ pub fn mutation_permission(method: &str, path: &[&str]) -> Permission {
             ],
         ) => Permission::Manage,
         ("POST", ["apps", _, "releases"])
-        | (_, ["apps", _, "publish"])
+        | (_, ["apps", _, "publish" | "mcp" | "friendliness"])
         | (_, ["apps", _, "releases", _, "promote" | "withdraw"]) => Permission::Publish,
         _ => Permission::Edit,
     }
@@ -249,6 +250,7 @@ impl Store {
             c.execute_batch(migration)?;
         }
         Ok(Self {
+            reviewers: Default::default(),
             connection: c,
             events: tokio::sync::watch::channel(0).0,
             signer: None,
@@ -475,6 +477,27 @@ impl Store {
     ) -> Result<Value> {
         let c = self.catalog()?;
         let p: Vec<_> = path.trim_matches('/').split('/').collect();
+        let mcp_targets = runtime_targets(&c);
+        let catalog_view = |app: &App| {
+            let mut view = app.view(who);
+            if app.mcp.is_some() {
+                view["mcp_targets"] = json!(mcp_targets);
+            }
+            view
+        };
+        if p == ["friendliness"] {
+            self.require_reviewer(who)?;
+            let mut queue = c.apps.values().filter(|a| a.published && a.deleted_at.is_none())
+                .filter_map(|app| app.friendliness.pending.as_ref().map(|request|
+                    json!({"app_id":app.app_id, "request":request,"silicon_friendly_level":app.friendliness.level})))
+                .collect::<Vec<_>>();
+            queue.sort_by(|a, b| {
+                a["request"]["requested_at"]
+                    .as_str()
+                    .cmp(&b["request"]["requested_at"].as_str())
+            });
+            return Ok(json!({"items":queue}));
+        }
         if p == ["me"] {
             return Ok(json!(need(who)?));
         }
@@ -556,7 +579,7 @@ impl Store {
             let offset = page(q, "offset", 0);
             return Ok(json!({
                 "uuid":author.uuid,"id":author.id,"display_name":author.display_name,"pfp_url":author.pfp_url,
-                "items":apps.into_iter().skip(offset).take(limit).map(|app|app.view(who)).collect::<Vec<_>>(),
+                "items":apps.into_iter().skip(offset).take(limit).map(catalog_view).collect::<Vec<_>>(),
                 "total":total
             }));
         }
@@ -573,6 +596,17 @@ impl Store {
             if query.len() > 512 {
                 return Err(ApiError::bad("Search query is limited to 512 bytes."));
             }
+            let minimum = q
+                .get("min_level")
+                .map(|v| {
+                    v.parse::<u8>()
+                        .ok()
+                        .filter(|level| (1..=6).contains(level))
+                        .ok_or_else(|| {
+                            ApiError::bad("min_level must be an integer between 1 and 6.")
+                        })
+                })
+                .transpose()?;
             // Tags help apps get found and let the store categorise them; they are matched through `q`, never
             // filtered by on their own. A caller still sending `tags` is told where the tag belongs.
             if q.contains_key("tags") {
@@ -630,7 +664,12 @@ impl Store {
                     q.get("shared_by")
                         .is_none_or(|uuid| a.authors.iter().any(|author| &author.uuid == uuid))
                 })
-                .filter(|a| target.is_none_or(|t| a.targets().contains(t)))
+                .filter(|a| minimum.is_none_or(|n| a.friendliness.level.is_some_and(|l| l >= n)))
+                .filter(|a| {
+                    target.is_none_or(|t| {
+                        a.targets().contains(t) || (a.mcp.is_some() && mcp_targets.contains(t))
+                    })
+                })
                 .filter_map(|a| search_score(a, &query).map(|s| (s, a)))
                 .collect();
             let by_rating = |a: &App, b: &App| {
@@ -646,14 +685,20 @@ impl Store {
                     "name" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                     "updated" => b.updated_at.cmp(&a.updated_at),
                     "newest" => b.created_at.cmp(&a.created_at),
-                    _ => sb.cmp(sa).then_with(|| by_rating(a, b)),
+                    // Preserve exact and prefix navigation. Within discovery
+                    // results rank higher team awards before ratings.
+                    _ => navigation_score(*sb)
+                        .cmp(&navigation_score(*sa))
+                        .then_with(|| b.friendliness.level.cmp(&a.friendliness.level))
+                        .then_with(|| sb.cmp(sa))
+                        .then_with(|| by_rating(a, b)),
                 }
                 .then_with(|| a.app_id.cmp(&b.app_id))
             });
             let total = apps.len();
             let next_offset = (offset.saturating_add(limit) < total).then(|| offset + limit);
             return Ok(json!({
-                "items":apps.into_iter().skip(offset).take(limit).map(|(_,a)|a.view(who)).collect::<Vec<_>>(),
+                "items":apps.into_iter().skip(offset).take(limit).map(|(_,a)|catalog_view(a)).collect::<Vec<_>>(),
                 "total":total,
                 "limit":limit,
                 "offset":offset,
@@ -666,13 +711,13 @@ impl Store {
         }
         let app = c.apps.get(p[1]).ok_or_else(ApiError::missing)?;
         if app.deleted_at.is_some() && p.len() == 2 && app.is_admin(who) {
-            return Ok(app.view(who));
+            return Ok(catalog_view(app));
         }
         if !app.visible(who) {
             return Err(ApiError::missing());
         }
         if p.len() == 2 {
-            return Ok(app.view(who));
+            return Ok(catalog_view(app));
         }
         if p.len() != 3 {
             return Err(ApiError::missing());
@@ -717,6 +762,37 @@ impl Store {
                 let channel = q.get("channel").map(String::as_str).unwrap_or("production");
                 if !["production", "development"].contains(&channel) {
                     return Err(ApiError::bad("channel must be production or development."));
+                }
+                let variant = q.get("variant").map(String::as_str).unwrap_or("cli");
+                if !matches!(variant, "auto" | "cli" | "mcp") {
+                    return Err(ApiError::bad("variant must be auto, cli or mcp."));
+                }
+                // Legacy resolvers and exact version requests always get a signed archive.
+                let current = channel == "production" && !q.contains_key("version");
+                if variant == "mcp" && !current {
+                    return Err(ApiError::bad(
+                        "MCP is app-wide. Omit the development channel and exact version.",
+                    ));
+                }
+                let has_native = app.latest("production").is_some_and(|r| {
+                    app.packages.iter().any(|p| {
+                        r.package_ids.contains(&p.id) && Some(&p.target) == q.get("target")
+                    })
+                });
+                if variant == "mcp"
+                    || (variant == "auto" && current && app.mcp.is_some() && !has_native)
+                {
+                    let target = q
+                        .get("target")
+                        .filter(|s| TARGETS.contains(&s.as_str()))
+                        .ok_or_else(|| ApiError::bad("Supply a supported target."))?;
+                    let mcp = app
+                        .mcp
+                        .as_ref()
+                        .ok_or_else(|| ApiError::bad("This app has no MCP endpoint."))?;
+                    return Ok(
+                        json!({"app_id":app.app_id,"variant":"mcp","target":target,"mcp":mcp}),
+                    );
                 }
                 let release = if let Some(v) = q.get("version") {
                     app.releases
@@ -808,6 +884,9 @@ impl Store {
         }
     }
     pub fn mutate(&mut self, m: Mutation<'_>) -> Result<(Value, bool)> {
+        if m.path.starts_with("friendliness/") {
+            self.require_reviewer(m.who)?;
+        }
         self.expire_secret_replays()?;
         let actor = m.who.map(|i| i.uuid.as_str()).unwrap_or("anonymous");
         let fingerprint = format!("{}:{}:{}", m.method, m.path, m.digest);
@@ -1112,6 +1191,10 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
     let b = m.body;
     let who = m.who;
     let actor = who.map(|i| i.uuid.as_str()).unwrap_or("anonymous");
+    if let ["friendliness", id] = p.as_slice() {
+        let app = c.apps.get_mut(*id).ok_or_else(ApiError::missing)?;
+        return crate::friendliness::decide(app, need(who)?, b);
+    }
     if p == ["platforms"] && m.method == "POST" {
         let w = need(who)?;
         let target = str_field(b, "target")?;
@@ -1206,6 +1289,8 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
             })
             .transpose()?;
         let mut app = App {
+            mcp: None,
+            friendliness: Default::default(),
             deleted_at: None,
             author_organizations: Vec::new(),
             organization_id: organization.map(|o| o.org_id.clone()),
@@ -1397,10 +1482,15 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
         }
         let release_id = str_field(b, "release_id")?;
         let package_id = str_field(b, "package_id")?;
-        if !app
-            .releases
-            .iter()
-            .any(|r| r.id == release_id && r.package_ids.iter().any(|p| p == package_id))
+        let mcp_install = app
+            .mcp
+            .as_ref()
+            .is_some_and(|m| m.id == release_id && package_id == "mcp");
+        if !mcp_install
+            && !app
+                .releases
+                .iter()
+                .any(|r| r.id == release_id && r.package_ids.iter().any(|p| p == package_id))
         {
             return Err(ApiError::bad(
                 "package_id must belong to the installed release.",
@@ -1655,6 +1745,57 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
             app.event(actor, "app.access_changed", b.clone());
             Ok(app.view(who))
         }
+        "mcp" if m.method == "PUT" => {
+            if matches!(app.app_id.as_str(), "silicon-mcp" | "silicon-apps") {
+                return Err(ApiError::bad(
+                    "The installer and its runtime require native packages.",
+                ));
+            }
+            if !b
+                .as_object()
+                .is_some_and(|o| o.len() == 1 && o.contains_key("endpoint"))
+            {
+                return Err(ApiError::bad("Supply endpoint, or null to disconnect it."));
+            }
+            let next: Option<silicon_apps_package::McpEndpoint> =
+                serde_json::from_value(b["endpoint"].clone()).map_err(|_| {
+                    ApiError::bad("An MCP endpoint accepts only url and optional oauth.")
+                })?;
+            if let Some(endpoint) = &next {
+                endpoint
+                    .validate()
+                    .map_err(|e| ApiError::bad(e.to_string()))?;
+            }
+            if app.mcp.as_ref().map(|m| &m.endpoint) != next.as_ref() {
+                if next.is_none() && app.published && app.latest("production").is_none() {
+                    return Err(ApiError::conflict(
+                        "Publish a production CLI before removing the only install option.",
+                    ));
+                }
+                app.mcp = next.map(|endpoint| silicon_apps_package::McpListing {
+                    id: new_id(),
+                    endpoint,
+                });
+                app.event(
+                    actor,
+                    "app.mcp_changed",
+                    json!({"connected":app.mcp.is_some()}),
+                );
+                if app.published {
+                    app.friendliness.level = None;
+                    crate::friendliness::request(app, actor, "endpoint_changed", outbox)?;
+                }
+            }
+            Ok(app.view(who))
+        }
+        "friendliness" if m.method == "POST" => {
+            if !b.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(ApiError::bad(
+                    "Send an empty object to request review. Only reviewers assign levels.",
+                ));
+            }
+            crate::friendliness::request(app, actor, "manual", outbox)
+        }
         "publish" if m.method == "POST" => {
             let readiness = app.readiness();
             if readiness["ready"] != true {
@@ -1662,9 +1803,13 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
                 e.details = readiness;
                 return Err(e);
             }
+            let first = !app.published;
             app.published = true;
             app.setup_step = 7;
             app.event(actor, "app.published", json!({}));
+            if first {
+                crate::friendliness::request(app, actor, "published", outbox)?;
+            }
             Ok(app.view(who))
         }
         "secret" if p.get(3) == Some(&"rotate") && m.method == "POST" => {
@@ -2018,6 +2163,9 @@ pub(crate) fn mutation_route_exists(method: &str, p: &[&str]) -> bool {
     matches!(
         (method, p),
         ("POST", ["apps" | "platforms" | "reports"])
+            | ("PUT", ["friendliness", _])
+            | ("PUT", ["apps", _, "mcp"])
+            | ("POST", ["apps", _, "friendliness"])
             | ("DELETE", ["apps", _])
             | ("POST", ["apps", _, "restore"])
             | ("PATCH", ["apps", _])
@@ -2178,6 +2326,23 @@ fn validate_details(a: &App) -> Result<()> {
     }
     Ok(())
 }
+fn runtime_targets(c: &Catalog) -> Vec<String> {
+    c.apps
+        .get("silicon-mcp")
+        .filter(|app| {
+            app.published
+                && app.deleted_at.is_none()
+                && app.visibility == "public"
+                && app.latest("production").is_some()
+        })
+        .map(App::targets)
+        .unwrap_or_default()
+}
+
+fn navigation_score(score: u32) -> u32 {
+    if score >= 800 { score } else { 0 }
+}
+
 fn search_score(a: &App, q: &str) -> Option<u32> {
     if q.is_empty() {
         return Some(0);

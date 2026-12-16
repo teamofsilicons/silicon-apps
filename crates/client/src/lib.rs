@@ -4,6 +4,7 @@ pub mod auth;
 pub mod docs;
 pub mod events;
 pub mod install;
+pub mod mcp;
 mod network;
 pub mod signing;
 pub mod state;
@@ -298,7 +299,20 @@ impl Client {
         .await
     }
     pub async fn search(&self, query: &str, private: bool, mine: bool) -> Result<Value> {
+        self.search_by_level(query, private, mine, None).await
+    }
+    pub async fn search_by_level(
+        &self,
+        query: &str,
+        private: bool,
+        mine: bool,
+        minimum: Option<u8>,
+    ) -> Result<Value> {
         let mut params = vec![("q", query.to_owned()), ("mine", mine.to_string())];
+        if let Some(n) = minimum {
+            ensure!((1..=6).contains(&n), "min_level must be 1 through 6");
+            params.push(("min_level", n.to_string()));
+        }
         if private {
             params.push(("visibility", "private".into()));
         }
@@ -359,10 +373,22 @@ impl Client {
         self.request(method, &p, &[], body, key).await
     }
     pub async fn resolve(&self, spec: &install::InstallSpec, target: &str) -> Result<Resolution> {
+        let value = self.resolve_variant(spec, target, "cli").await?;
+        serde_json::from_value(value).context("invalid release resolution returned by Silicon Apps")
+    }
+    pub(crate) async fn resolve_variant(
+        &self,
+        spec: &install::InstallSpec,
+        target: &str,
+        variant: &str,
+    ) -> Result<Value> {
         let mut query = vec![
             ("channel", spec.channel.clone()),
             ("target", target.to_owned()),
         ];
+        if variant != "cli" {
+            query.push(("variant", variant.into()));
+        }
         if let Some(v) = &spec.version {
             query.push(("version", v.clone()));
         }
@@ -375,7 +401,7 @@ impl Client {
                 None,
             )
             .await?;
-        serde_json::from_value(value).context("invalid release resolution returned by Silicon Apps")
+        Ok(value)
     }
     pub async fn upload(
         &self,

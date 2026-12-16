@@ -4,6 +4,7 @@ pub mod config;
 pub mod discovery;
 pub mod error;
 pub mod events;
+pub mod friendliness;
 mod integrations;
 pub mod model;
 mod objects;
@@ -108,6 +109,13 @@ impl AppState {
             }
         }
         store.signer = Some(signer.clone());
+        store.reviewers = std::env::var("APPS_FRIENDLINESS_REVIEWERS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
         // Silicon Apps records no telemetry, and asks Accounts not to record
         // its calls either (`X-Accounts-Telemetry: off`).
         let accounts = AccountsClient::new(&config.accounts_url)
@@ -348,6 +356,10 @@ async fn dispatch(
         return Ok(Json(json!(actor.publishing)).into_response());
     }
     let p: Vec<_> = path.trim_matches('/').split('/').collect();
+    if p[0] == "friendliness" {
+        // Even an idempotent retry requires a current team grant.
+        s.store.lock().unwrap().require_reviewer(who.as_ref())?;
+    }
     if p[0] == "keys" {
         return signing::handle(&s, &method, &p, &headers, &raw, who.as_ref()).await;
     }

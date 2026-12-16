@@ -10,6 +10,7 @@ import { withoutName } from "@/components/home/feature";
 import { withAppIcon } from "@/lib/app-icons";
 import { appPath } from "@/lib/seo";
 import type { App } from "@/lib/types";
+import { FriendlyBadge } from "@/components/parts/friendliness";
 import styles from "./gallery.module.css";
 
 /** The description's first sentence, whole (Anil, 2026-11-17: never cut mid-sentence), without the app's name at its
@@ -27,6 +28,7 @@ function Card({ app }: { app: App }) {
         <AppMark app={withAppIcon(app)} size={44} />
         <span className={styles.words}>
           <span className={styles.name}>{app.name}</span>
+          <FriendlyBadge level={app.silicon_friendly_level} />
           <span className={styles.line}>{app.tagline?.trim() || firstSentence(app) || "No description yet."}</span>
         </span>
       </a>

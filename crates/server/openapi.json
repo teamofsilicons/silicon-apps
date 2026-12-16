@@ -562,11 +562,416 @@
         }
       }
     },
+    "/v1/apps/{app_id}/mcp": {
+      "put": {
+        "operationId": "configureMcp",
+        "summary": "Connect or disconnect an MCP server",
+        "description": "Requires publish permission. Public HTTPS hostname without credentials, query or fragment. Use null to disconnect.",
+        "tags": [
+          "Authoring"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AppId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "endpoint": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/McpEndpoint"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "endpoint"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Apps-Version": {
+                "$ref": "#/components/headers/AppsVersion"
+              },
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/apps/{app_id}/friendliness": {
+      "post": {
+        "operationId": "requestFriendliness",
+        "summary": "Request a Silicon Friendly review",
+        "description": "Requires publish permission on a published app. Reuses a pending request.",
+        "tags": [
+          "Authoring"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AppId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FriendlinessRequest"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Apps-Version": {
+                "$ref": "#/components/headers/AppsVersion"
+              },
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/friendliness": {
+      "get": {
+        "operationId": "pendingFriendliness",
+        "summary": "List pending Silicon Friendly reviews",
+        "description": "Team reviewers only.",
+        "tags": [
+          "Authoring"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "app_id": {
+                            "type": "string"
+                          },
+                          "request": {
+                            "$ref": "#/components/schemas/FriendlinessRequest"
+                          },
+                          "silicon_friendly_level": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 6
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Apps-Version": {
+                "$ref": "#/components/headers/AppsVersion"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/v1/friendliness/{app_id}": {
+      "put": {
+        "operationId": "reviewFriendliness",
+        "summary": "Decide a Silicon Friendly review",
+        "description": "Independent team reviewer only. Supply the pending request ID and a level, or null for no award.",
+        "tags": [
+          "Authoring"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AppId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "level": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 6
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "request_id",
+                  "level"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "app_id": {
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "silicon_friendly_level": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 6
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Apps-Version": {
+                "$ref": "#/components/headers/AppsVersion"
+              },
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/v1/apps": {
       "get": {
         "operationId": "searchApps",
         "summary": "Search and list apps",
-        "description": "Published apps you can see, best match first. Exact ID and name matches rank ahead of prefixes, substrings and typo matches; rating only breaks ties. `mine=true` lists apps you author, drafts included.",
+        "description": "Published apps you can see, best match first. Exact ID, name and prefix matches rank first. Other matches prefer higher Silicon Friendly levels, then match quality and rating. `mine=true` lists apps you author, drafts included.",
         "tags": [
           "Catalog"
         ],
@@ -581,6 +986,17 @@
         ],
         "parameters": [
           {
+            "name": "min_level",
+            "in": "query",
+            "required": false,
+            "description": "Minimum reviewed Silicon Friendly level, inclusive.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6
+            }
+          },
+          {
             "name": "q",
             "in": "query",
             "required": false,
@@ -594,7 +1010,7 @@
             "name": "target",
             "in": "query",
             "required": false,
-            "description": "Only apps whose current release has a package for this target.",
+            "description": "Apps supporting the target through a package or Silicon MCP.",
             "schema": {
               "type": "string",
               "enum": [
@@ -1395,7 +1811,7 @@
       "post": {
         "operationId": "publishApp",
         "summary": "Publish an app",
-        "description": "Publishes immediately when ready: a name, a 200 to 600 character description, a tagline (unless the app is already published) and a release covering the required targets. There is no review.",
+        "description": "Publishes immediately when ready: a name, a 200 to 600 character description, a tagline (unless the app is already published) and an MCP endpoint or a release covering the required targets. First publication queues a Silicon Friendly review without delaying publication.",
         "tags": [
           "Authoring"
         ],
@@ -3414,6 +3830,21 @@
             "$ref": "#/components/parameters/AppId"
           },
           {
+            "name": "variant",
+            "in": "query",
+            "required": false,
+            "description": "auto prefers the production CLI on this target. mcp requires a connected endpoint. Development and exact versions are CLI-only.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cli",
+                "auto",
+                "mcp"
+              ],
+              "default": "cli"
+            }
+          },
+          {
             "name": "target",
             "in": "query",
             "required": true,
@@ -3463,7 +3894,34 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Resolution"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Resolution"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "app_id": {
+                          "type": "string"
+                        },
+                        "variant": {
+                          "const": "mcp"
+                        },
+                        "target": {
+                          "type": "string"
+                        },
+                        "mcp": {
+                          "$ref": "#/components/schemas/McpListing"
+                        }
+                      },
+                      "required": [
+                        "app_id",
+                        "variant",
+                        "target",
+                        "mcp"
+                      ]
+                    }
+                  ]
                 }
               }
             },
@@ -3507,7 +3965,7 @@
       "post": {
         "operationId": "recordInstall",
         "summary": "Record an install",
-        "description": "Count a completed install. Signed-in installs also record the account's target.",
+        "description": "For MCP use the endpoint revision ID as release_id and mcp as package_id. Count a completed install. Signed-in installs also record the account's target.",
         "tags": [
           "Releases"
         ],
@@ -8238,6 +8696,44 @@
             "type": "boolean",
             "description": "Whether the caller is the admin. The admin is never marked to others."
           },
+          "mcp_targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mcp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpListing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "silicon_friendly_level": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 6
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "friendliness_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FriendlinessRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "user_storage": {
             "anyOf": [
               {
@@ -8791,6 +9287,9 @@
               "app.imported_from_accounts",
               "app.id_migrated",
               "app.details_changed",
+              "app.mcp_changed",
+              "friendliness.requested",
+              "friendliness.reviewed",
               "app.access_changed",
               "app.published",
               "app.secret_rotated",
@@ -9515,6 +10014,58 @@
         ],
         "additionalProperties": true,
         "description": "A2A agent card."
+      },
+      "McpEndpoint": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://",
+            "maxLength": 2048
+          },
+          "oauth": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "McpListing": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "endpoint": {
+            "$ref": "#/components/schemas/McpEndpoint"
+          }
+        },
+        "required": [
+          "id",
+          "endpoint"
+        ]
+      },
+      "FriendlinessRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "requested_at",
+          "reason"
+        ]
       },
       "StorageField": {
         "type": "object",

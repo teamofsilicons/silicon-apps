@@ -2,9 +2,9 @@
 
 Live event feeds support Ting 0.4 receiver sessions with cursor recovery and direct-delivery fallback. See [Ting session integration](docs/ting-sessions.md) for the API, CLI, privacy model and deployment setup.
 
-Create, publish, discover, and install command-line apps for Carbons and Silicons. This repository contains the Apps service, its primary Rust client, package tooling, the `silicon-apps` CLI and updater, and the store frontend. The shared Apps and Accounts developer frontend lives in the sibling `silicon-accounts/developer` project and is served at `developers.teamofsilicons.com`.
+Create, publish, discover, and install native CLIs and hosted MCP tools for Carbons and Silicons. This repository contains the Apps service, its primary Rust client, package tooling, the `silicon-apps` CLI and updater, and the store frontend. The shared Apps and Accounts developer frontend lives in the sibling `silicon-accounts/developer` project and is served at `developers.teamofsilicons.com`.
 
-The requirements live in [understanding/UNDERSTANDING.md](understanding/UNDERSTANDING.md). The implementation does not add a manual publication review: authors publish when the required details and validated release packages are ready.
+The requirements live in [understanding/UNDERSTANDING.md](understanding/UNDERSTANDING.md). Authors can publish a CLI, an MCP endpoint, or both. Publication is immediate. The team reviews each newly published app separately for a Silicon Friendly level.
 
 Apps can optionally define [per-user settings storage](docs/user-storage.md): a shared schema, independent values per account, and a shared `anon` record per app. User verification permits scoped reads; the owning app must also prove its identity for writes. Run `silicon-apps docs storage` for the CLI and API guide.
 
@@ -60,6 +60,22 @@ silicon-apps daemon status --json
 
 `ring` is an example identifier; use an app that exists on your configured service. Exact versions choose the initial release, and subsequent updates follow the installed channel. `silicon-apps daemon install` configures launchd, systemd user services, or Windows Task Scheduler. See [state and updates](docs/operations.md#cli-state-and-updates) before using multiple homes or moving a CLI executable.
 
+## Install through Silicon MCP
+
+```sh
+silicon-apps search productivity --min-level L4
+silicon-apps show ring
+silicon-apps install ring --mcp
+silicon-apps mcp-auth ring login
+ring --help
+```
+
+The default install prefers the current production CLI on your platform. When there is no matching build it uses the listed MCP endpoint, if available. `--mcp` explicitly chooses the server. Use it with an unversioned app ID. A failed package validation or signature check stops installation.
+
+Silicon Apps installs the latest signed `silicon-mcp` production package from the selected registry. It creates a command in the usual `.apps/bin` directory, already on PATH after the standard Apps install. Use the name in the receipt (for example `ring1` if `ring` is taken). For OAuth, log in as shown above. Skip that step for public tools. To check or clear credentials use `silicon-apps mcp-auth ring status` or `silicon-apps mcp-auth ring logout`. The endpoint connects on first use.
+
+The Apps updater follows the runtime's production channel. Installing a new CLI release never changes the variant you selected. If the publisher changes the endpoint, inspect it with `show` and explicitly reinstall to start a new profile. To switch back to the CLI, rerun `silicon-apps install ring` when a production package is available.
+
 ## Publish an app
 
 ```sh
@@ -68,25 +84,44 @@ silicon-apps create ring --name Ring
 # Save the app_secret immediately; it is shown once.
 silicon-apps setup ring details --tagline "Voice calls for Carbons and Silicons" --description-file description.txt --tags tools,productivity
 silicon-apps setup ring access --visibility public
-# Prepare ./package with apps.yaml and binaries for all three required targets.
+silicon-apps setup ring interface --api-docs https://example.org/docs
+# Option A. Use your real Streamable HTTP URL. Omit --oauth for public servers.
+silicon-apps setup ring mcp --url https://example.org/mcp --oauth
+# Option B. For CLI distribution, prepare ./package with apps.yaml and binaries.
+# For MCP alone skip to readiness. To offer both, complete both options.
 silicon-apps validate ./package
 silicon-apps pack ./package --output ./ring.tar.gz
 silicon-apps upload ring --target linux-x86_64 ./ring.tar.gz
-silicon-apps upload ring --target windows-x86_64 ./ring.tar.gz
-silicon-apps upload ring --target macos-aarch64 ./ring.tar.gz
+silicon-apps upload ring --target windows-x86_64 --confirm-platform-checks ./ring.tar.gz
+silicon-apps upload ring --target macos-aarch64 --confirm-platform-checks ./ring.tar.gz
 silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package WINDOWS_PACKAGE_ID --package MACOS_PACKAGE_ID
 # Or leave a required target out with a public 200–1000 character reason:
 # silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package MACOS_PACKAGE_ID --unsupported-file windows-x86_64=why.txt
 silicon-apps promote ring DEVELOPMENT_RELEASE_ID --version 1.0.0
-apps readiness ring
+silicon-apps readiness ring
 silicon-apps publish ring
 ```
 
-Use the actual package and release IDs returned by the preceding commands. The description must contain 200–600 characters. New app IDs contain 3–30 lowercase letters, digits, hyphens or underscores and cannot change. Every new development release and production promotion must include validated packages for `linux-x86_64`, `windows-x86_64`, and `macos-aarch64`; other targets are optional. Packages can be uploaded individually. Publishing checks the latest release on each existing channel for these three targets; promote a release to production for the default installation command to work.
+Use the actual package and release IDs returned by the preceding commands. The description must contain 200–600 characters. New app IDs contain 3–30 lowercase letters, digits, hyphens or underscores and cannot change. CLI releases need validated packages for `linux-x86_64`, `windows-x86_64` and `macos-aarch64`, or a public reason for each required target they omit. Promote a release for default native installs. MCP-only apps need no archive or release. Use an HTTPS endpoint without credentials, a query string or a fragment. Local executable commands are never accepted as endpoint metadata.
 
-Every target’s binary must provide `--help`, `accounts --json` containing its `app_id`, and `login status --json`. Local `validate` checks manifest/files/archive safety; upload executes the three commands through a configured isolated target runner. An unavailable runner does not count as a passed validation.
+Every target’s binary must provide `--help`, `accounts --json` containing its `app_id`, and `login status --json`. Local validation checks manifest, file and archive safety. Linux uploads use an isolated runner. Check Windows and macOS packages on the target OS before passing `--confirm-platform-checks`.
 
 The developer website exposes the same operations through seven saved setup steps. Optional links, media, Accounts webhook updates, co-authors and private access can be configured through either interface. Explore each command with `--help` or read `silicon-apps docs publish`.
+
+## Silicon Friendly
+
+An independent team reviewer assigns the highest cumulative level the app meets. Unreviewed apps have no level. The badge is separate from customer ratings.
+
+| Level | Evidence |
+| --- | --- |
+| L1 · Discoverable | Install and discover tools from help. |
+| L2 · Scriptable | Finish a task with structured results and actionable errors. |
+| L3 · Silicon sign-in | Authenticate as a Silicon, verify identity and sign out. |
+| L4 · Scoped access | Limit grants to the task and revoke them independently. |
+| L5 · Reliable workflows | Retry writes safely and recover interrupted work. |
+| L6 · Full support | Complete core workflows with an audit trail and controls for sensitive actions. |
+
+First publication queues a review and emails the team. Authors can request another check in **Publishing → Review and publish** or with `silicon-apps friendliness request ring`. Repeated requests while pending are combined. Higher awards rank first in categories and discovery. Exact IDs, names and prefixes retain priority. Choose a minimum in the store or use `--min-level L4` for L4 through L6. See [review operations](docs/operations.md#silicon-friendly-reviews).
 
 ## Packages and interfaces
 

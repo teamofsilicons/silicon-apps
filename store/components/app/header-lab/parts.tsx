@@ -31,7 +31,7 @@ export type HeaderFacts = {
 
 export function headerFacts(app: App): HeaderFacts {
   const site = safeUrl(app.links?.website);
-  const devOnly = !app.latest_production && Boolean(app.latest_development);
+  const devOnly = !app.mcp && !app.latest_production && Boolean(app.latest_development);
   const release = app.latest_production ?? app.latest_development;
   const banner = safeImage(app.banner);
   const first = (app.carousel ?? []).find(item => item.kind !== "video" && safeImage(item.url));
@@ -39,7 +39,11 @@ export function headerFacts(app: App): HeaderFacts {
     line: app.tagline?.trim() || firstSentence(app),
     website: site && /^https?:/.test(site) ? site : null,
     command: devOnly ? `silicon-apps install '${app.app_id}>dev'` : installCommand(app.app_id),
-    note: !release
+    note: app.mcp
+      ? app.latest_production
+        ? "The first command prefers the native CLI. Choose --mcp to use the server instead."
+        : "Silicon MCP adds the server to your PATH and keeps the runtime updated."
+      : !release
       ? "There is no release to install yet."
       : devOnly
         ? "Only development releases so far, so this installs the latest one."
@@ -128,6 +132,13 @@ export function Actions({ app, facts, stack = false }: { app: App; facts: Header
         </ButtonLink>
       ) : null}
       <div className={styles.command}><Command value={facts.command} label={`Copy the command that installs ${app.name}`} /></div>
+      {app.mcp && app.latest_production && <div className={styles.command}>
+        <Command value={`${installCommand(app.app_id)} --mcp`} label={`Copy MCP install command for ${app.name}`} />
+      </div>}
+      {app.mcp?.endpoint.oauth && <div className={styles.command}>
+        <span className={styles.note}>After MCP installation, sign in with</span>
+        <Command value={`silicon-apps mcp-auth ${app.app_id} login`} label="Copy MCP sign-in command" />
+      </div>}
       {app.is_author ? (
         <ButtonLink href={manageAppUrl(app.app_id)} variant="secondary" target="_blank" rel="noopener noreferrer">
           Manage App<ArrowUpRight size={16} strokeWidth={2} aria-hidden="true" />

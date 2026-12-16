@@ -7,6 +7,10 @@ use silicon_apps_server::{AppState, config::Config, router};
 use std::{fs, path::Path};
 use tokio::process::Command;
 
+#[cfg(unix)]
+#[path = "support/mcp.rs"]
+mod mcp;
+
 fn config(dir: &Path, runner: &str) -> Config {
     Config {
         bind: "127.0.0.1:0".parse().unwrap(),
@@ -81,7 +85,7 @@ async fn runner() -> String {
                 "isolated":true,"target":body["target"],
                 "validation":[
                     {"command":"--help","exit_code":0,"stdout":"usage","stderr":""},
-                    {"command":"accounts --json","exit_code":0,"stdout":"{\"app_id\":\"ring\"}","stderr":""},
+                    {"command":"accounts --json","exit_code":0,"stdout":json!({"app_id":body["app_id"]}).to_string(),"stderr":""},
                     {"command":"login status --json","exit_code":0,"stdout":"{\"authenticated\":false}","stderr":""}
                 ]
             }))

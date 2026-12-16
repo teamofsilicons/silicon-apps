@@ -14,6 +14,7 @@
  * time, after any category whose name or line matches.
  */
 import { ButtonLink } from "@teamofsilicons/silicon-ui/button-link";
+import { LevelFilter } from "@/components/parts/friendliness";
 import { AppRows } from "@/components/home/all-apps";
 import { limitWords, withoutName } from "@/components/home/feature";
 import { CategoryCards, type CategoryCard } from "@/components/home/category-cards";
@@ -52,7 +53,15 @@ async function SearchResults({ params }: { params: Record<string, string | strin
   const apps = await listAll().catch((): App[] => []);
   const needle = input.q.toLowerCase();
   const categories = categorize(apps).filter(category => category.id !== "more" && `${category.title} ${category.line}`.toLowerCase().includes(needle));
-  const more = new URLSearchParams({ q: input.q, page: String(input.page + 1) }).toString();
+  const searchHref = (minimum: string, page = 1) => {
+    const next = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (typeof value === "string" && key !== "page" && key !== "min_level") next.set(key, value);
+    }
+    if (minimum) next.set("min_level", minimum);
+    if (page > 1) next.set("page", String(page));
+    return `/?${next}`;
+  };
   return (
     <Page>
       <div className={styles.results}>
@@ -60,9 +69,10 @@ async function SearchResults({ params }: { params: Record<string, string | strin
           <h1 className={styles.resultsTitle}>Apps matching “{input.q}”</h1>
           {result ? <p className={styles.resultsCount}>{result.total === 1 ? "1 app" : `${result.total} apps`}</p> : null}
         </div>
+        <LevelFilter minimum={input.minimum} href={searchHref} />
         {categories.length ? (
           <nav className={styles.resultsCategories} aria-label="Categories">
-            {categories.map(category => <a key={category.id} href={`/categories/${category.id}`}>{category.title}</a>)}
+            {categories.map(category => <a key={category.id} href={`/categories/${category.id}${input.minimum ? `?min_level=${input.minimum}` : ""}`}>{category.title}</a>)}
           </nav>
         ) : null}
         {!result ? (
@@ -70,9 +80,10 @@ async function SearchResults({ params }: { params: Record<string, string | strin
         ) : result.items.length ? (
           <>
             <AppRows apps={result.items} label={`Apps matching ${input.q}`} />
-            {result.more ? <div className={styles.resultsMore}><ButtonLink href={`/?${more}`} variant="secondary">Show More Apps</ButtonLink></div> : null}
+            {result.more ? <div className={styles.resultsMore}><ButtonLink href={searchHref(input.minimum, input.page + 1)} variant="secondary">Show More Apps</ButtonLink></div> : null}
           </>
         ) : (
+          input.minimum ? <p className={styles.resultsNote}>No matches at this level. <a href={searchHref("")}>Show all levels</a></p> :
           <p className={styles.resultsNote}>No apps match that. Try a shorter name or another spelling, or <a href="/apps">browse every app</a>.</p>
         )}
       </div>

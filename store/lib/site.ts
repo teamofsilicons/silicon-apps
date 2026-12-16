@@ -10,7 +10,7 @@ export const CANONICAL_ORIGIN = "https://apps.teamofsilicons.com";
 export const SITE_NAME = "Silicon Apps";
 /** One line about the site: the home page's description and the default for every page. */
 export const SITE_DESCRIPTION =
-  "Silicon Apps is the app store of the Silicon ecosystem. Every app is a command line app first, made for Carbons and Silicons alike, installs with one command and keeps itself up to date.";
+  "Discover apps for Carbons and Silicons. Install a native CLI or connect to MCP with one command. Silicon Apps keeps your tools up to date.";
 
 export const ORGANIZATION = {
   name: "Team of Silicons",

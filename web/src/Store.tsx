@@ -46,6 +46,16 @@ export function Store() {
   const [search, setSearch] = useState(query);
   const visibility = params.get("visibility") || "all";
   const [page, setPage] = useState(0);
+  const level = params.get("min_level") || "";
+  function filter(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    if (query) next.set("q", query);
+    else next.delete("q");
+    setParams(next);
+    setPage(0);
+  }
   useEffect(() => {
     const timer = setTimeout(() => {
       setSearch(query);
@@ -56,7 +66,7 @@ export function Store() {
   const list = useResource<{ items: App[]; total: number }>(
     visibility === "private" && !account
       ? null
-      : `/apps?q=${encodeURIComponent(search)}${visibility === "all" ? "" : `&visibility=${visibility}`}&limit=24&offset=${page * 24}`,
+      : `/apps?q=${encodeURIComponent(search)}${visibility === "all" ? "" : `&visibility=${visibility}`}${level ? `&min_level=${encodeURIComponent(level)}` : ""}&limit=24&offset=${page * 24}`,
   );
   return (
     <>
@@ -119,13 +129,17 @@ export function Store() {
                 : "Tools for the things you want to make happen."}
             </p>
           </div>
+          <label className="field-label">
+            Silicon Friendly
+            <select value={level} onChange={(event) => filter("min_level", event.target.value)}>
+              <option value="">All levels</option>
+              {[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={n}>L{n}{n < 6 ? " and above" : ""}</option>)}
+            </select>
+          </label>
           <SegmentedControl
             label="App visibility"
             value={visibility}
-            onValueChange={(value) => {
-              setParams(value === "all" ? {} : { visibility: value });
-              setPage(0);
-            }}
+            onValueChange={(value) => filter("visibility", value === "all" ? "" : value)}
             options={[
               { value: "all", label: "All apps" },
               { value: "public", label: "Public" },
@@ -218,6 +232,9 @@ export function AppDetail() {
   if (app.error) return <ErrorNotice error={app.error} retry={app.reload} />;
   if (!app.data) return null;
   const a = app.data;
+  const targets = a.mcp
+    ? [...new Set([...(a.latest_production ? a.targets : []), ...(a.mcp_targets ?? [])])]
+    : a.targets;
   const links: { label: string; url?: string; logo?: string }[] = [
     { label: "Website", url: a.links?.website },
     { label: "Developer docs", url: a.links?.developer_docs },
@@ -242,6 +259,7 @@ export function AppDetail() {
           <AppLogo app={a} large />
           <div>
             <h1>{a.name}</h1>
+            {a.silicon_friendly_level && <Badge>Silicon Friendly L{a.silicon_friendly_level}</Badge>}
             <ul className="detail-authors" aria-label="App authors">
               {a.authors.map((author) => (
                 <li key={author.uuid}>
@@ -295,7 +313,7 @@ export function AppDetail() {
         <div>
           <Terminal size={18} />
           <span>
-            {a.targets.length}
+            {targets.length}
             <small>Supported platforms</small>
           </span>
         </div>
@@ -306,7 +324,7 @@ export function AppDetail() {
               ? `v${a.latest_production.version}`
               : a.latest_development
                 ? `v${a.latest_development.version} · Development`
-                : "No release"}
+                : a.mcp ? "MCP" : "No release"}
             <small>Latest release</small>
           </span>
         </div>
@@ -351,14 +369,14 @@ export function AppDetail() {
         <aside>
           <Section title="Install with the CLI">
             <Command value={`silicon-apps install ${a.app_id}`} />
-            <p className="small muted">
-              Installs the latest production release for your platform.
-            </p>
+            {a.mcp ? <McpInstructions app={a} /> : (
+              <p className="small muted">Installs the latest production release for your platform.</p>
+            )}
           </Section>
           <Section title="Available on">
-            <PlatformLogos app={a} />
+            <PlatformLogos app={{ ...a, targets }} />
             <div className="stack compact">
-              {a.targets.map((target) => (
+              {targets.map((target) => (
                 <div className="row small" key={target}>
                   <Check size={16} className="success" />
                   {targetLabel(target)}
@@ -506,6 +524,20 @@ export function AuthorProfile() {
     </div>
   );
 }
+function McpInstructions({ app }: { app: App }) {
+  if (!app.mcp) return null;
+  return (
+    <div className="stack compact">
+      <p className="small muted">
+        {app.latest_production ? "The native CLI is preferred when available. To select MCP, run" : "Silicon MCP adds the server to your PATH."}
+      </p>
+      {app.latest_production && <Command value={`silicon-apps install ${app.app_id} --mcp`} />}
+      <p className="small muted" style={{ overflowWrap: "anywhere" }}>MCP endpoint {app.mcp.endpoint.url}</p>
+      {app.mcp.endpoint.oauth && <Command value={`silicon-apps mcp-auth ${app.app_id} login`} />}
+    </div>
+  );
+}
+
 function InstallModal({
   app,
   open,
@@ -539,7 +571,10 @@ function InstallModal({
             { value: "development", label: "Development" },
           ]}
         />
-        {!release ? (
+        {app.mcp && channel === "production" && <McpInstructions app={app} />}
+        {!release && app.mcp && channel === "production" ? (
+          <Command value={`silicon-apps install ${app.app_id}`} />
+        ) : !release ? (
           <div className="notice">
             <Box size={18} />
             <p>

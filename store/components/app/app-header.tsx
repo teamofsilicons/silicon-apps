@@ -19,19 +19,23 @@ import { withAppIcon } from "@/lib/app-icons";
 import { operatingSystems } from "@/lib/format";
 import { LINKS } from "@/lib/site";
 import type { App } from "@/lib/types";
+import { FriendlyBadge } from "@/components/parts/friendliness";
+import { installTargets, LEVELS } from "@/lib/friendliness";
 import styles from "./app-header.module.css";
 
 /** The labelled facts: a row across the page under the header, or `stacked` one under another (a sidebar);
  * `withDevelopers` false leaves the developers out where a developer card already shows them. */
 export function AppFacts({ app, developers = "chips", stacked = false, withDevelopers = true }: { app: App; developers?: DeveloperStyle; stacked?: boolean; withDevelopers?: boolean }) {
   const facts = headerFacts(app);
-  const systems = operatingSystems(app.targets);
+  const systems = operatingSystems(installTargets(app));
   const release = app.latest_production ?? app.latest_development;
   return (
     <dl className={styles.list} data-stacked={stacked ? "" : undefined}>
       {withDevelopers && app.authors.length ? <div><dt>{app.authors.length === 1 ? "Developer" : "Developers"}</dt><dd><Developers app={app} style={developers} /></dd></div> : null}
       {facts.category ? <div><dt>Category</dt><dd><CategoryChip facts={facts} /></dd></div> : null}
-      <div><dt>Version</dt><dd className={styles.version}>{facts.version ?? "None yet"}</dd></div>
+      <div><dt>Silicon Friendly</dt><dd>{app.silicon_friendly_level ? <a className={styles.signed} href={`${LINKS.appsDocs}/start/publish#silicon-friendly-levels`}>L{app.silicon_friendly_level} · {LEVELS[app.silicon_friendly_level - 1]}</a> : <span className={styles.quiet}>Unrated</span>}</dd></div>
+      {app.mcp && <div><dt>MCP endpoint</dt><dd className={styles.endpoint}>{app.mcp.endpoint.url}</dd></div>}
+      {(facts.version || !app.mcp) && <div><dt>Version</dt><dd className={styles.version}>{facts.version ?? "None yet"}</dd></div>}
       <div><dt>Systems</dt><dd>{systems.length ? (
         <ul className={styles.chips}>
           {systems.map(system => <li key={system} className={styles.chip}><OsMark system={system} className={styles.mark} />{system}</li>)}
@@ -73,6 +77,7 @@ export function AppHeader({ app, developers = "chips", compact = false }: { app:
         <div className={styles.words}>
           <h1 id="app-name" className={styles.name}>
             {app.name}
+            <FriendlyBadge level={app.silicon_friendly_level} />
             {app.visibility === "private" ? <Badge size="sm" tone="neutral">Private</Badge> : null}
           </h1>
           {facts.line ? <p className={styles.line}>{facts.line}</p> : null}
