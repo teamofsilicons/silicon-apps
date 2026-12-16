@@ -3,6 +3,8 @@
  * rating (the number and a star) and the marks of the systems it runs on, the logo and words aligned to the top; the
  * whole row a link to its page. Server-rendered. (The home page's All Apps list that first used them came off, 2026-11-14.)
  */
+import { FriendlyBadge } from "@/components/parts/friendliness";
+import { installTargets } from "@/lib/friendliness";
 import { Search } from "lucide-react";
 import { EmptyState } from "@teamofsilicons/silicon-ui/empty-state";
 import { LinkItem, List } from "@/components/parts/rows";
@@ -20,7 +22,9 @@ function Meta({ app }: { app: App }) {
   return (
     <>
       {app.rating !== null ? <span aria-label={`${formatRating(app.rating)} out of 5 stars`}>{formatRating(app.rating)} <span className={styles.star} aria-hidden="true">★</span></span> : <span>No ratings yet</span>}
-      <OsIcons targets={app.targets} />
+      <FriendlyBadge level={app.silicon_friendly_level} />
+      {app.mcp && <span>{app.latest_production ? "CLI + MCP" : "MCP"}</span>}
+      <OsIcons targets={installTargets(app)} />
     </>
   );
 }

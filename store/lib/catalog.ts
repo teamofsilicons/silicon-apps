@@ -7,6 +7,7 @@
  */
 import { api } from "./api";
 import { TARGETS } from "./format";
+import { installTargets, minimumLevel } from "./friendliness";
 import { MIN_INSTALLS, MIN_RATINGS, PERIODS, SORTS, type Period, type Sort } from "./filters";
 import type { App, AppList } from "./types";
 
@@ -19,6 +20,7 @@ export type Visibility = "all" | "public" | "private";
 export { MIN_INSTALLS, MIN_RATINGS, PERIODS, SORTS, type Period, type Sort } from "./filters";
 
 export type SearchInput = {
+  minimum: string;
   q: string;
   target: string;
   visibility: Visibility;
@@ -37,7 +39,7 @@ export type SearchResult = { items: App[]; total: number; page: number; more: bo
 
 /** How many additional filters are set (the sort counts, the search text does not). */
 export function activeFilters(input: SearchInput): number {
-  return [input.target, input.visibility !== "all", input.added, input.released, input.minInstalls, input.minRating, input.sort !== "relevance"].filter(Boolean).length;
+  return [input.minimum, input.target, input.visibility !== "all", input.added, input.released, input.minInstalls, input.minRating, input.sort !== "relevance"].filter(Boolean).length;
 }
 
 function query(params: Record<string, string | number | undefined>): string {
@@ -47,18 +49,18 @@ function query(params: Record<string, string | number | undefined>): string {
   return text ? `?${text}` : "";
 }
 
-export async function listPage(q: string, visibility: Visibility, limit: number, offset: number, anonymous = false, sort: Sort = "relevance"): Promise<AppList> {
+export async function listPage(q: string, visibility: Visibility, limit: number, offset: number, anonymous = false, sort: Sort = "relevance", minimum = ""): Promise<AppList> {
   return api<AppList>(
-    `/v1/apps${query({ q: q || undefined, visibility: visibility === "all" ? undefined : visibility, sort: sort === "relevance" ? undefined : sort, limit, offset })}`,
+    `/v1/apps${query({ q: q || undefined, min_level: minimum, visibility: visibility === "all" ? undefined : visibility, sort: sort === "relevance" ? undefined : sort, limit, offset })}`,
     { anonymous },
   );
 }
 
 /** Every app the visitor can see for this query, in the API's order (bounded). */
-export async function listAll(q = "", visibility: Visibility = "all", anonymous = false, sort: Sort = "relevance"): Promise<App[]> {
+export async function listAll(q = "", visibility: Visibility = "all", anonymous = false, sort: Sort = "relevance", minimum = ""): Promise<App[]> {
   const items: App[] = [];
   for (let offset = 0; offset < MAX_SCAN; offset += 100) {
-    const page = await listPage(q, visibility, 100, offset, anonymous, sort);
+    const page = await listPage(q, visibility, 100, offset, anonymous, sort, minimum);
     items.push(...page.items);
     if (items.length >= page.total || page.items.length === 0) break;
   }
@@ -79,6 +81,7 @@ export function parseSearch(params: Record<string, string | string[] | undefined
   const sort = one("sort");
   return {
     q: one("q").slice(0, 200),
+    minimum: minimumLevel(one("min_level")),
     target: (TARGETS as readonly string[]).includes(target) ? target : "",
     visibility: visibility === "public" || visibility === "private" ? visibility : "all",
     added: period("added"),
@@ -106,13 +109,13 @@ export async function search(input: SearchInput): Promise<SearchResult> {
   const shown = input.page * PAGE_SIZE;
   const narrowing = input.target || input.added || input.released || input.minInstalls || input.minRating;
   if (!narrowing && shown <= 100) {
-    const result = await listPage(input.q, input.visibility, shown, 0, false, input.sort);
+    const result = await listPage(input.q, input.visibility, shown, 0, false, input.sort, input.minimum);
     return { items: result.items, total: result.total, page: input.page, more: result.total > result.items.length };
   }
   const now = Date.now();
-  const matching = (await listAll(input.q, input.visibility, false, input.sort)).filter(
+  const matching = (await listAll(input.q, input.visibility, false, input.sort, input.minimum)).filter(
     (app) =>
-      (!input.target || app.targets.includes(input.target)) &&
+      (!input.target || installTargets(app).includes(input.target)) &&
       within(app.created_at, input.added, now) &&
       within(lastRelease(app), input.released, now) &&
       app.installs >= input.minInstalls &&

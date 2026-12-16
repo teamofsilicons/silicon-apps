@@ -229,6 +229,10 @@ pub struct App {
     pub updated_at: String,
     pub authors: Vec<Author>,
     pub admin_uuid: String,
+    #[serde(default)]
+    pub mcp: Option<silicon_apps_package::McpListing>,
+    #[serde(default)]
+    pub friendliness: crate::friendliness::Friendliness,
     pub packages: Vec<Package>,
     pub releases: Vec<Release>,
     pub reviews: Vec<Review>,
@@ -390,7 +394,10 @@ impl App {
         signed_by.sort();
         signed_by.dedup();
         let mut v = json!({"app_id":self.app_id,"name":self.name,"description":self.description,"tagline":self.tagline,"logo":self.logo,"banner":self.banner,"logo_alt":self.logo_alt,"banner_alt":self.banner_alt,"tags":self.tags,"visibility":self.visibility,"links":self.links,"interface_api_documentation_url":self.interface_api_documentation_url,"interface_use_cases":self.interface_use_cases,"interface_license":self.interface_license,"carousel":self.carousel,"published":self.published,"setup_step":self.setup_step,"created_at":self.created_at,"updated_at":self.updated_at,"authors":self.authors,"targets":targets,"unsupported_targets":latest.map(|r| r.unsupported_targets.clone()).unwrap_or_default(),"latest_production":self.latest("production"),"latest_development":self.latest("development"),"signed":latest.is_some_and(|r| r.package_ids.iter().all(|id| r.signatures.contains_key(id))),"signed_by_author":latest.is_some_and(|r| r.signed_by_author),"signed_by":signed_by,"withdrawn_releases":self.withdrawn(None),"rating":self.rating(),"review_count":self.reviews.len(),"installs":self.installs,"is_author":self.is_author(who),"is_admin":self.is_admin(who)});
+        v["mcp"] = json!(self.mcp);
+        v["silicon_friendly_level"] = json!(self.friendliness.level);
         if self.is_author(who) {
+            v["friendliness_request"] = json!(self.friendliness.pending);
             v["organization_access"] = json!(self.organization_access);
             v["domains"] = json!(self.domains);
             v["user_storage"] = json!(self.user_storage);
@@ -453,8 +460,8 @@ impl App {
         if !self.published && self.tagline.is_empty() {
             errors.push(json!({"field":"tagline","message":format!("Tagline must contain 1 to {TAGLINE_MAX_CHARS} characters.")}));
         }
-        if self.releases.iter().all(Release::is_withdrawn) {
-            errors.push(json!({"field":"packages","message":"Create a development release with validated packages for linux-x86_64, windows-x86_64 and macos-aarch64, or a reason for each one it leaves out.","missing_targets":REQUIRED_RELEASE_TARGETS}));
+        if self.mcp.is_none() && self.releases.iter().all(Release::is_withdrawn) {
+            errors.push(json!({"field":"packages","message":"Connect an HTTPS MCP server or create a development release with validated packages for linux-x86_64, windows-x86_64 and macos-aarch64, or a reason for each one it leaves out.","missing_targets":REQUIRED_RELEASE_TARGETS}));
         }
         for channel in ["development", "production"] {
             if let Some(release) = self.latest(channel) {
@@ -470,7 +477,10 @@ impl App {
                 }
             }
         }
-        json!({"ready":errors.is_empty(),"errors":errors,"required_commands":COMMANDS,"required_targets":REQUIRED_RELEASE_TARGETS})
+        let only_mcp = self.mcp.is_some() && self.releases.iter().all(Release::is_withdrawn);
+        json!({"ready":errors.is_empty(),"errors":errors,
+            "required_commands":if only_mcp { &[][..] } else { &COMMANDS[..] },
+            "required_targets":if only_mcp { &[][..] } else { &REQUIRED_RELEASE_TARGETS[..] }})
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]

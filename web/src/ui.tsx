@@ -192,6 +192,12 @@ export function AppCard({
         <h3>{app.name}</h3>
         <span className="muted small">{app.app_id}</span>
       </div>
+      {(app.silicon_friendly_level || app.mcp) && (
+        <div className="row">
+          {app.silicon_friendly_level && <Badge>Silicon Friendly L{app.silicon_friendly_level}</Badge>}
+          {app.mcp && <Badge>{app.latest_production ? "CLI + MCP" : "MCP"}</Badge>}
+        </div>
+      )}
       <p>{app.description || "Add a description to introduce your app."}</p>
       <div className="row between card-meta">
         <span className="row">

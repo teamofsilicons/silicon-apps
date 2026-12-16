@@ -11,18 +11,19 @@
 import { Check } from "lucide-react";
 import { OsMark } from "@/components/home/os-icons";
 import { osOf, targetLabel, TARGETS } from "@/lib/format";
+import { installTargets } from "@/lib/friendliness";
 import type { App } from "@/lib/types";
 import styles from "./compatibility.module.css";
 
 const SYSTEMS = ["macOS", "Linux", "Windows"];
 
 export function Compatibility({ app }: { app: App }) {
-  const built = new Set(app.targets);
+  const built = new Set(installTargets(app));
   const reasons = app.unsupported_targets ?? {};
   return (
     <section className={styles.section} aria-labelledby="compatibility-title">
       <h2 id="compatibility-title" className={styles.title}>Compatibility</h2>
-      <p className={styles.lede}>The CLI installs the build for your system and processor by itself.</p>
+      <p className={styles.lede}>{app.mcp ? "Silicon Apps selects an available CLI build or connects through Silicon MCP. The MCP label marks targets that use the server." : "The CLI installs the build for your system and processor by itself."}</p>
       <ul className={styles.systems}>
         {SYSTEMS.map(system => {
           const targets = TARGETS.filter(target => osOf(target) === system);
@@ -38,7 +39,7 @@ export function Compatibility({ app }: { app: App }) {
                 {targets.map(target => {
                   const label = targetLabel(target).replace(`${system} `, "");
                   return built.has(target) ? (
-                    <li key={target} className={styles.chip}><Check size={14} strokeWidth={2.25} aria-hidden="true" className={styles.check} />{label}</li>
+                    <li key={target} className={styles.chip}><Check size={14} strokeWidth={2.25} aria-hidden="true" className={styles.check} />{label}{app.mcp && (!app.latest_production || !app.targets.includes(target)) ? " · MCP" : ""}</li>
                   ) : (
                     <li key={target} className={styles.chip} data-off=""><span className="sr-only">Not available: </span>{label}</li>
                   );

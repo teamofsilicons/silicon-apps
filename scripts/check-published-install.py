@@ -58,6 +58,12 @@ def main():
             docs = json.loads(cli(home, ['docs', 'storage', '--json']))
             assert docs['topic'] == 'storage' and 'storage:write' in docs['content']
             assert 'storage' in cli(home, ['storage', '--help']).lower()
+            if tuple(map(int, version.split('.'))) >= (0, 4, 0):
+                assert '--mcp' in cli(home, ['install', '--help'])
+                assert '--min-level' in cli(home, ['search', '--help'])
+                assert 'mcp' in cli(home, ['setup', '--help']).lower()
+                listing = json.loads(cli(home, ['search', 'silicon-mcp', '--json']))['items'][0]
+                assert listing['app_id'] == 'silicon-mcp' and 'silicon_friendly_level' in listing
         print(json.dumps({'version': version, 'platform': os.name,
                           'public_bootstrap': True, 'signed_catalog_install': True,
                           'storage_documentation': True, 'signed_out': True}))

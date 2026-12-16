@@ -295,7 +295,8 @@ fn developer_route(method: &Method, path: &str) -> bool {
             | ("DELETE", ["apps", _])
             | ("POST", ["apps", _, "restore"])
             | ("POST", ["invites", _, "accept" | "decline"])
-            | ("PUT", ["apps", _, "access" | "webhook"])
+            | ("PUT", ["apps", _, "access" | "webhook" | "mcp"])
+            | ("POST", ["apps", _, "friendliness"])
             | (
                 "POST",
                 [

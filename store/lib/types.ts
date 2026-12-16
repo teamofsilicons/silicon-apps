@@ -54,6 +54,9 @@ export type Links = {
 };
 
 export type App = {
+  mcp?: { id: string; endpoint: { url: string; oauth: boolean } } | null;
+  mcp_targets?: string[];
+  silicon_friendly_level?: number | null;
   organization_id?:string|null;
   publisher?:{type:"organization"|"personal";id?:string;name?:string|null;logo_url?:string|null;uuid?:string};
   app_id: string;

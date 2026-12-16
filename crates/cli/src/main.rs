@@ -11,7 +11,7 @@ const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 const TELEMETRY_REMOVED: &str =
     "Telemetry was removed from Silicon Apps; there is nothing to turn on or off.";
 
-const HELP: &str = "Silicon Apps is the developer platform, app store and sole app updater.\n\nQUICK START\n  silicon-apps search terminal\n  silicon-apps install briefcase\n  silicon-apps login --slt TOKEN\n  silicon-apps create ring --name Ring\n  silicon-apps setup ring details --tagline \"Voice calls for Carbons and Silicons\" --description-file description.txt\n  silicon-apps validate ./package\n  silicon-apps pack ./package --output ring.tar.gz\n  silicon-apps upload ring --target linux-x86_64 ring.tar.gz\n  silicon-apps upload ring --target windows-x86_64 --confirm-platform-checks ring.tar.gz\n  silicon-apps upload ring --target macos-aarch64 --confirm-platform-checks ring.tar.gz\n  silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package WINDOWS_PACKAGE_ID --package MACOS_PACKAGE_ID\n  silicon-apps promote ring RELEASE_ID --version 1.0.0\n  silicon-apps publish ring\n\nTraverse every branch with --help. `silicon-apps docs` includes the complete guide;\n`silicon-apps docs tree` prints every command and flag. Public browsing and installs need no login.\nUse --json for machine output and --idempotency-key KEY to safely retry a mutation.\n\nState: $SILICON_HOME/.apps or ~/.apps. Every published package must implement\n--help, accounts --json, and login status --json. Linux validation runs in isolated server runners. Windows and macOS uploads require\n--confirm-platform-checks after checking the required commands on that platform. Bundled install scripts run automatically during installation and updates.\n\nSource: https://github.com/teamofsilicons/silicon-apps\nDocs: https://developers.teamofsilicons.com/docs\nRust: https://docs.rs/silicon-apps-client";
+const HELP: &str = "Silicon Apps is the developer platform, app store and sole app updater.\n\nQUICK START\n  silicon-apps search terminal --min-level L2\n  silicon-apps setup atlas mcp --url https://example.org/mcp\n  silicon-apps install atlas --mcp\n  silicon-apps install briefcase\n  silicon-apps login --slt TOKEN\n  silicon-apps create ring --name Ring\n  silicon-apps setup ring details --tagline \"Voice calls for Carbons and Silicons\" --description-file description.txt\n  silicon-apps validate ./package\n  silicon-apps pack ./package --output ring.tar.gz\n  silicon-apps upload ring --target linux-x86_64 ring.tar.gz\n  silicon-apps upload ring --target windows-x86_64 --confirm-platform-checks ring.tar.gz\n  silicon-apps upload ring --target macos-aarch64 --confirm-platform-checks ring.tar.gz\n  silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package WINDOWS_PACKAGE_ID --package MACOS_PACKAGE_ID\n  silicon-apps promote ring RELEASE_ID --version 1.0.0\n  silicon-apps publish ring\n\nTraverse every branch with --help. `silicon-apps docs` includes the complete guide;\n`silicon-apps docs tree` prints every command and flag. Public browsing and installs need no login.\nUse --json for machine output and --idempotency-key KEY to safely retry a mutation.\n\nState: $SILICON_HOME/.apps or ~/.apps. Every published package must implement\n--help, accounts --json, and login status --json. Linux validation runs in isolated server runners. Windows and macOS uploads require\n--confirm-platform-checks after checking the required commands on that platform. Bundled install scripts run automatically during installation and updates.\n\nSource: https://github.com/teamofsilicons/silicon-apps\nDocs: https://developers.teamofsilicons.com/docs\nRust: https://docs.rs/silicon-apps-client";
 
 #[derive(Parser)]
 #[command(name="silicon-apps",version,about="Create, publish, discover and install Silicon Apps",long_about=HELP,subcommand_required=true,arg_required_else_help=true)]
@@ -40,10 +40,24 @@ enum Command {
     Search {
         #[arg(default_value = "")]
         query: String,
+        /// Minimum Silicon Friendly level (1-3 or L1-L3). Omit to include apps without a badge.
+        #[arg(long, value_parser=parse_level, alias="min-silicon-friendly")]
+        min_level: Option<u8>,
         #[arg(long)]
         private: bool,
         #[arg(long)]
         mine: bool,
+    },
+    /// Request or manage Silicon Friendly reviews.
+    Friendliness {
+        #[command(subcommand)]
+        action: Friendliness,
+    },
+    /// Sign in to a managed MCP endpoint. Pipe tokens through stdin.
+    McpAuth {
+        app: String,
+        #[arg(value_parser=["login","status","token","revoke","logout"])]
+        action: String,
     },
     /// List public, shared private, or your authored apps (including Continue setup drafts).
     List {
@@ -239,6 +253,9 @@ enum Command {
     /// Install a channel or exact version for this platform. Quote 'app>dev@1.2.3'.
     Install {
         app: String,
+        /// Use the app's MCP endpoint even when it also ships a native CLI.
+        #[arg(long, conflicts_with = "archive")]
+        mcp: bool,
         #[arg(short = 'y', long)]
         yes: bool,
         /// Install a local archive and register it for channel updates (bootstrap/offline).
@@ -330,8 +347,45 @@ enum Command {
         topic: String,
     },
 }
+fn parse_level(input: &str) -> std::result::Result<u8, String> {
+    match input
+        .strip_prefix(['L', 'l'])
+        .unwrap_or(input)
+        .parse::<u8>()
+    {
+        Ok(n) if package::SILICON_FRIENDLY_LEVELS.contains(&n) => Ok(n),
+        _ => Err("Choose a Silicon Friendly level from L1 to L3.".into()),
+    }
+}
+#[derive(Subcommand)]
+enum Friendliness {
+    /// Request a check for a published app you author.
+    Request { app: String },
+    /// List pending checks (team reviewers only).
+    Queue,
+    /// Close the current request with a level, or decline to award a badge.
+    Decide {
+        app: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long,value_parser=parse_level,required_unless_present="decline")]
+        level: Option<u8>,
+        #[arg(long, conflicts_with = "level")]
+        decline: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum Setup {
+    /// Connect a remote HTTPS server or disconnect it with --clear.
+    Mcp {
+        #[arg(long, required_unless_present = "clear")]
+        url: Option<String>,
+        #[arg(long, requires = "url")]
+        oauth: bool,
+        #[arg(long, conflicts_with = "url")]
+        clear: bool,
+    },
     /// Save required details; publishing needs a 200–600 character description and a tagline.
     Details {
         #[arg(long)]
@@ -629,6 +683,28 @@ enum ConfigAction {
 /// Windows gives the main thread in debug builds, so everything runs on one
 /// thread with a known, larger stack.
 fn main() {
+    // Managed commands own their flags, stdin, stdout and exit status. Never
+    // let clap interpret a tool argument as an Apps command or global option.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("__mcp")) {
+        let result = (|| -> Result<i32> {
+            let home = PathBuf::from(args.next().context("Missing MCP home")?);
+            let app = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .context("Missing MCP app")?;
+            apps::mcp::dispatch(
+                &LocalState::new(home)?,
+                &app,
+                &args.collect::<Vec<_>>(),
+                None,
+            )
+        })();
+        std::process::exit(result.unwrap_or_else(|e| {
+            eprintln!("error: {e:#}");
+            1
+        }));
+    }
     let worker = std::thread::Builder::new()
         .name("silicon-apps".into())
         .stack_size(16 * 1024 * 1024)
@@ -728,6 +804,10 @@ async fn execute(cli: &Cli) -> Result<Value> {
         );
     }
     let state = LocalState::discover(cli.home.as_deref())?;
+    if let Command::McpAuth { app, action } = &cli.command {
+        let code = apps::mcp::dispatch(&state, app, &[], Some(action))?;
+        std::process::exit(code);
+    }
     let mut config = state.config()?;
     if let Some(server) = &cli.server {
         config.server = server.clone();
@@ -772,7 +852,41 @@ async fn execute(cli: &Cli) -> Result<Value> {
             query,
             private,
             mine,
-        } => client.search(query, *private, *mine).await?,
+            min_level,
+        } => {
+            client
+                .search_by_level(query, *private, *mine, *min_level)
+                .await?
+        }
+        Command::McpAuth { .. } => unreachable!(),
+        Command::Friendliness { action } => match action {
+            Friendliness::Request { app } => {
+                client
+                    .action("POST", app, &["friendliness"], Some(json!({})), key)
+                    .await?
+            }
+            Friendliness::Queue => {
+                client
+                    .request("GET", &["v1", "friendliness"], &[], None, None)
+                    .await?
+            }
+            Friendliness::Decide {
+                app,
+                request_id,
+                level,
+                ..
+            } => {
+                client
+                    .request(
+                        "PUT",
+                        &["v1", "friendliness", app],
+                        &[],
+                        Some(json!({"request_id":request_id,"level":level})),
+                        key,
+                    )
+                    .await?
+            }
+        },
         Command::List {
             private,
             mine,
@@ -924,6 +1038,24 @@ async fn execute(cli: &Cli) -> Result<Value> {
             }
         },
         Command::Setup { app, step } => match step {
+            Setup::Mcp { url, oauth, .. } => {
+                let endpoint = url.as_ref().map(|url| package::McpEndpoint {
+                    url: url.clone(),
+                    oauth: *oauth,
+                });
+                if let Some(e) = &endpoint {
+                    e.validate()?;
+                }
+                client
+                    .action(
+                        "PUT",
+                        app,
+                        &["mcp"],
+                        Some(json!({"endpoint":endpoint})),
+                        key,
+                    )
+                    .await?
+            }
             Setup::Details {
                 name,
                 tagline,
@@ -1347,6 +1479,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
         },
         Command::Install {
             app,
+            mcp,
             yes,
             archive,
             sha256,
@@ -1401,7 +1534,16 @@ async fn execute(cli: &Cli) -> Result<Value> {
                     )
                     .await?
                 } else {
-                    install::install(&client, &state, &config, &spec, switch).await?
+                    install::install_preferred(
+                        &client,
+                        &state,
+                        &config,
+                        &spec,
+                        switch,
+                        *mcp,
+                        &std::env::current_exe()?,
+                    )
+                    .await?
                 };
                 let mut result = serde_json::to_value(outcome)?;
                 if let Some(notice) = result["notice"].as_str() {

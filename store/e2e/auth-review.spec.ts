@@ -36,9 +36,10 @@ test("signed in, the sidebar's account menu shows the account; Sign Out ends the
   const page = await context.newPage();
   await page.goto("/apps/briefcase");
   const sidebar = page.getByRole("complementary", { name: "Sidebar" });
-  await sidebar.getByRole("button", { name: "Account, signed in as c:ada" }).click();
+  await sidebar.getByRole("button", { name: "Account, c:ada" }).click();
   const menu = page.getByRole("dialog", { name: "Account" });
-  await expect(menu).toContainText("c:ada · Carbon");
+  await expect(menu).toContainText("c:ada");
+  await expect(menu.getByRole("link", { name: "Your accounts" })).toBeVisible();
   await page.screenshot({ path: "test-results/account-menu.png" });
   await menu.getByRole("button", { name: "Sign Out" }).click();
   await expect(page).toHaveURL(/\/apps\/briefcase$/);
