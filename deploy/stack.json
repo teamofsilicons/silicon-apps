@@ -55,6 +55,14 @@
               "NoncurrentVersionExpiration": {
                 "NoncurrentDays": 14
               }
+            },
+            {
+              "Id": "ExpireNoncurrentHourlyBackups",
+              "Prefix": "backups/20",
+              "Status": "Enabled",
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 1
+              }
             }
           ]
         }
@@ -328,7 +336,7 @@
         "ImageId": {
           "Ref": "X86Ami"
         },
-        "InstanceType": "t3.small",
+        "InstanceType": "t3.micro",
         "IamInstanceProfile": {
           "Ref": "WorkerProfile"
         },
