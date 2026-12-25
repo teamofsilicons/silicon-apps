@@ -95,3 +95,46 @@ async fn the_single_cookie_from_before_still_works() {
         &callback(&app, &state, &format!("apps_oauth_state={state}")).await
     ));
 }
+
+/// Browsers drop tabs and line breaks inside a URL, so `/<tab>/evil.example` is another site to them.
+#[tokio::test]
+async fn sign_in_returns_only_to_this_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let mut wrong = vec![];
+    for (return_to, allowed) in [
+        ("/", true),
+        ("/apps/ring?tab=reviews&sort=new#install", true),
+        ("/search?q=voice%20calls", true),
+        ("/search?q=caf\u{e9}", true),
+        ("/search?next=https://evil.example/", true),
+        ("", false),
+        ("apps/ring", false),
+        ("https://evil.example/", false),
+        ("//evil.example/", false),
+        ("///evil.example/", false),
+        ("/\\evil.example/", false),
+        ("/\t/evil.example/", false),
+        ("\t//evil.example/", false),
+        ("/\n/evil.example/", false),
+        ("/\r/evil.example/", false),
+        ("/apps\u{0}", false),
+        ("/apps\u{b}", false),
+        ("/apps\u{7f}", false),
+        ("/apps\u{85}", false),
+    ] {
+        let query: String = url::form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
+        let path = format!("/v1/auth/login?return_to={query}");
+        let r = send(&app, "GET", &path, None, None, None, &[]).await;
+        if r.status != if allowed { 303 } else { 400 } {
+            // Where a browser would really go after sign-in.
+            let page = url::Url::parse("https://apps.example.test/").unwrap();
+            let lands = page.join(return_to).map(|url| url.to_string());
+            wrong.push(format!(
+                "{return_to:?}: {}, browser lands on {lands:?}",
+                r.status
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
