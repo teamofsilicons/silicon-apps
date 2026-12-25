@@ -540,6 +540,7 @@ pub fn extract_archive(bytes: &[u8], destination: &Path) -> Result<Manifest> {
         .take(MAX_EXTRACTED_BYTES + (MAX_ENTRIES as u64 * 1024) + 1);
     let mut archive = tar::Archive::new(reader);
     let mut seen = BTreeSet::new();
+    let mut created = 0usize;
     let mut total = 0u64;
     for entry in archive
         .entries()
@@ -571,6 +572,16 @@ pub fn extract_archive(bytes: &[u8], destination: &Path) -> Result<Manifest> {
             "uncompressed archive is too large"
         );
         let output = destination.join(&path);
+        // Count what this entry adds to the disk, including parent directories the
+        // archive never lists, so a few deep paths cannot create far more than the limit.
+        created += usize::from(kind.is_file());
+        for directory in output.ancestors().skip(usize::from(kind.is_file())) {
+            if directory.try_exists()? {
+                break;
+            }
+            created += 1;
+        }
+        ensure!(created <= MAX_ENTRIES, "archive contains too many entries");
         if kind.is_dir() {
             fs::create_dir_all(&output)?;
             continue;
@@ -876,5 +887,71 @@ mod tests {
                 .to_string()
                 .contains("links")
         );
+    }
+    /// Empty files, each at the bottom of its own chain of `depth` directories.
+    fn deep_archive(files: usize, depth: usize) -> Vec<u8> {
+        let mut a = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        for n in 0..files {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_mode(0o644);
+            h.set_cksum();
+            let path = format!("{n}/{}f", "a/".repeat(depth - 1));
+            a.append_data(&mut h, path, Cursor::new([])).unwrap();
+        }
+        a.into_inner().unwrap().finish().unwrap()
+    }
+    fn directories(root: &Path) -> usize {
+        walkdir::WalkDir::new(root)
+            .min_depth(1)
+            .into_iter()
+            .filter(|entry| entry.as_ref().unwrap().file_type().is_dir())
+            .count()
+    }
+    #[test]
+    fn implied_directories_count_towards_the_entry_limit() {
+        // 100 files in a small archive ask for 30,000 directories.
+        let temp = tempfile::tempdir().unwrap();
+        let error = extract_archive(&deep_archive(100, 300), temp.path())
+            .unwrap_err()
+            .to_string();
+        let made = directories(temp.path());
+        assert!(
+            made <= MAX_ENTRIES,
+            "{made} directories were created before: {error}"
+        );
+        assert!(error.contains("too many entries"), "{error}");
+    }
+    #[test]
+    fn shared_and_listed_directories_count_once() {
+        // 21 directories and 19,979 files: exactly the limit, then one more file.
+        for (files, allowed) in [(19_979, true), (19_980, false)] {
+            let mut a = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+            let parent = "d/".repeat(20);
+            for n in 0..files {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(0);
+                h.set_mode(0o644);
+                h.set_cksum();
+                a.append_data(&mut h, format!("{parent}{n}"), Cursor::new([]))
+                    .unwrap();
+            }
+            for path in ["d/d", "listed"] {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Directory);
+                h.set_size(0);
+                h.set_mode(0o755);
+                h.set_cksum();
+                a.append_data(&mut h, path, Cursor::new([])).unwrap();
+            }
+            let bytes = a.into_inner().unwrap().finish().unwrap();
+            let error = inspect_archive(&bytes).unwrap_err().to_string();
+            // Nothing here has a manifest; within the limit that is the only complaint.
+            assert_eq!(
+                !error.contains("entries"),
+                allowed,
+                "{files} files: {error}"
+            );
+        }
     }
 }
