@@ -351,20 +351,49 @@ Before accepting traffic:
 
 ## Backups and rollback
 
-The installer configures an hourly systemd backup timer. `backup.py` uses
-SQLite's backup API and an integrity check, then includes immutable package and
-media objects in a private S3 archive. It selects only committed hash-named
-objects and MIME sidecars, skipping temporary uploads before inspecting files.
-Duplicate uploads never replace committed objects. It refuses to create an empty database
-when the source is absent. The stack retains the bucket and host data volumes;
-backup objects expire after 14 days.
+The installer configures an hourly systemd timer. Each `backups/<time>.tar.gz`
+contains a consistent SQLite snapshot and a manifest with the SHA-256 and size
+of every committed package, media file and MIME sidecar. The host checks the
+catalog and its file references before publishing. It stages hard links to new
+or changed files, verifies their hashes and uploads them under
+`backups/objects/` before publishing the snapshot. Staging uploads are ignored.
+The local `backup-objects.json` cache is scoped to one bucket and region. Removing
+it forces a fresh upload. Never transfer the cache to a replacement host.
 
-For a restore, stop the API, preserve the current state, download the chosen
-backup through an authorized operator, verify it, and restore the database,
-packages and media together. Keep files owned by `silicon-apps`, directory mode
-0700 and database mode 0600. Never restore production data into the development
-fixture directory. Restart and verify database integrity, actual catalog
-contents and authenticated behavior before restoring traffic.
+Keep bucket versioning enabled and preserve the stack's two lifecycle rules.
+Hourly snapshots expire after 14 days. The writer refreshes shared objects
+at least weekly while active. If a host stops or a file disappears just before
+a refresh, S3 can hide that file behind an expiration marker before the last
+snapshot expires. Its data version remains recoverable for 14 more days.
+The shorter noncurrent rule applies only to `backups/20`, never to shared files.
+An ordinary download of just the current objects can miss required data.
+Check the timer and the age of the latest successful snapshot after every deploy.
+
+Run a recovery drill from an authorized operator environment with Python 3 and
+botocore installed. Use a private disk large enough for an uncompressed copy.
+The operator needs GetObject for the snapshot plus ListBucketVersions and
+GetObjectVersion for the shared prefix. Keep the production host write-only.
+Select an hourly key and a new path outside live data and development fixtures.
+
+```sh
+umask 077
+python3 deploy/restore_backup.py --profile silicon-deployment --region us-east-2 \
+  --bucket "$BUCKET" --key "$HOURLY_KEY" --output "$NEW_PRIVATE_DIRECTORY"
+```
+
+The helper also reads the earlier full archives. Use `--version-id` for an
+older snapshot version. It verifies the archive, the catalog, foreign keys,
+file digests and referenced packages before exposing the recovered directory.
+A failed check discards the partial copy. For an account move, recover a
+complete copy or copy the required object versions too. Verify a fresh backup
+and restore from the destination account before retiring the source.
+
+A drill leaves the API online. For an actual cutover, stop the API, preserve
+the current state, and restore the verified database, packages and media
+together. Keep the files owned by `silicon-apps`, directories mode 0700 and
+files mode 0600. Keep stale SQLite WAL and SHM files out of the restored
+directory. Restart and verify catalog contents, package downloads and
+authenticated behavior before restoring traffic.
 
 Retain the prior release until live verification is complete. Code rollback
 cannot undo a database migration by itself; restore a compatible backup when a
