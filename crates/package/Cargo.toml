@@ -1,6 +1,6 @@
 [package]
 name = "silicon-apps-package"
-version = "0.2.1"
+version = "0.2.2"
 edition.workspace = true
 description = "Safe package manifest validation, packing and extraction for Silicon Apps"
 license.workspace = true
@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+url.workspace = true
 flate2.workspace = true
 tar.workspace = true
 serde.workspace = true

@@ -73,6 +73,18 @@ pub fn check_csrf(s: &Shared, headers: &HeaderMap) -> Result<()> {
     }
     Ok(())
 }
+/// Whether a browser on `origin` that is sent to `path` stays on `origin`.
+/// Browsers drop tabs and line breaks inside a URL, which would turn
+/// `/<tab>/other.example` into another site, so no control character is allowed.
+fn is_local_path(origin: &str, path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(|c: char| c == '\\' || c.is_control())
+        && url::Url::parse(origin).is_ok_and(|site| {
+            site.join(path)
+                .is_ok_and(|target| target.origin() == site.origin())
+        })
+}
 fn request_origin(s: &Shared, headers: &HeaderMap) -> String {
     for name in ["X-Forwarded-Host", "Host"] {
         if let Some(host) = headers.get(name).and_then(|v| v.to_str().ok())
@@ -295,7 +307,8 @@ fn developer_route(method: &Method, path: &str) -> bool {
             | ("DELETE", ["apps", _])
             | ("POST", ["apps", _, "restore"])
             | ("POST", ["invites", _, "accept" | "decline"])
-            | ("PUT", ["apps", _, "access" | "webhook"])
+            | ("PUT", ["apps", _, "access" | "webhook" | "mcp"])
+            | ("POST", ["apps", _, "friendliness"])
             | (
                 "POST",
                 [
@@ -453,15 +466,12 @@ pub async fn handle_auth(
             ApiError::unavailable("Browser sign-in requires APPS_ACCOUNTS_APP_SECRET.")
         })?;
         let return_to = q.get("return_to").map(String::as_str).unwrap_or("/");
-        if !return_to.starts_with('/')
-            || return_to.starts_with("//")
-            || return_to.contains(['\\', '\r', '\n'])
-        {
+        let origin = request_origin(s, headers);
+        if !is_local_path(&origin, return_to) {
             return Err(ApiError::bad(
                 "return_to must be a local path beginning with one slash.",
             ));
         }
-        let origin = request_origin(s, headers);
         let state = silicon_accounts_client::random_state();
         let pkce = silicon_accounts_client::pkce_pair();
         {

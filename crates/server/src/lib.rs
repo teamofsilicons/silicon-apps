@@ -4,6 +4,7 @@ pub mod config;
 pub mod discovery;
 pub mod error;
 pub mod events;
+pub mod friendliness;
 mod integrations;
 pub mod model;
 mod objects;
@@ -18,14 +19,15 @@ pub mod user_storage;
 
 use axum::{
     Extension, Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, State},
+    body::{Body, Bytes, HttpBody},
+    extract::State,
     http::{HeaderMap, Method, Uri},
     response::{IntoResponse, Response},
     routing::{any, get},
 };
 use config::Config;
 use error::{ApiError, Result};
+use http_body_util::{BodyExt, Limited};
 use model::*;
 use serde_json::{Value, json};
 use silicon_accounts_client::AccountsClient;
@@ -108,6 +110,13 @@ impl AppState {
             }
         }
         store.signer = Some(signer.clone());
+        store.reviewers = std::env::var("APPS_FRIENDLINESS_REVIEWERS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
         // Silicon Apps records no telemetry, and asks Accounts not to record
         // its calls either (`X-Accounts-Telemetry: off`).
         let accounts = AccountsClient::new(&config.accounts_url)
@@ -159,9 +168,10 @@ pub fn router(state: Shared) -> Router {
             state.clone(),
             discovery::negotiate,
         ))
-        .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .with_state(state)
 }
+const MAX_MEDIA_BYTES: usize = 100 * 1024 * 1024;
+const MEDIA_SIZE: &str = "Media must contain 1 byte to 100 MiB.";
 /// The request's `Idempotency-Key`, required on every catalog mutation.
 pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<&str> {
     headers
@@ -174,23 +184,96 @@ pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<&str> {
             )
         })
 }
+/// Read the request body, up to the most its route accepts. Packages and media
+/// are large, so their sender must be allowed to upload before any of it is read.
+async fn read_body(
+    s: &Shared,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    body: &mut Body,
+) -> Result<Bytes> {
+    const MIB: usize = 1024 * 1024;
+    let p: Vec<_> = path.split('/').collect();
+    let (limit, too_large) = match (method.as_str(), p.as_slice()) {
+        ("POST", ["apps", _, "packages", _]) => {
+            authorize_upload(s, method, path, &p, headers).await?;
+            let error = ApiError::new(
+                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "The request body is larger than this route accepts.",
+                "Send at most 512 MiB for one package.",
+            );
+            (512 * MIB, error)
+        }
+        ("POST", ["apps", _, "media"]) => {
+            authorize_upload(s, method, path, &p, headers).await?;
+            (MAX_MEDIA_BYTES, ApiError::bad(MEDIA_SIZE))
+        }
+        ("POST", ["reports"]) => (
+            reports::MAX_REQUEST_BYTES,
+            ApiError::bad("A report with its screenshot is limited to 8 MiB."),
+        ),
+        (_, ["auth", ..]) => (
+            64 * 1024,
+            ApiError::bad("Auth requests are limited to 64 KiB."),
+        ),
+        _ => (
+            2 * MIB,
+            ApiError::bad("JSON requests are limited to 2 MiB."),
+        ),
+    };
+    match Limited::new(body, limit).collect().await {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(_) => Err(too_large),
+    }
+}
+/// Take in what the sender of an already answered request is still sending, and
+/// keep none of it. Closing the connection right away would often lose the
+/// answer: the sender, or the proxy in front, would see only a broken connection.
+fn discard(mut body: Body) {
+    tokio::spawn(tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        async move { while let Some(Ok(_)) = body.frame().await {} },
+    ));
+}
+/// Whether this request may upload to its app, from its headers alone. The
+/// mutation checks everything again once the body has arrived, because access
+/// can change during a long upload.
+async fn authorize_upload(
+    s: &Shared,
+    method: &Method,
+    path: &str,
+    p: &[&str],
+    headers: &HeaderMap,
+) -> Result<()> {
+    auth::check_csrf(s, headers)?;
+    idempotency_key(headers)?;
+    let token = auth::bearer(s, headers).await?;
+    let who = auth::authoring_identity(s, token.as_deref(), method, path).await?;
+    let app = s.store.lock().unwrap().app(p[1])?;
+    store::authorize_retry(&app, who.as_ref(), method.as_str(), p)
+}
 async fn handle(
     State(s): State<Shared>,
     client: Option<Extension<ratelimit::ClientKey>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    mut body: Body,
 ) -> Response {
     // Silicon Apps records no telemetry. Installed CLIs and the store still
     // send `X-Apps-Telemetry` (on, off or absent); it is accepted and ignored.
     let client = client
         .map(|Extension(key)| key)
         .unwrap_or(ratelimit::ClientKey(None));
-    let mut result = match dispatch(s.clone(), method, uri, headers, body, client).await {
+    let mut result = match dispatch(s.clone(), method, uri, headers, &mut body, client).await {
         Ok(r) => r,
         Err(e) => e.into_response(),
     };
+    if !body.is_end_stream() {
+        discard(body);
+    }
     let streaming = result
         .headers()
         .get("Content-Type")
@@ -219,7 +302,7 @@ async fn dispatch(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    raw: Bytes,
+    body: &mut Body,
     client: ratelimit::ClientKey,
 ) -> Result<Response> {
     let path = uri
@@ -253,23 +336,9 @@ async fn dispatch(
     if path == "capabilities" {
         return Ok(Json(discovery::capabilities(&s, &q).await?).into_response());
     }
+    let raw = read_body(&s, &method, path, &headers, body).await?;
     if path.starts_with("auth/") {
-        if raw.len() > 64 * 1024 {
-            return Err(ApiError::bad("Auth requests are limited to 64 KiB."));
-        }
         return auth::handle_auth(&s, path, &method, &q, &headers, &raw).await;
-    }
-    if path == "reports" && method == Method::POST {
-        if raw.len() > reports::MAX_REQUEST_BYTES {
-            return Err(ApiError::bad(
-                "A report with its screenshot is limited to 8 MiB.",
-            ));
-        }
-    } else if raw.len() > 2 * 1024 * 1024
-        && !path.contains("/packages/")
-        && !path.ends_with("/media")
-    {
-        return Err(ApiError::bad("JSON requests are limited to 2 MiB."));
     }
     if let ["reports", report_id, "screenshot"] = path.split('/').collect::<Vec<_>>().as_slice() {
         // The maintainers' mailed link; its key is the only credential.
@@ -348,6 +417,10 @@ async fn dispatch(
         return Ok(Json(json!(actor.publishing)).into_response());
     }
     let p: Vec<_> = path.trim_matches('/').split('/').collect();
+    if p[0] == "friendliness" {
+        // Even an idempotent retry requires a current team grant.
+        s.store.lock().unwrap().require_reviewer(who.as_ref())?;
+    }
     if p[0] == "keys" {
         return signing::handle(&s, &method, &p, &headers, &raw, who.as_ref()).await;
     }
@@ -972,8 +1045,8 @@ async fn upload_media(
             "Media must be PNG, JPEG, WebP, GIF, MP4 or WebM; SVG is not accepted.",
         ));
     }
-    if raw.is_empty() || raw.len() > 100 * 1024 * 1024 {
-        return Err(ApiError::bad("Media must contain 1 byte to 100 MiB."));
+    if raw.is_empty() || raw.len() > MAX_MEDIA_BYTES {
+        return Err(ApiError::bad(MEDIA_SIZE));
     }
     let signature_ok = match mime {
         "image/png" => raw.starts_with(b"\x89PNG\r\n\x1a\n"),

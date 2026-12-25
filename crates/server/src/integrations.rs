@@ -492,6 +492,8 @@ pub async fn import_accounts(s: &Shared) -> Result<usize> {
             authors.first().map(|a| a.uuid.clone()).unwrap_or_default()
         };
         let mut app = App {
+            mcp: None,
+            friendliness: Default::default(),
             deleted_at: v["deleted_at"].as_str().map(str::to_owned).or_else(|| {
                 (v["status"] == "disabled").then(|| {
                     v["created_at"]

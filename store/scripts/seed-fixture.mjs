@@ -179,7 +179,7 @@ const apps = [
   app({
     app_id: "notes", name: "Field Notes", tags: ["notes", "writing", "productivity"], authors: [people.mira],
     description: "Field Notes is a fast Markdown notebook for the terminal. Capture a thought in a second, search everything you ever wrote with typos forgiven, and hand any note to a Silicon as clean Markdown or JSON. Notes live as plain files you own, so you can read them with any tool, forever.",
-    production: "1.0.0", installs: 12, logo: logos.notes,
+    installs: 12, logo: logos.notes,
     created: day(1), updated: day(1),
   }),
   app({
@@ -218,6 +218,14 @@ const apps = [
     created: day(1), updated: day(1),
   }),
 ];
+
+// Both distribution choices and an MCP-only app. The less-installed app
+// has the higher award, so popularity alone cannot pass the ranking tests.
+for (const [name, level] of [["notes", 3], ["remind", 2]]) {
+  const entry = apps.find(a => a.app_id === name);
+  entry.friendliness = { level, pending: null };
+  entry.mcp = { id: randomUUID(), endpoint: { url: `https://${name}.example.com/mcp`, oauth: name === "remind" } };
+}
 
 const catalog = { apps: Object.fromEntries(apps.map((a) => [a.app_id, a])), invites: [], reports: [], platforms: {} };
 const db = new DatabaseSync(join(dataDir, "apps.sqlite"));

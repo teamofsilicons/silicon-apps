@@ -53,7 +53,7 @@ function legacy(request: NextRequest): NextResponse | null {
   const { pathname, search, searchParams } = request.nextUrl;
   if (pathname === "/store" || pathname === "/store/") {
     const params = new URLSearchParams();
-    for (const key of ["q", "visibility", "tag", "target"]) {
+    for (const key of ["q", "visibility", "tag", "target", "min_level"]) {
       const value = searchParams.get(key);
       if (value && !(key === "visibility" && value === "all")) params.set(key, value);
     }
@@ -64,7 +64,7 @@ function legacy(request: NextRequest): NextResponse | null {
   const storeApp = /^\/store\/([^/]+)\/?$/.exec(pathname);
   if (storeApp) return redirect(request, `/apps/${storeApp[1]}${search}`);
   // /apps is the All Apps gallery (2026-11-14); an old /apps?… search link still goes to the home page's search.
-  if ((pathname === "/apps" || pathname === "/apps/") && search) return redirect(request, `/${search}`);
+  if ((pathname === "/apps" || pathname === "/apps/") && search && [...searchParams.keys()].some(key => key !== "min_level")) return redirect(request, `/${search}`);
   // Search and the store's list are one page now: /search?… keeps working.
   if (pathname === "/search" || pathname === "/search/") return redirect(request, `/${search}`);
   if (/^\/apps\/apps(\/|$)/.test(pathname)) return redirect(request, pathname.replace(/^\/apps\/apps/, "/apps/silicon-apps") + search);

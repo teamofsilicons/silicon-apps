@@ -65,6 +65,9 @@ impl std::fmt::Display for InstallSpec {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Installed {
+    /// Present only for a managed MCP command. Older installations are native.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::mcp::Binding>,
     pub app_id: String,
     pub channel: String,
     pub version: String,
@@ -135,7 +138,64 @@ pub async fn install(
     allow_switch: bool,
 ) -> Result<InstallOutcome> {
     install_source(
-        PackageSource::Registry(client),
+        PackageSource::Registry(client, None),
+        state,
+        config,
+        spec,
+        allow_switch,
+    )
+    .await
+}
+
+/// Select a distribution before any local mutation. A missing CLI on this
+/// target may select MCP. A failed download or signature check never does.
+pub async fn install_preferred(
+    client: &Client,
+    state: &LocalState,
+    config: &Config,
+    spec: &InstallSpec,
+    allow_switch: bool,
+    mcp: bool,
+    launcher: &Path,
+) -> Result<InstallOutcome> {
+    let target = package::current_target()?;
+    let eligible = spec.channel == "production"
+        && spec.version.is_none()
+        && !matches!(spec.app_id.as_str(), crate::APP_ID | crate::mcp::RUNTIME);
+    ensure!(
+        !mcp || eligible,
+        "Use --mcp with an unversioned app ID other than silicon-apps or silicon-mcp."
+    );
+    if !eligible {
+        return install(client, state, config, spec, allow_switch).await;
+    }
+    let value = client
+        .resolve_variant(spec, target, if mcp { "mcp" } else { "auto" })
+        .await?;
+    if value["variant"] == "mcp" {
+        ensure!(
+            value["app_id"] == spec.app_id && value["target"] == target,
+            "MCP resolution did not match the requested app and target"
+        );
+        let listing = serde_json::from_value(value["mcp"].clone())?;
+        return crate::mcp::install_command(
+            client,
+            state,
+            config,
+            spec,
+            allow_switch,
+            listing,
+            launcher,
+        )
+        .await;
+    }
+    ensure!(
+        !mcp,
+        "The registry did not return an MCP endpoint. No CLI was installed."
+    );
+    let resolution = serde_json::from_value(value)?;
+    install_source(
+        PackageSource::Registry(client, Some(Box::new(resolution))),
         state,
         config,
         spec,
@@ -149,7 +209,7 @@ pub struct LocalArchive {
     pub sha256: String,
 }
 enum PackageSource<'a> {
-    Registry(&'a Client),
+    Registry(&'a Client, Option<Box<Resolution>>),
     Archive(LocalArchive),
 }
 
@@ -181,10 +241,21 @@ async fn install_source(
 ) -> Result<InstallOutcome> {
     let _lock = state.lock("install")?;
     let source_server = crate::auth::service_scope(match &source {
-        PackageSource::Registry(client) => client.base_url(),
+        PackageSource::Registry(client, _) => client.base_url(),
         PackageSource::Archive(_) => &config.server,
     })?;
     let mut installed = state.installed()?;
+    if spec.app_id == crate::mcp::RUNTIME && installed.values().any(|item| item.mcp.is_some()) {
+        ensure!(
+            spec.channel == "production"
+                && spec.version.is_none()
+                && matches!(source, PackageSource::Registry(..))
+                && installed
+                    .values()
+                    .all(|item| item.mcp.is_none() || item.server == source_server),
+            "Managed MCP commands require the signed production silicon-mcp from their registry"
+        );
+    }
     // The official CLI used `apps` through 0.1.8. Adopt that installation only
     // when its registry and command identify this same service. Other registries
     // and unrelated commands retain the normal ownership checks.
@@ -218,12 +289,15 @@ async fn install_source(
     }
     let target = package::current_target()?;
     let client = match &source {
-        PackageSource::Registry(client) => Some(*client),
+        PackageSource::Registry(client, _) => Some(*client),
         PackageSource::Archive(_) => None,
     };
     let (resolution, bytes) = match source {
-        PackageSource::Registry(client) => {
-            let resolution = client.resolve(spec, target).await?;
+        PackageSource::Registry(client, resolved) => {
+            let resolution = match resolved {
+                Some(r) => *r,
+                None => client.resolve(spec, target).await?,
+            };
             let bytes = client.download(&resolution).await?;
             (resolution, bytes)
         }
@@ -349,6 +423,11 @@ async fn install_source(
         )?;
     }
     let old = installed.get(previous_id).cloned();
+    if let Some(item) = &old
+        && item.mcp.is_some()
+    {
+        crate::mcp::check_owner(state, item)?;
+    }
     let backup = state.root.join("installed").join(format!(
         ".{}-backup-{}",
         spec.app_id,
@@ -381,6 +460,7 @@ async fn install_source(
             run_script(&destination, script, config.install_script_timeout_seconds).await?;
         }
         let item = Installed {
+            mcp: None,
             app_id: spec.app_id.clone(),
             channel: spec.channel.clone(),
             version: resolution.release.version.clone(),
@@ -417,7 +497,11 @@ async fn install_source(
                 fs::rename(&backup, &previous_destination)
                     .context("rollback failed; previous files remain in backup")?;
             }
-            if let Some(old) = &old {
+            if let Some(old) = &old
+                && old.mcp.is_some()
+            {
+                crate::mcp::write_launcher(state, old)?;
+            } else if let Some(old) = &old {
                 let old_manifest = package::validate_directory(&previous_destination)
                     .manifest
                     .context("previous manifest missing during rollback")?;
@@ -436,6 +520,11 @@ async fn install_source(
     };
     if backup.exists() {
         fs::remove_dir_all(&backup)?;
+    }
+    if let Some(old) = &old
+        && old.mcp.is_some()
+    {
+        crate::mcp::retire(state, old)?;
     }
     let notice = old.as_ref().and_then(|old| change_notice(old, &item));
     if let Some(old) = old
@@ -583,6 +672,29 @@ fn legacy_manifest(manifest: &package::Manifest, spec: &InstallSpec, server: &st
             "0.1.0" | "0.1.1" | "0.1.2" | "0.1.3" | "0.1.4" | "0.1.5" | "0.1.6" | "0.1.7" | "0.1.8"
         )
 }
+pub(crate) async fn count_mcp_install(
+    client: &Client,
+    state: &LocalState,
+    item: &Installed,
+) -> Result<()> {
+    let key = uuid::Uuid::new_v4().to_string();
+    let path = state
+        .root
+        .join("install-events")
+        .join(format!("{key}.json"));
+    let event = InstallEvent {
+        app_id: item.app_id.clone(),
+        release_id: item.release_id.clone(),
+        package_id: "mcp".into(),
+        idempotency_key: key,
+        server: client.base_url().into(),
+    };
+    persistence::atomic_json(&path, &event)?;
+    record_install(client, &event).await?;
+    fs::remove_file(path)?;
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 struct InstallEvent {
     app_id: String,
@@ -654,6 +766,17 @@ pub fn uninstall(state: &LocalState, id: &str) -> Result<String> {
     let item = items
         .remove(id)
         .with_context(|| format!("{id} is not installed"))?;
+    ensure!(
+        id != crate::mcp::RUNTIME || !items.values().any(|i| i.mcp.is_some()),
+        "Uninstall dependent MCP commands before removing silicon-mcp"
+    );
+    if item.mcp.is_some() {
+        crate::mcp::remove(state, &item, &items)?;
+        return Ok(format!(
+            "Uninstalled {} and its MCP command {}.",
+            id, item.command
+        ));
+    }
     let destination = state.root.join("installed").join(id);
     let trash = state
         .root
@@ -692,14 +815,14 @@ pub fn uninstall(state: &LocalState, id: &str) -> Result<String> {
         "Uninstalled {id}. You can leave a review with `apps review {id} --rating 5`."
     ))
 }
-fn command_filename(command: &str) -> String {
+pub(crate) fn command_filename(command: &str) -> String {
     if cfg!(windows) {
         format!("{command}.cmd")
     } else {
         command.to_owned()
     }
 }
-fn remove_command(path: &Path) -> Result<()> {
+pub(crate) fn remove_command(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

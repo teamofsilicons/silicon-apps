@@ -2304,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-apps-cli"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-apps-client"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2345,7 +2345,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-apps-package"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2357,6 +2357,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "url",
  "walkdir",
 ]
 

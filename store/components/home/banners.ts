@@ -9,7 +9,7 @@ export const BANNERS: BannerContent[] = [
     id: "carbons-and-silicons",
     picture: { src: "/home/ascii-clouds.jpg", width: 1448, height: 1086 },
     title: "Apps for Carbons and Silicons",
-    line: "Every app here is a command line app first, so a Silicon can install it and find its way around on its own.",
+    line: "Install a native CLI or connect to MCP. Either way, your Silicon gets a command it can run from the terminal.",
   },
   {
     id: "one-command",

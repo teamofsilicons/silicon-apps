@@ -32,6 +32,19 @@ pub async fn update(
         let result=async {
             ensure!(!item.server.is_empty(),"{} has an unscoped legacy installation. Explicitly reinstall from the intended server with --yes before automatic updates can resume.",item.app_id);
             ensure!(item.server==auth::service_scope(client.base_url())?,"{} is installed from {}; selected registry {} cannot update it. Use --server {} update {} or explicitly reinstall from another registry with --yes.",item.app_id,item.server,client.base_url(),item.server,item.app_id);
+            if let Some(binding)=&item.mcp {
+                // Preserve the selected variant even if a CLI appeared later.
+                // Never send credentials to an endpoint that changed in the catalog.
+                let resolved=client.resolve_variant(&spec,&item.target,"mcp").await?;
+                ensure!(resolved["app_id"]==item.app_id && resolved["variant"]=="mcp" && resolved["target"]==item.target,"MCP endpoint unavailable");
+                let listing:crate::package::McpListing=serde_json::from_value(resolved["mcp"].clone())?;
+                listing.endpoint.validate()?;
+                ensure!(binding.endpoint==listing.endpoint && listing.id==item.release_id,
+                    "MCP endpoint changed. Review it with silicon-apps show {} then explicitly reinstall with --mcp.",item.app_id);
+                // Full daemon passes already include the shared runtime once.
+                if app.is_some(){crate::mcp::ensure_runtime(client,state,config).await?;}
+                return Ok(json!({"app_id":item.app_id,"status":"current","variant":"mcp","command":item.command,"runtime":crate::mcp::RUNTIME}));
+            }
             let latest=client.resolve(&spec,&item.target).await?;
             if latest.release.id==item.release_id {return Ok(json!({"app_id":item.app_id,"status":"current","version":item.version}));}
             // A withdrawn release is replaced by the latest good one on its

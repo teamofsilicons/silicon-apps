@@ -26,6 +26,7 @@ import type { Account } from "@/lib/types";
 import { AccountSlot } from "./account-slot";
 import { StoreLinks } from "./links";
 import { REPORT_ID, ReportDialog, ReportNotice } from "./report";
+import { minimumLevel } from "@/lib/friendliness";
 import { SearchInput } from "./search-field";
 import styles from "./sidebar.module.css";
 
@@ -80,6 +81,7 @@ function Sections({ path }: { path: string }) {
 }
 
 export function Shell({ path, account, children }: { path: string; account: Account | null; children: ReactNode }) {
+  const minimum = minimumLevel(new URLSearchParams(path.split("?")[1]).get("min_level") ?? "");
   return (
     <StoreLinks>
       <AppShell
@@ -89,6 +91,8 @@ export function Shell({ path, account, children }: { path: string; account: Acco
         rail
         search={
           <form method="get" action="/" role="search" aria-label="Search apps">
+            {/* eslint-disable-next-line no-restricted-syntax -- preserve the selected level on a plain GET search without a visible field */}
+            {minimum && <input type="hidden" name="min_level" value={minimum} />}
             <SearchInput defaultValue={queryOf(path)} />
           </form>
         }
