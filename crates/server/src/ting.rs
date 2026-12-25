@@ -32,8 +32,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(8);
 pub async fn register_type(config: &Config) -> Result<()> {
     let publisher = Publisher::configured(config)?.ok_or_else(unavailable)?;
     let accounts = silicon_accounts_client::AccountsClient::new(&config.accounts_url)
-        .map_err(|_| unavailable())?
-        .with_telemetry(false);
+        .map_err(|_| unavailable())?;
     let proof = accounts
         .as_app(
             APP_ID,
