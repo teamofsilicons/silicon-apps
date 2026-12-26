@@ -19,7 +19,6 @@ import { PageBar } from "@teamofsilicons/silicon-ui/page-bar";
 import { listAll } from "@/lib/catalog";
 import { arrange, CATEGORIES, CATEGORY_SORTS, CATEGORY_SYSTEMS, findCategory, type CategorySort } from "@/lib/categories";
 import { pageMetadata } from "@/lib/seo";
-import type { App } from "@/lib/types";
 import { LevelFilter } from "@/components/parts/friendliness";
 import { minimumLevel } from "@/lib/friendliness";
 import styles from "./category.module.css";
@@ -49,9 +48,11 @@ const one = (value: string | string[] | undefined) => (Array.isArray(value) ? va
 
 export default async function CategoryPage({ params, searchParams }: Props) {
   const [{ categoryId }, query] = await Promise.all([params, searchParams]);
-  const apps = await listAll().catch((): App[] => []);
-  const category = findCategory(apps, categoryId);
-  if (!category || category.id === "more") notFound();
+  if (categoryId === "more" || !CATEGORIES.some(item => item.id === categoryId)) notFound();
+  // A catalog that doesn't answer is not an empty category. It goes to app/error.tsx (Try Again, a server error), never
+  // to a 404, which search engines take as "gone for good".
+  const category = findCategory(await listAll(), categoryId);
+  if (!category) notFound();
 
   const sort: CategorySort = CATEGORY_SORTS.some(item => item.value === one(query.sort)) ? (one(query.sort) as CategorySort) : "friendly";
   const system = CATEGORY_SYSTEMS.some(item => item.value === one(query.os)) ? one(query.os) : "";

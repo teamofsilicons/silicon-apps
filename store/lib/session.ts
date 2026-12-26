@@ -8,20 +8,28 @@ import { cookies } from "next/headers";
 import { api, ApiError, SESSION_COOKIE } from "./api";
 import type { Account, Session } from "./types";
 
-/** The signed-in Carbon or Silicon for this request, or null. One API call per request at most. */
-export const getAccount = cache(async (): Promise<Account | null> => {
+/**
+ * Who this request is from: the signed-in Carbon or Silicon, or null. One API call per request at most.
+ *
+ * `unchecked`: the browser has a session, but the API or Silicon Accounts could not confirm it just now. That is no
+ * evidence that this browser signed out, so the cookie stays. The page opens as for a signed-out visitor, with a notice
+ * (components/shell/session-notice.tsx). It must never throw: the root layout asks, and no error page can catch that.
+ */
+export const getVisitor = cache(async (): Promise<{ account: Account | null; unchecked: boolean }> => {
   const jar = await cookies();
-  if (!jar.get(SESSION_COOKIE)?.value) return null;
+  if (!jar.get(SESSION_COOKIE)?.value) return { account: null, unchecked: false };
   try {
     const session = await api<Session>("/v1/session", { timeoutMs: 25_000 });
-    return session.authenticated ? session.account : null;
+    return { account: session.authenticated ? session.account : null, unchecked: false };
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) return null;
-    // A timeout or service failure is not evidence that this browser signed out.
-    // Let the page's retry boundary show the failure while the cookie remains intact.
-    throw error;
+    if (error instanceof ApiError && error.status === 401) return { account: null, unchecked: false };
+    console.error("The visitor's session could not be checked:", error instanceof ApiError ? `${error.status} ${error.code}` : "unexpected answer");
+    return { account: null, unchecked: true };
   }
 });
+
+/** The signed-in Carbon or Silicon for this request, or null when nobody is or it could not be checked. */
+export const getAccount = async (): Promise<Account | null> => (await getVisitor()).account;
 
 /** Sign in through Silicon Accounts and come back to `returnTo` (a local path) on this store. */
 export function signInHref(returnTo = "/"): string {

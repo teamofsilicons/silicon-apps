@@ -1,12 +1,13 @@
 /**
  * Shared helpers for the store's e2e suite. The fixture catalog and accounts come from scripts/seed-fixture.mjs:
  * public apps (briefcase, dm, ring, remind, notes, orbit, ledgerly, silicon-accounts, silicon-apps), one private app
- * shared with c:mira (team-vault), one draft (draft-thing), and fixture sessions for c:mira, si:nova and c:ada.
+ * shared with c:mira (team-vault), one draft (draft-thing), fixture sessions for c:mira, si:nova and c:ada, and one
+ * session that Silicon Accounts can't renew (stuck).
  * Authors who never sign in have Accounts UUIDs, so their pages (/authors/{uuid}) answer.
  */
 import { expect, type APIRequestContext, type BrowserContext } from "@playwright/test";
 
-export const SESSIONS = { mira: "e2e-mira-session", nova: "e2e-nova-session", ada: "e2e-ada-session" } as const;
+export const SESSIONS = { mira: "e2e-mira-session", nova: "e2e-nova-session", ada: "e2e-ada-session", stuck: "e2e-stuck-session" } as const;
 
 /** The fixture authors' UUIDs (scripts/seed-fixture.mjs). */
 export const AUTHORS = {
