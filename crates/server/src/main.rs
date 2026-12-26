@@ -1,15 +1,38 @@
 use serde_json::json;
 use silicon_apps_server::{
     AppState,
-    config::{Config, retired_variables},
+    config::{Config, retired_variables, threads},
     error::{ApiError, Result},
     log, serve,
 };
 
 const USAGE: &str = "Usage: apps-server [serve | migrate | signing-key generate | ting-register | apply-catalog-presentation-2026-11]";
 
-#[tokio::main]
-async fn main() {
+/// Most threads for work that blocks, which is mostly looking up host names.
+/// They exist only while they are needed. This is twice what one round of
+/// webhooks can take, so slow names of receivers never hold up a sign-in.
+const MOST_WAITING_THREADS: usize = 32;
+
+fn main() {
+    let runtime = threads(|name| std::env::var(name).ok()).and_then(|threads| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .max_blocking_threads(MOST_WAITING_THREADS)
+            .enable_all()
+            .build()
+            .map_err(|e| ApiError::unavailable(format!("Could not start threads: {e}")))
+    });
+    match runtime {
+        Ok(runtime) => runtime.block_on(command()),
+        Err(e) => fail(&e),
+    }
+}
+/// Say why the program can't go on, and end it.
+fn fail(e: &ApiError) -> ! {
+    log::error(&e.message, json!({"code":e.code,"hint":e.hint}));
+    std::process::exit(1)
+}
+async fn command() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
@@ -24,8 +47,7 @@ async fn main() {
         }
     };
     if let Err(e) = result {
-        log::error(&e.message, json!({"code":e.code,"hint":e.hint}));
-        std::process::exit(1)
+        fail(&e)
     }
 }
 async fn migrate() -> Result<()> {

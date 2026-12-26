@@ -459,11 +459,15 @@ fn the_api_refuses_to_start_with_an_invalid_historical_app_id() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The program says everything as JSON lines on its output.
+    let said = String::from_utf8_lossy(&output.stdout);
+    let line: serde_json::Value = serde_json::from_str(said.lines().next().unwrap()).unwrap();
+    assert_eq!(line["level"], "error");
+    assert_eq!(line["code"], "invalid_historical_app_ids");
     assert_eq!(
-        stderr.lines().next().unwrap(),
-        "invalid_historical_app_ids: APPS_HISTORICAL_APP_IDS: `abc` has 3 or more characters, so it is an ordinary new app ID; list only historical app IDs of 1 or 2 characters.",
-        "{stderr}"
+        line["message"],
+        "APPS_HISTORICAL_APP_IDS: `abc` has 3 or more characters, so it is an ordinary new app ID; list only historical app IDs of 1 or 2 characters.",
+        "{said}"
     );
     assert!(!dir.path().join("files").exists());
 }

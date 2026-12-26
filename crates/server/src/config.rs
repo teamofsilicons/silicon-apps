@@ -144,6 +144,22 @@ pub fn retired_variables(is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
         .collect()
 }
 
+/// `APPS_THREADS`: how many threads answer requests, 2 unless it is set. The
+/// usual number, one for each core of the machine, is too many for a copy that
+/// gets a small part of a large machine. Never only one: while it works on
+/// something long, nobody would answer. Read before everything else, because
+/// the settings in [`Config`] are read on these threads.
+pub fn threads(lookup: impl Fn(&str) -> Option<String>) -> Result<usize> {
+    match lookup("APPS_THREADS").filter(|v| !v.is_empty()) {
+        None => Ok(2),
+        Some(v) => v
+            .parse()
+            .ok()
+            .filter(|n| (2..=64).contains(n))
+            .ok_or_else(|| ApiError::bad("APPS_THREADS must be a whole number from 2 to 64.")),
+    }
+}
+
 /// Where packages and pictures are.
 #[derive(Clone)]
 pub enum FileSettings {
@@ -157,6 +173,8 @@ pub enum FileSettings {
     Folder(PathBuf),
 }
 
+/// Everything the server is told from outside, except `APPS_THREADS`, which
+/// [`threads`] reads before.
 #[derive(Clone)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -459,6 +477,22 @@ mod tests {
         );
         assert!(retired_variables(|_| false).is_empty());
         assert_eq!(retired_variables(|_| true), RETIRED_VARIABLES);
+    }
+
+    #[test]
+    fn two_threads_answer_unless_another_number_is_set() {
+        let set = |value: Option<&str>| {
+            threads(|name| {
+                assert_eq!(name, "APPS_THREADS");
+                value.map(str::to_owned)
+            })
+        };
+        assert_eq!(set(None).unwrap(), 2);
+        assert_eq!(set(Some("")).unwrap(), 2);
+        assert_eq!(set(Some("16")).unwrap(), 16);
+        for wrong in ["0", "1", "65", "-1", "two", "2.5"] {
+            assert!(set(Some(wrong)).is_err(), "{wrong}");
+        }
     }
 
     fn with(settings: &[(&str, &str)]) -> Result<Config> {
