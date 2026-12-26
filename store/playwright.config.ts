@@ -2,8 +2,8 @@
  * The store's e2e suite: the built standalone server against a local fixture Apps API, each at its own
  * address as in production. Both servers start here and stop when the run ends:
  *
- *   CARGO_TARGET_DIR=target/integration cargo build -p silicon-apps-server --bin apps-server   (repository root)
- *   pnpm build && pnpm test:e2e                                                                  (store/)
+ *   CARGO_TARGET_DIR=target/integration cargo build -p silicon-apps-server -p silicon-apps-move-data   (repository root)
+ *   pnpm build && pnpm test:e2e                                                                         (store/, needs Docker for Postgres)
  *
  * E2E_STORE_PORT and E2E_API_PORT pick the ports (8710 and 4510). E2E_DEV=1 runs `next dev` instead of the build.
  * Servers already listening on those ports are reused outside CI (the suite works against a used fixture too).

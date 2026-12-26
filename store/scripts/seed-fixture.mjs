@@ -1,26 +1,28 @@
 #!/usr/bin/env node
 /**
- * Seeds a LOCAL Apps API data directory with a realistic fixture catalog for store development and the e2e suite.
+ * Writes a realistic fixture catalog for store development and the e2e suite, as a data directory of the old API that
+ * kept everything in SQLite. scripts/e2e-api.mjs moves it into Postgres with apps-move-data, like the real data once was.
  * Never point it at a real data directory: it replaces the whole catalog document.
  *
  *   node scripts/seed-fixture.mjs --data-dir ../.dev/store-fixture
  *
- * The API must already have started once on that directory (it creates the database). The script writes the catalog,
+ * The script creates the database from migrations/0*.sql when it is not there, writes the catalog,
  * renders PNG banners and screenshots with Playwright's Chromium into the API's media store, and adds three browser
  * sessions for APPS_DEV_AUTH=1 fixture accounts (cookie apps_session=e2e-mira-session, e2e-nova-session or
  * e2e-ada-session). Releases carry withdrawn versions and an author signature, and the API signs every inspected
- * package when it next starts (scripts/e2e-api.mjs restarts it after seeding).
+ * package with `apps-server migrate` after the move.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 
 const args = process.argv.slice(2);
 const dataDir = resolve(args[args.indexOf("--data-dir") + 1] || "");
-if (!args.includes("--data-dir") || !existsSync(join(dataDir, "apps.sqlite"))) {
-  console.error("Usage: node scripts/seed-fixture.mjs --data-dir DIR (start the API on DIR once first; it creates apps.sqlite)");
+if (!args.includes("--data-dir")) {
+  console.error("Usage: node scripts/seed-fixture.mjs --data-dir DIR");
   process.exit(2);
 }
 if (!/fixture|e2e|store-dev/.test(dataDir)) {
@@ -228,8 +230,11 @@ for (const [name, level] of [["notes", 3], ["remind", 2]]) {
 }
 
 const catalog = { apps: Object.fromEntries(apps.map((a) => [a.app_id, a])), invites: [], reports: [], platforms: {} };
+mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(join(dataDir, "apps.sqlite"));
 db.exec("PRAGMA busy_timeout = 10000");
+const tables = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "migrations");
+for (const file of readdirSync(tables).filter((name) => /^\d+_.*\.sql$/.test(name)).sort()) db.exec(readFileSync(join(tables, file), "utf8"));
 db.prepare("UPDATE catalog SET document = ? WHERE id = 1").run(JSON.stringify(catalog));
 db.exec("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,access_token TEXT NOT NULL,refresh_token TEXT,expires_at INTEGER NOT NULL)");
 const insert = db.prepare("INSERT OR REPLACE INTO sessions(id, access_token, refresh_token, expires_at) VALUES (?, ?, NULL, ?)");
