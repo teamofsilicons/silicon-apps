@@ -351,11 +351,17 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
     let (dir, state, app) = fresh().await;
     seed_app(&state, "alice", "ring", &[], "macos-aarch64", true).await;
     seed_app(&state, "alice", "plain", &[], "macos-aarch64", true).await;
-    let media = "/v1/apps/ring/media/0123abcd";
+    let media =
+        "/v1/apps/ring/media/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let old = "https://apps.teamofsilicons.com";
     let new = "https://backend.apps.teamofsilicons.com";
     let photo = "accounts.teamofsilicons.com/v1/photos/a?v=2";
     let mut catalog = (*state.store.catalog().await.unwrap()).clone();
+    for app in catalog.apps.values_mut() {
+        // The name that the sign-in gives too, so that signing in has nothing to correct.
+        app.authors[0].display_name = "c:alice".into();
+        app.authors[0].pfp_url = Some(format!("https://{photo}"));
+    }
     let ring = catalog.apps.get_mut("ring").unwrap();
     ring.logo = format!("{old}{media}");
     ring.banner = format!("{old}/app-logos/ring.png");
@@ -366,7 +372,6 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
     ring.links =
         json!({"website":old,"custom":[{"label":"API","url":format!("{old}/openapi.json")}]});
     ring.interface_api_documentation_url = Some(format!("{old}/openapi.json"));
-    ring.authors[0].pfp_url = Some(format!("https://{photo}"));
     put_catalog(&state.store, serde_json::to_string(&catalog).unwrap()).await;
     let saved = document(&state.store).await;
     let saved_ring =
@@ -461,7 +466,8 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
         assert_eq!(now["authors"], saved_ring(&saved)["authors"]);
     }
     // A really new link is saved as it was sent.
-    let fresh_logo = "/v1/apps/ring/media/4567cdef";
+    let fresh_logo =
+        "/v1/apps/ring/media/4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef";
     change("ring", json!({"logo":fresh_logo}), "new-logo").await;
     let now = saved_ring(&document(&state.store).await);
     assert_eq!(now["logo"], fresh_logo);
