@@ -168,7 +168,8 @@ test("no page scrolls sideways at 320 pixels", async ({ browser, baseURL }) => {
   const page = await context.newPage();
   for (const path of ["/", "/?q=productivity", "/apps", "/categories/productivity", "/apps/briefcase", "/apps/orbit", "/apps/ring", `/authors/${AUTHORS.shubham}`, "/no-such-page"]) {
     await page.goto(path);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    // Against the page's own width: on Linux the space kept for a scrollbar makes it narrower than the window.
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.offsetWidth);
     expect(overflow, path).toBe(0);
   }
   await context.close();
