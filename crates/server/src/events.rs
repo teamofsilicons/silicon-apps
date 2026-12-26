@@ -810,8 +810,12 @@ pub async fn stream(
                 st.recheck_at = tokio::time::Instant::now() + Duration::from_secs(15);
             }
             if let Some(event) = st.queue.pop_front() {
-                if !still_visible(&st, &event).await.unwrap_or(false) {
-                    continue;
+                match still_visible(&st, &event).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    // Not known right now. The reader comes back and continues
+                    // after the last event it saw, so this one is not lost.
+                    Err(_) => return None,
                 }
                 let sse = SseEvent::default()
                     .id(event.seq.to_string())
