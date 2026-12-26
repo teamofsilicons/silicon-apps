@@ -4,6 +4,7 @@
 # Starts Postgres, an S3 service, stand-ins for every other service and the finished image as a pod runs it, and calls every
 # route over HTTP. First everything with one copy, then the same cases again with two copies, as a part of its own.
 # Ends with 0 when all cases passed, 1 when something failed with one copy, 2 when only the part with two copies failed.
+# A case that could not run ("not covered") counts as failed.
 #
 # Needs Docker and openssl. The network has no way out, so nothing reaches a real service. Everything is removed at the end.
 set -uo pipefail
