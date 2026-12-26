@@ -2,8 +2,6 @@
 //! Apps server with isolated development authentication.
 use serde_json::{Value, json};
 use silicon_apps_server::{
-    AppState,
-    config::Config,
     model::{Identity, Package, now},
     router,
     store::{Mutation, Prepared, hash},
@@ -11,34 +9,8 @@ use silicon_apps_server::{
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncBufReadExt, process::Command};
 
-fn config(dir: &std::path::Path) -> Config {
-    Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.to_owned(),
-        dev_auth: true,
-        organizations_url: None,
-        accounts_url: "http://127.0.0.1:1".into(),
-        accounts_app_secret: None,
-        accounts_service_token: None,
-        ting_url: None,
-        public_url: "http://127.0.0.1:4311".into(),
-        pages_url: "http://127.0.0.1:4311".into(),
-        pages_key: None,
-        allowed_origins: vec!["http://127.0.0.1:4311".into()],
-        runner_url: None,
-        runner_token: None,
-        runner_targets: vec![],
-        mail_url: None,
-        mail_token: None,
-        import_accounts: false,
-        historical_app_ids: Default::default(),
-        rate_limit_reads_per_minute: 600,
-        rate_limit_writes_per_minute: 120,
-        rate_limit_streams: 10,
-        signing_keys: None,
-        revoked_signing_keys: vec![],
-    }
-}
+#[path = "../../server/tests/common/mod.rs"]
+mod common;
 fn cli(home: &std::path::Path, server: &str, token: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_silicon-apps"));
     command
@@ -71,7 +43,7 @@ async fn run(home: &std::path::Path, server: &str, token: &str, args: &[&str]) -
 async fn cli_subscribes_follows_events_and_negotiates_capabilities() {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let state = AppState::new(config(dir.path())).unwrap();
+    let state = common::open_state(common::config(dir.path())).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let app = router(state.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
@@ -100,7 +72,7 @@ async fn cli_subscribes_follows_events_and_negotiates_capabilities() {
         verified_emails: vec![],
     };
     let bytes = b"cli package";
-    std::fs::write(dir.path().join("packages").join(hash(bytes)), bytes).unwrap();
+    common::save_package(&state, bytes).await;
     let steps = [
         (
             "POST",
@@ -194,8 +166,6 @@ async fn cli_subscribes_follows_events_and_negotiates_capabilities() {
     for (i, (method, path, body, prepared)) in steps.into_iter().enumerate() {
         let result = state
             .store
-            .lock()
-            .unwrap()
             .mutate(Mutation {
                 method,
                 path,
@@ -205,6 +175,7 @@ async fn cli_subscribes_follows_events_and_negotiates_capabilities() {
                 digest: &hash(body.to_string().as_bytes()),
                 prepared,
             })
+            .await
             .unwrap()
             .0;
         if path.ends_with("releases") {

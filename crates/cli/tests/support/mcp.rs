@@ -153,13 +153,9 @@ const APP: &str = "paperdesk";
 async fn setup(real: Option<&Path>) -> Fixture {
     let work = tempfile::tempdir().unwrap();
     fs::create_dir(work.path().join("home with spaces")).unwrap();
-    let state = AppState::new(config(&work.path().join("db"), &runner().await)).unwrap();
-    state
-        .store
-        .lock()
-        .unwrap()
-        .reviewers
-        .insert("bob".to_owned());
+    let mut state = common::open_state(config(&work.path().join("db"), &runner().await)).await;
+    let own = std::sync::Arc::get_mut(&mut state).unwrap();
+    own.store.reviewers.insert("bob".to_owned());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let api = router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();

@@ -125,7 +125,8 @@ pub async fn negotiate(State(s): State<Shared>, mut request: Request, next: Next
     let decision = if request.uri().path() == "/health" {
         None
     } else {
-        let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
+        let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS")
+            && request.uri().path() != "/v1/updates";
         s.limiter.check(&key, write, 1).await
     };
     if let Some(d) = decision.as_ref().filter(|d| !d.allowed) {
@@ -412,7 +413,7 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
             "effect":"A withdrawn release is never served. Installs resolve to the latest good release on its channel, and the updater moves installed copies off it on the next check.",
             "event":"release.withdrawn"
         },
-        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /v1/auth/*","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
+        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /v1/auth/* and /v1/updates","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
         "rate_limits":{
             "window_seconds":WINDOW_SECONDS,
             "reads_per_window":s.limiter.reads_per_minute,

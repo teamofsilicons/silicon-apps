@@ -21,3 +21,9 @@ tokio.workspace = true
 axum.workspace = true
 silicon-apps-server = { path = "../server" }
 tempfile.workspace = true
+http-body-util.workspace = true
+silicon-apps-storage.workspace = true
+sqlx.workspace = true
+tower.workspace = true
+url.workspace = true
+reqwest.workspace = true

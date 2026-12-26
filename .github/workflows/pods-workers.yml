@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: apps-pods-${{ github.ref_name == 'pods/move' && 'move' || 'server' }}
+  group: apps-pods-${{ github.ref_name == 'pods/server' && 'server' || 'move' }}
   cancel-in-progress: true
 
 jobs:
@@ -49,4 +49,7 @@ jobs:
           docker images | grep silicon-apps
       - name: Updater
         if: github.ref_name == 'pods/updater'
-        run: cargo test -p silicon-apps-client --locked --no-fail-fast
+        run: |
+          cargo check --workspace --all-targets --locked
+          scripts/with-postgres.sh cargo test -p silicon-apps-client -p silicon-apps-cli --locked --no-fail-fast
+          scripts/with-postgres.sh cargo test -p silicon-apps-server --locked --no-fail-fast --lib --test updates --test discovery
