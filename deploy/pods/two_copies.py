@@ -44,7 +44,7 @@ def request(port, method, path, body=None, headers=None, token=ALICE, key=None, 
 
 def ok(*args, **kwargs):
     status, body, _ = request(*args, **kwargs)
-    if status != 200:
+    if status not in (200, 201):
         raise SystemExit(f'  {args[1]} {args[2]} on port {args[0]} says {status}: {body[:400]!r}')
     return json.loads(body)
 

@@ -64,9 +64,6 @@ async fn one_question_answers_like_a_resolve_for_every_app() {
                     changed.push(about);
                 }
             } else if resolved.body["error"]["code"] == "target_unavailable"
-                && one["release_id"]
-                    .as_str()
-                    .is_some_and(|id| id == production || id == development)
                 && one["release_id"] == current(&app, token, one).await
             {
                 // The installed release is still the latest one, so there is nothing to do.

@@ -399,7 +399,7 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
         let items = list["items"].as_array().unwrap();
         shows_new_links(items.iter().find(|a| a["app_id"] == "ring").unwrap());
     }
-    let author = get("/v1/people/alice", None).await;
+    let author = get("/v1/authors/alice", None).await;
     assert_eq!(author["pfp_url"], format!("https://backend.{photo}"));
     assert_eq!(
         document(&state.store).await,

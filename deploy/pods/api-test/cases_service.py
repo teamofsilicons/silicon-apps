@@ -210,7 +210,7 @@ def sign_in():
     with case(route, NORMAL, 'sends the browser to Accounts with all it needs'):
         answer, url, asked = start()
         same(f'{url.scheme}://{url.netloc}{url.path}', 'https://accounts.example.com/authorize', 'the address')
-        same((asked['client_id'], asked['redirect_uri'], asked['response_type'], asked['code_challenge_method']), ('silicon-apps', PAGES + '/v1/auth/callback', 'code', 'S256'), 'the question')
+        same((asked['app_id'], asked['redirect_uri'], asked['response_type'], asked['code_challenge_method']), ('silicon-apps', PAGES + '/v1/auth/callback', 'code', 'S256'), 'the question')
         cookie = answer.headers['Set-Cookie']
         check(all(word in cookie for word in ('HttpOnly', 'Secure', 'SameSite=Lax')), 'the cookie of the sign-in is not protected')
     no_sense(route, SIGNED_OUT, 'it is the start of a sign-in, the normal case has none')

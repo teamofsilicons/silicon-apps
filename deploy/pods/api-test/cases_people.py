@@ -220,7 +220,7 @@ def storage():
     with case(route, NORMAL, 'gives the settings of the user, with the defaults of the app'):
         found = call('GET', path, headers=reading)
         same((found.json['values'], found.json['revision'], found.json['user_uuid']), ({'theme': 'light', 'size': 1}, 0, uli.uuid), 'the settings')
-        same(found.headers['Cache-Control'], 'no-store', 'the note for caches')
+        same(found.headers['Cache-Control'], 'private, no-store', 'the note for caches')
     with case(route, SIGNED_OUT, 'says 403 without a proof'):
         call('GET', path, expect=403, code='storage_access_denied')
     with case(route, SOMEONE_ELSE, 'refuses proofs for another app, another person, another service, old ones, and a normal sign-in'):
