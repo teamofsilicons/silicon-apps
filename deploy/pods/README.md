@@ -16,6 +16,7 @@ moment, because no copy keeps anything for itself:
 | `deploy/pod.yaml` | What the infrastructure has to know |
 | `deploy/pods/test.sh` | All backend tests against a finished image, one command |
 | `deploy/pods/two-copies.sh` | The test that two copies work as one |
+| `deploy/pods/old-to-new.sh` | The whole way from the old server to the new one, with made-up data |
 | `migrations/postgres/` | The tables |
 | `crates/storage` | How the server and `move-data` reach Postgres and S3 |
 | `crates/move-data` | Copies the old SQLite database and files, and compares |
@@ -33,13 +34,22 @@ removes it all again:
 bash deploy/pods/two-copies.sh
 ```
 
-It checks that copy 2 reads at once what copy 1 saved (sign-in too), that live streams and webhooks work over both copies, that a
-copy can stop in the middle of requests, and that nothing is lost when both start again.
+It checks that `migrate` prepares an empty database, that copy 2 reads at once what copy 1 saved (sign-in too), that live streams and
+webhooks work over both copies, that a copy can stop in the middle of work without losing or repeating anything, and that nothing is
+lost when both start again.
 
 All backend tests against an image that is already built. It ends with 0 only when every part ran and passed, and a missing part is a failure:
 
 ```sh
 bash deploy/pods/test.sh silicon-apps
+```
+
+The whole way from the old server to the new one, with made-up data. It builds the last server that used SQLite, lets it work, kills it,
+moves everything, starts two new copies, and compares their answers with the old ones:
+
+```sh
+docker build -t silicon-apps . && docker build -t silicon-apps-move-data --target move-data .
+bash deploy/pods/old-to-new.sh silicon-apps silicon-apps-move-data
 ```
 
 The tests of the storage and the move:

@@ -30,8 +30,14 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo check -p silicon-apps-storage -p silicon-apps-move-data -p silicon-apps-server --all-targets --locked
-      - run: scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data -p silicon-apps-server --locked
-      - run: docker build -t silicon-apps-move-data --target move-data .
-      - run: docker build -t silicon-apps .
-      - run: bash deploy/pods/test.sh silicon-apps
+      # Every part runs, whatever failed before, so that one run shows all faults.
+      - if: ${{ !cancelled() }}
+        run: scripts/with-postgres.sh scripts/with-files.sh cargo test --workspace --locked --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: docker build -t silicon-apps-move-data --target move-data .
+      - if: ${{ !cancelled() }}
+        run: docker build -t silicon-apps .
+      - if: ${{ !cancelled() }}
+        run: bash deploy/pods/test.sh silicon-apps
+      - if: ${{ !cancelled() }}
+        run: bash deploy/pods/old-to-new.sh silicon-apps silicon-apps-move-data
