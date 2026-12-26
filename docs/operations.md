@@ -4,7 +4,7 @@ The repository provides application code and local development tooling. A deploy
 
 ## Start the full stack
 
-1. Build the workspace with Rust 1.98 or newer and a C compiler: `cargo build --workspace --locked`. The official Accounts client source is vendored; see `vendor/silicon-accounts-client` for its provenance.
+1. Build the workspace with Rust 1.98 or newer and a C compiler: `cargo build --workspace --locked`. The official Accounts client comes from crates.io (`silicon-accounts-client`).
 2. Run Silicon Accounts using that service’s own deployment instructions, database migrations, and mail configuration. Its server must include the registry export/sync, accepted-author authorization, private Apps mail bridge, and webhook configuration methods used by this Apps version.
 3. Register the `apps` application and callbacks in Accounts, then copy `deploy/local.env.example` to `.env` and set the Accounts URL, app secret, and internal service token. Use a separate local Accounts environment when developing locally.
 4. Set `APPS_PUBLIC_URL=http://127.0.0.1:4311` and allow that same origin. The browser enters through Vite on 4311; the Rust API listens on 4310. For browser sign-in, register `http://127.0.0.1:4311/v1/auth/callback` in the local Accounts app.

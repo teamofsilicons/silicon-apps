@@ -72,7 +72,7 @@ async fn call(
 fn signed(key: &SigningKey, issuer: &str, aud: &str, expiry: i64) -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","kid":"test-key","typ":"JWT"}"#);
     let body = URL_SAFE_NO_PAD.encode(
-        json!({"iss":issuer,"sub":"alice","aud":aud,"exp":expiry,"id":"c:alice","kind":"carbon"})
+        json!({"iss":issuer,"sub":"alice","aud":aud,"exp":expiry,"id":"c:alice","kind":"carbon","fid":"test-family","mid":format!("{aud}:alice")})
             .to_string(),
     );
     let data = format!("{header}.{body}");
@@ -1281,7 +1281,7 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
         401
     );
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","kid":"test-key","typ":"JWT"}"#);
-    let payload=URL_SAFE_NO_PAD.encode(json!({"iss":issuer,"sub":new,"aud":"silicon-apps","exp":chrono::Utc::now().timestamp()+600,"id":"c:alice","kind":"carbon"}).to_string());
+    let payload=URL_SAFE_NO_PAD.encode(json!({"iss":issuer,"sub":new,"aud":"silicon-apps","exp":chrono::Utc::now().timestamp()+600,"id":"c:alice","kind":"carbon","fid":"test-family","mid":format!("silicon-apps:{new}")}).to_string());
     let message = format!("{header}.{payload}");
     let fresh = format!(
         "{message}.{}",

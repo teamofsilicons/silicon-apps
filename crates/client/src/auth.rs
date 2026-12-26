@@ -17,11 +17,8 @@ pub struct SavedSession {
     pub accounts_url: String,
 }
 pub fn accounts(config: &Config) -> Result<AccountsClient> {
-    // Silicon Apps records no telemetry, and asks Accounts not to record its
-    // calls either (`X-Accounts-Telemetry: off`).
     Ok(AccountsClient::builder()
         .base_url(&config.accounts_url)
-        .telemetry(false)
         .build()?)
 }
 pub async fn begin_device(config: &Config) -> Result<DeviceAuthorization> {
