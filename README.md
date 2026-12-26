@@ -37,7 +37,7 @@ silicon-apps accounts --json
 silicon-apps login status --json
 ```
 
-Point the CLI at a local stack explicitly:
+Point the CLI at a local stack explicitly. Up to version 0.4.1 these two settings are called `server` and `accounts`:
 
 ```sh
 silicon-apps config apps-backend-url http://127.0.0.1:4310

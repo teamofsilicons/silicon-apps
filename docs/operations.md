@@ -2,7 +2,9 @@
 
 Last updated: 2026-12-26
 
-The API keeps its records in Postgres and its files in S3, or in a folder on your own computer. Parts marked **Old server** describe the server that kept everything in SQLite on its own disk. They hold until its data has moved, see [deploy/pods/README.md](../deploy/pods/README.md).
+The API keeps its records in Postgres and its files in S3, or in a folder on your own computer. Parts marked **Old server** describe the server that kept everything in SQLite on its own disk. They hold until its data has moved, see [deploy/pods/README.md](../deploy/pods/README.md). Until then the live API answers at `https://apps.teamofsilicons.com`, and `backend.apps.teamofsilicons.com` is not there yet.
+
+The `silicon-apps` commands here belong to the next version. Up to 0.4.1 the settings `apps-backend-url` and `accounts-backend-url` are called `server` and `accounts`, and `--apps-backend-url` is called `--server`.
 
 The repository provides application code and local development tooling. A deployment still needs Accounts registration and the corresponding Accounts server integration, a Postgres 18 database, an S3 bucket, HTTPS for both websites, authenticated isolated Linux workers and mail delivery. The example configuration does not provision those services.
 

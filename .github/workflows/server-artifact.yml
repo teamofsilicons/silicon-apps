@@ -1,14 +1,8 @@
 name: Build native API artifact
 
+# Only for the old server, which kept its records on its own disk: by hand, from the tag before-pods or a branch that starts there.
+# pod.yml builds and tests the server of this branch. This file can go when the old server is off for good.
 on:
-  pull_request:
-    paths:
-      - crates/server/**
-      - scripts/install.sh
-      - scripts/install.ps1
-      - Cargo.toml
-      - Cargo.lock
-      - .github/workflows/server-artifact.yml
   workflow_dispatch:
     inputs:
       stage_bundle:
@@ -31,8 +25,7 @@ permissions:
 
 jobs:
   server:
-    # next/pods has its own, smaller check (pod.yml). The full tests run once at the end.
-    if: ${{ !inputs.stage_bundle && github.head_ref != 'next/pods' }}
+    if: ${{ !inputs.stage_bundle }}
     name: API for production Linux ARM64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 35

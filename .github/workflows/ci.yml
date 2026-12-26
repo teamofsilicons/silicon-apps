@@ -17,8 +17,6 @@ concurrency:
 
 jobs:
   rust:
-    # next/pods has its own, smaller check (pod.yml). The full tests run once at the end.
-    if: github.head_ref != 'next/pods'
     name: Rust check and tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -36,8 +34,6 @@ jobs:
       - run: python3 scripts/test_uuid_backfill.py
 
   web:
-    # next/pods has its own, smaller check (pod.yml). The full tests run once at the end.
-    if: github.head_ref != 'next/pods'
     name: Web build and browser behavior
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -110,8 +106,6 @@ jobs:
           retention-days: 7
 
   native-client:
-    # next/pods has its own, smaller check (pod.yml). The full tests run once at the end.
-    if: github.head_ref != 'next/pods'
     name: Native client contracts (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -160,8 +154,6 @@ jobs:
       - run: cargo test -p silicon-apps-client -p silicon-apps-package -p silicon-apps-cli --locked
 
   runner:
-    # next/pods has its own, smaller check (pod.yml). The full tests run once at the end.
-    if: github.head_ref != 'next/pods'
     name: Worker safety tests (${{ matrix.os }})
     strategy:
       fail-fast: false
