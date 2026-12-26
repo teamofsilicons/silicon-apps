@@ -9,7 +9,7 @@
 .lede { margin: 0; color: var(--text-soft); font: var(--small); line-height: var(--leading-read); letter-spacing: var(--small-tracking); }
 .form { display: grid; gap: var(--space-group); }
 .actions { display: flex; justify-content: flex-end; gap: var(--space-related); }
-.notice { padding: var(--space-group) var(--page-gutter, var(--space-block)) 0; }
+.notice { padding: var(--space-group) var(--gutter) 0; }
 
 /* The screenshot (report-screenshot.tsx): a field like the others, its label over its buttons (no box of its own);
    once there is one, a thumbnail with its name and size, Retake and Remove. Without script, the file field. */
