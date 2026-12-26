@@ -37,11 +37,11 @@ silicon-apps accounts --json
 silicon-apps login status --json
 ```
 
-Point the CLI at a local stack explicitly:
+Point the CLI at a local stack explicitly. Up to version 0.4.1 these two settings are called `server` and `accounts`:
 
 ```sh
-silicon-apps config server http://127.0.0.1:4310
-silicon-apps config accounts http://127.0.0.1:YOUR_ACCOUNTS_PORT
+silicon-apps config apps-backend-url http://127.0.0.1:4310
+silicon-apps config accounts-backend-url http://127.0.0.1:YOUR_ACCOUNTS_PORT
 silicon-apps login --slt TOKEN
 silicon-apps search
 ```
@@ -129,7 +129,7 @@ Search and categories include published apps without a badge by default, even wh
 | [`crates/package`](crates/package/README.md) | Manifest validation, deterministic `.tar.gz` packing, checksums and bounded extraction; never executes archive contents.                                                                      |
 | [`crates/client`](crates/client/README.md)   | Stateless HTTP interface; authentication and installation adapters take explicit local state.                                                                                                 |
 | `crates/cli`                                 | Stateful `silicon-apps` CLI built on the client package; bundled command tree and instructive docs.                                                                                                   |
-| `crates/server`                              | Accounts authorization, catalog/access/reviews/history, persistent SQLite state, artifacts, idempotency and delivery outbox.                                                                  |
+| `crates/server`                              | Accounts authorization, catalog/access/reviews/history, records in Postgres, packages and media in S3, idempotency and delivery outbox.                                                                  |
 | [`runner`](runner/README.md)                 | Authenticated target-routing gateway and isolated worker: native macOS, Linux Docker and a Windows Hyper-V container command path. Provisioning and target verification remain operator work. |
 | [`web`](web/README.md)                       | React store using actual [Arc UI](https://uiarc.dev/) free components. Creation and management open the common Apps and Accounts portal. [Source provenance and MIT notice](web/vendor/uiarc/PROVENANCE.md) are retained. |
 | [`API_CONTRACT.md`](API_CONTRACT.md)         | User-facing HTTP contract, payloads, authentication and error semantics.                                                                                                                      |

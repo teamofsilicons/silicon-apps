@@ -4,7 +4,7 @@ mod common;
 use axum::{Router, http::StatusCode};
 use common::*;
 use serde_json::{Value, json};
-use silicon_apps_server::Shared;
+use silicon_apps_server::{Shared, router};
 
 async fn get(app: &Router, path: &str, token: Option<&str>) -> Value {
     let response = send(app, "GET", path, token, None, None, &[]).await;
@@ -33,24 +33,17 @@ async fn write(
     value
 }
 
-fn mails(state: &Shared) -> u32 {
-    state
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .query_row(
-            "SELECT count(*) FROM outbox WHERE kind='mail.friendliness'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
+async fn mails(state: &Shared) -> i64 {
+    one(
+        &state.store,
+        "SELECT count(*) FROM outbox WHERE kind='mail.friendliness'",
+    )
+    .await
 }
 
 #[tokio::test]
 async fn publication_delivers_one_private_request_through_the_accounts_bridge() {
     use axum::{Json, http::HeaderMap, routing::post};
-    use silicon_apps_server::{AppState, start_background};
     use std::time::Duration;
     let (tx, mut rx) = tokio::sync::mpsc::channel(2);
     let bridge = Router::new().route(
@@ -68,7 +61,7 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
     let mut cfg = config(dir.path());
     cfg.accounts_url = format!("http://{}", listener.local_addr().unwrap());
     cfg.accounts_service_token = Some("test-only-service-token".into());
-    let state = AppState::new(cfg).unwrap();
+    let state = open_state(cfg).await;
     let server = tokio::spawn(async move { axum::serve(listener, bridge).await.unwrap() });
     seed_app(
         &state,
@@ -77,8 +70,9 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
         &["jobs"],
         "linux-x86_64",
         true,
-    );
-    let app = silicon_apps_server::router(state.clone());
+    )
+    .await;
+    let app = router(state.clone());
     let pending = write(
         &app,
         "POST",
@@ -88,8 +82,8 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
         "again",
     )
     .await;
-    assert_eq!(mails(&state), 1);
-    start_background(state.clone()).await.unwrap();
+    assert_eq!(mails(&state).await, 1);
+    silicon_apps_server::start_background(state.clone());
     let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap()
@@ -104,7 +98,7 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
 
 #[tokio::test]
 async fn mcp_only_publishing_and_safe_resolution() {
-    let (_dir, state, app) = fresh();
+    let (_dir, state, app) = fresh().await;
     write(&app,"POST","/v1/apps",ALICE,json!({"app_id":"paperdesk","name":"Paper Desk","description":"d".repeat(205),"tagline":"A helpful desk"}),"create").await;
     write(
         &app,
@@ -180,7 +174,7 @@ async fn mcp_only_publishing_and_safe_resolution() {
         .0
         .is_success()
     );
-    assert_eq!(mails(&state), 0);
+    assert_eq!(mails(&state).await, 0);
     assert_eq!(
         get(&app, "/v1/apps/paperdesk/readiness", Some(ALICE)).await["required_commands"],
         json!([])
@@ -248,25 +242,23 @@ async fn mcp_only_publishing_and_safe_resolution() {
     )
     .await;
     assert_ne!(changed["friendliness_request"]["id"], request["id"]);
-    assert_eq!(mails(&state), 1);
+    assert_eq!(mails(&state).await, 1);
 }
 
 #[tokio::test]
 async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
-    let (_dir, state, app) = fresh();
-    state
-        .store
-        .lock()
-        .unwrap()
-        .reviewers
-        .extend(["alice".into(), "bob".into()]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = open_state(config(dir.path())).await;
+    let own = std::sync::Arc::get_mut(&mut state).unwrap();
+    own.store.reviewers.extend(["alice".into(), "bob".into()]);
+    let app = router(state.clone());
     for id in ["atlas", "beta-app", "zebra"] {
-        seed_app(&state, "alice", id, &["writing"], "linux-x86_64", true);
+        seed_app(&state, "alice", id, &["writing"], "linux-x86_64", true).await;
     }
     let route = "/v1/apps/atlas/friendliness";
     let decide = "/v1/friendliness/atlas";
     let queue = "/v1/friendliness";
-    assert_eq!(mails(&state), 3);
+    assert_eq!(mails(&state).await, 3);
     for token in [None, Some(CAROL)] {
         assert!(
             !send(&app, "GET", queue, token, None, None, &[])
@@ -288,7 +280,7 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
         first,
         write(&app, "POST", route, ALICE, json!({}), "request2").await
     );
-    assert_eq!(mails(&state), 3);
+    assert_eq!(mails(&state).await, 3);
     assert_eq!(
         call(
             &app,
@@ -337,7 +329,7 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
     write(&app, "PUT", decide, BOB, decision.clone(), "approve").await;
     let repeat = write(&app, "POST", route, ALICE, json!({}), "again").await;
     assert_eq!(repeat["reason"], "manual");
-    assert_eq!(mails(&state), 4);
+    assert_eq!(mails(&state).await, 4);
     assert_eq!(
         call(
             &app,
@@ -422,5 +414,5 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
     )
     .await;
     assert!(get(&app, "/v1/apps/zebra", None).await["silicon_friendly_level"].is_null());
-    assert_eq!(mails(&state), 5);
+    assert_eq!(mails(&state).await, 5);
 }

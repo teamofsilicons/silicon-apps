@@ -7,7 +7,7 @@
 next-env.d.ts
 *.tsbuildinfo
 
-# Built by `pnpm build:llms` (store/llms → the agent files' module) before dev, build and typecheck
+# Built before dev, build and typecheck: the agent files (store/llms) and the installers (scripts/)
 /lib/agent/generated/
 
 # Local environment

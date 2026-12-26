@@ -728,7 +728,7 @@ pub(crate) async fn flush_install_events(client: &Client, state: &LocalState) ->
             continue;
         }
         let event: InstallEvent = serde_json::from_slice(&fs::read(entry.path())?)?;
-        if event.server != client.base_url() {
+        if crate::endpoints::from_saved(&event.server) != client.base_url().trim_end_matches('/') {
             continue;
         }
         if record_install(client, &event).await.is_ok() {

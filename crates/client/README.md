@@ -8,7 +8,7 @@ A timeout establishing a connection is retried twice, after 250 ms and 1 second,
 use silicon_apps_client::Client;
 
 # async fn example() -> anyhow::Result<()> {
-let apps = Client::new("https://apps.teamofsilicons.com", None)?;
+let apps = Client::new(silicon_apps_client::DEFAULT_URL, None)?;
 let matches = apps.search("terminal", false, false).await?;
 let app = apps.app("briefcase").await?;
 # Ok(()) }
@@ -16,7 +16,7 @@ let app = apps.app("briefcase").await?;
 
 `create`, `edit`, `action`, `upload`, `upload_signed`, `withdraw_release`, `resolve`, `report`, `register_platform` and the typed package/release models cover author and store operations. `capabilities`, `events`, `stream_events` and the subscription methods follow events; `author_keys`, `add_author_key`, `revoke_author_key` and `signing_keys` manage keys. Service errors are `ApiError` values with `status`, `code`, `message`, `hint` and `details`. `request` exposes the documented user-facing HTTP contract for additional filters and optional fields. Mutations accept caller-supplied idempotency keys; otherwise a new UUID identifies the operation. Reuse your key when retrying after an unknown network outcome.
 
-Authentication uses the official `silicon-accounts-client`. Device or Silicon sign-in obtains a first-party token, requests a single-use Apps token, and exchanges it through the Apps backend. Only the backend holds the app secret. `auth::authenticated_client` takes a `LocalState` explicitly and serializes rotating refresh-token use across processes. Saved sessions bind access and refresh tokens to the complete Apps and Accounts service URLs, including any tenant path; changing either URL requires a fresh login before tokens can be sent. Session files have owner-only Unix permissions and are written atomically. `APPS_TOKEN` is interpreted by the CLI, not by the HTTP client.
+Authentication uses the official `silicon-accounts-client`. Device or Silicon sign-in obtains a first-party token, requests a single-use Apps token, and exchanges it through the Apps backend. Only the backend holds the app secret. `auth::authenticated_client` takes a `LocalState` explicitly and serializes rotating refresh-token use across processes. Saved sessions bind access and refresh tokens to the complete Apps and Accounts service URLs, including any tenant path; changing either URL requires a fresh login before tokens can be sent. The official services' addresses from before December 2026 (`apps.` and `accounts.teamofsilicons.com`) count as the same services as their `backend.` addresses. Session files have owner-only Unix permissions and are written atomically. `APPS_TOKEN` is interpreted by the CLI, not by the HTTP client.
 
 ```rust,no_run
 use silicon_apps_client::{Client, Config, LocalState, install};

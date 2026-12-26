@@ -30,3 +30,7 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 silicon-apps-server = { path = "../server" }
+http-body-util.workspace = true
+silicon-apps-storage.workspace = true
+sqlx.workspace = true
+tower.workspace = true

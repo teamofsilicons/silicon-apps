@@ -29,9 +29,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 sha2 = "0.10"
-silicon-accounts-client = "0.9.1"
+silicon-accounts-client = { git = "https://github.com/teamofsilicons/silicon-accounts", rev = "595da90ad98bf89e1e59ab2104083524ed0bb684" }
 silicon-apps-client = { path = "crates/client", version = "0.4.1" }
 silicon-apps-package = { path = "crates/package", version = "0.2.3" }
+silicon-apps-storage = { path = "crates/storage" }
+sqlx = { version = "0.9.1", default-features = false, features = ["derive", "json", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "uuid"] }
 tar = "0.4"
 tempfile = "3"
 thiserror = "2"
@@ -51,6 +53,11 @@ unsafe_code = "forbid"
 [profile.dev]
 debug = 0
 
+# Tests measure large files, which takes minutes without this.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
+codegen-units = 1
 lto = "thin"
 strip = "symbols"

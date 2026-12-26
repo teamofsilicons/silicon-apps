@@ -1,5 +1,5 @@
 //! Explicit local persistence adapters. The HTTP client remains stateless.
-use crate::install::Installed;
+use crate::{endpoints, install::Installed};
 use anyhow::{Context, Result, ensure};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,9 @@ pub(crate) fn windows_shell_path(path: &Path) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// The Silicon Apps backend.
     pub server: String,
+    /// The Silicon Accounts backend.
     pub accounts_url: String,
     /// Ignored. Silicon Apps records no telemetry. Configuration files that
     /// still carry `telemetry` load as before, and it is no longer written.
@@ -42,7 +44,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             server: crate::DEFAULT_URL.into(),
-            accounts_url: "https://accounts.teamofsilicons.com".into(),
+            accounts_url: endpoints::ACCOUNTS_BACKEND.into(),
             telemetry: false,
             install_script_timeout_seconds: 120,
             update_interval_seconds: 60,
@@ -117,14 +119,21 @@ impl LocalState {
         Ok(())
     }
     pub fn config(&self) -> Result<Config> {
-        read_json(&self.root.join("config.json"))
+        let mut config: Config = read_json(&self.root.join("config.json"))?;
+        config.server = endpoints::from_saved(&config.server);
+        config.accounts_url = endpoints::from_saved(&config.accounts_url);
+        Ok(config)
     }
     pub fn save_config(&self, config: &Config) -> Result<()> {
         self.initialize()?;
         atomic_json(&self.root.join("config.json"), config)
     }
     pub fn installed(&self) -> Result<BTreeMap<String, Installed>> {
-        read_json(&self.root.join("installed.json"))
+        let mut items: BTreeMap<String, Installed> = read_json(&self.root.join("installed.json"))?;
+        for item in items.values_mut() {
+            item.server = endpoints::from_saved(&item.server);
+        }
+        Ok(items)
     }
     pub fn save_installed(&self, items: &BTreeMap<String, Installed>) -> Result<()> {
         self.initialize()?;

@@ -15,9 +15,9 @@ def main():
         raise ValueError('Expected a release version')
     windows = os.name == 'nt'
     environment = os.environ.copy()
-    for key in ('APPS_TOKEN', 'ACCOUNTS_URL', 'APPS_RELEASES_URL'):
+    for key in ('APPS_TOKEN', 'SILICON_APPS_BACKEND_URL', 'SILICON_ACCOUNTS_BACKEND_URL', 'APPS_RELEASES_URL'):
         environment.pop(key, None)
-    environment.update(SILICON_APPS_NO_DAEMON='1', APPS_URL='https://apps.teamofsilicons.com')
+    environment.update(SILICON_APPS_NO_DAEMON='1')
 
     def run(command):
         result = subprocess.run(command, env=environment, text=True,

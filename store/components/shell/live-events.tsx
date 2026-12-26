@@ -29,7 +29,7 @@ export function LiveEvents({ accountId }: { accountId: string }) {
       if (stopped || document.hidden || source) return;
       const query = new URLSearchParams({ transport: "auto", types: TYPES.join(",") });
       if (lastId) query.set("last_event_id", lastId);
-      const connection = new EventSource(`/v1/events/stream?${query}`);
+      const connection = new EventSource(`/api/v1/events/stream?${query}`);
       source = connection;
       const started = Date.now();
       // Reconcile after registration, including reconnects with no events yet.

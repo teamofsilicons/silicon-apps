@@ -19,13 +19,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
+use silicon_apps_package::endpoints;
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 /// API versions this server speaks, newest first. Send one in `Apps-Version`.
 pub const API_VERSIONS: &[&str] = &["2026-10-09"];
 pub const API_VERSION: &str = API_VERSIONS[0];
 pub const OPENAPI: &str = include_str!("../openapi.json");
-pub const DOCS_URL: &str = "https://developers.teamofsilicons.com/docs/apps";
+pub const DOCS_URL: &str = endpoints::DOCS;
 const AUTH_METHODS: &[&str] = &[
     "anonymous",
     "bearer",
@@ -120,12 +121,18 @@ pub async fn negotiate(State(s): State<Shared>, mut request: Request, next: Next
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
-    let key = ClientKey::from_request(request.headers(), peer);
+    let key = ClientKey::from_request(
+        request.headers(),
+        peer,
+        s.config.pages_key.as_deref(),
+        &s.config.trusted_proxy_networks,
+    );
     let decision = if request.uri().path() == "/health" {
         None
     } else {
-        let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
-        s.limiter.check(&key, write)
+        let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS")
+            && request.uri().path() != "/v1/updates";
+        s.limiter.check(&key, write, 1).await
     };
     if let Some(d) = decision.as_ref().filter(|d| !d.allowed) {
         let mut response = d.error().into_response();
@@ -220,6 +227,20 @@ pub async fn openapi() -> Response {
         .into_response()
 }
 
+/// The CLI's installer, for programs that install Silicon Apps. The website
+/// serves the same file to people.
+pub async fn installer(script: &'static str) -> Response {
+    (
+        [
+            ("Content-Type", "text/plain; charset=utf-8"),
+            ("Cache-Control", "no-cache"),
+            ("X-Content-Type-Options", "nosniff"),
+        ],
+        script,
+    )
+        .into_response()
+}
+
 pub async fn agent_card(State(s): State<Shared>) -> Response {
     let base = s.config.public_url.trim_end_matches('/').to_owned();
     let card = json!({
@@ -229,7 +250,7 @@ pub async fn agent_card(State(s): State<Shared>) -> Response {
         "url":base,
         "preferredTransport":"HTTP+JSON",
         "version":env!("CARGO_PKG_VERSION"),
-        "provider":{"organization":"Team of Silicons","url":"https://teamofsilicons.com"},
+        "provider":{"organization":"Team of Silicons","url":endpoints::COMPANY},
         "documentationUrl":DOCS_URL,
         "capabilities":{"streaming":true,"pushNotifications":true,"stateTransitionHistory":false},
         "securitySchemes":{
@@ -249,7 +270,7 @@ pub async fn agent_card(State(s): State<Shared>) -> Response {
         "links":{
             "openapi":format!("{base}/openapi.json"),
             "capabilities":format!("{base}/v1/capabilities"),
-            "llms_txt":format!("{base}/llms.txt"),
+            "llms_txt":format!("{}/llms.txt",s.config.pages_url),
             "docs":DOCS_URL,
             "signing_keys":format!("{base}{}",crate::signing::KEYS_PATH)
         },
@@ -268,22 +289,17 @@ pub async fn agent_card(State(s): State<Shared>) -> Response {
 }
 
 /// `/.well-known/silicon-apps-keys.json`: the public keys that sign releases.
-pub async fn signing_keys(State(s): State<Shared>) -> Response {
-    let document = {
-        let store = s.store.lock().unwrap();
-        s.signer.document(&store.connection, &s.config.public_url)
-    };
-    match document {
-        Ok(document) => (
-            [
-                ("Cache-Control", "public, max-age=300"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            Json(document),
-        )
-            .into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn signing_keys(State(s): State<Shared>) -> Result<Response> {
+    let mut db = s.store.db().await?;
+    let document = s.signer.document(&mut db, &s.config.public_url).await?;
+    Ok((
+        [
+            ("Cache-Control", "public, max-age=300"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+        Json(document),
+    )
+        .into_response())
 }
 
 /// The isolated runner answers any HTTP request when it is up. Cached briefly.
@@ -311,6 +327,12 @@ pub async fn runner_reachable(s: &Shared) -> Option<(bool, String)> {
 pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Value> {
     let base = s.config.public_url.trim_end_matches('/').to_owned();
     let probe = runner_reachable(s).await;
+    // Unknown until Accounts has answered once.
+    let issuer = tokio::time::timeout(Duration::from_secs(3), crate::auth::provider(s))
+        .await
+        .ok()
+        .and_then(|provider| provider.ok())
+        .map(|provider| provider.issuer.clone());
     let targets: Vec<Value> = TARGETS
         .iter()
         .map(|target| {
@@ -330,15 +352,15 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
         "api":{"current":API_VERSION,"versions":API_VERSIONS,"header":"Apps-Version","base_path":"/v1","negotiation":"Send Apps-Version with one or more versions in order of preference. The response names the version used. An unknown version returns 400 unsupported_api_version. Without the header you get the current version."},
         "auth":{
             "methods":AUTH_METHODS,
-            "issuer":s.config.accounts_url.trim_end_matches('/'),
+            "issuer":issuer,
             "audience":crate::model::APP_ID,
             "token_exchange":"/v1/auth/exchange",
             "refresh":"/v1/auth/refresh",
-            "browser_login":"/v1/auth/login",
+            "browser_login":format!("{}{}",s.config.pages_url,if s.config.pages_url==s.config.public_url {"/v1/auth/login"} else {"/sign-in"}),
             "note":"Send Authorization: Bearer <Silicon Accounts access token for silicon-apps>. Silicons get one without a browser: silicon-accounts login --app silicon-apps gives a single-use token for POST /v1/auth/exchange. Public reads need no token."
         },
         "targets":targets,
-        "user_storage":{"optional":true,"max_keys":128,"max_value_bytes":65536,"max_record_bytes":1048576,"proof_verification_configured":s.config.accounts_app_secret.is_some(),"shared_anonymous_user":"anon","docs":"https://developers.teamofsilicons.com/docs/apps/start/user-storage"},
+        "user_storage":{"optional":true,"max_keys":128,"max_value_bytes":65536,"max_record_bytes":1048576,"proof_verification_configured":s.config.accounts_app_secret.is_some(),"shared_anonymous_user":"anon","docs":format!("{DOCS_URL}/start/user-storage")},
         "upload_confirmation":{"targets":"windows-* and macos-*","header":"X-Apps-Platform-Confirmed","value":"true","cli_flag":"--confirm-platform-checks","commands":COMMANDS,"meaning":"The uploading Carbon or Silicon confirms these commands work on the selected platform. Silicon Apps inspects the archive but does not execute non-Linux binaries."},
         "required_release_targets":REQUIRED_RELEASE_TARGETS,
         "install_variants":{"default":"auto","mcp":"--mcp","runtime":"silicon-mcp","transport":"https"},
@@ -396,7 +418,7 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
             "effect":"A withdrawn release is never served. Installs resolve to the latest good release on its channel, and the updater moves installed copies off it on the next check.",
             "event":"release.withdrawn"
         },
-        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /v1/auth/*","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
+        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /v1/auth/* and /v1/updates","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
         "rate_limits":{
             "window_seconds":WINDOW_SECONDS,
             "reads_per_window":s.limiter.reads_per_minute,
@@ -409,7 +431,7 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
         "links":{
             "openapi":format!("{base}/openapi.json"),
             "agent_card":format!("{base}/.well-known/agent.json"),
-            "llms_txt":format!("{base}/llms.txt"),
+            "llms_txt":format!("{}/llms.txt",s.config.pages_url),
             "docs":DOCS_URL
         }
     });

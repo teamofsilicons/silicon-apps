@@ -1,4 +1,4 @@
-"""Routing tests for deploy/Caddyfile, run against a real Caddy in front of stub upstreams.
+"""Routing tests for deploy/Caddyfile, run against a real Caddy in front of a stub API.
 
 Set APPS_TEST_CADDY to a Caddy 2.11.7 binary for this machine to run them, for example
 APPS_TEST_CADDY=/path/to/caddy python3 -m unittest discover -s deploy -p 'test_*.py'
@@ -21,7 +21,10 @@ CADDY = os.environ.get('APPS_TEST_CADDY')
 CADDYFILE = Path(__file__).with_name('Caddyfile')
 SSE = re.compile(r'^/v1/(apps/[^/]+/)?events/stream$')
 STRICT_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-STORE_CSP = "default-src 'self'; script-src 'self' 'nonce-c3R1Yg==' 'strict-dynamic'"
+HOST = 'backend.apps.teamofsilicons.com'
+PAGES_KEY = 'test-pages-key-0123456789abcdef0'
+DOCUMENTS = ('/openapi.json', '/.well-known/agent.json', '/.well-known/agent-card.json',
+             '/.well-known/silicon-apps-keys.json')
 PAD = 'x' * 4096  # Above Caddy's minimum length for compression.
 
 
@@ -34,8 +37,7 @@ def free_port():
 class Upstream(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, role):
-        self.role = role
+    def __init__(self):
         self.release_stream = threading.Event()
         super().__init__(('127.0.0.1', 0), Handler)
 
@@ -51,9 +53,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('X-Upstream', self.server.role)
+        self.send_header('X-Upstream', 'api')
         self.send_header('X-Seen-Forwarded-For', self.headers.get('X-Forwarded-For', ''))
         self.send_header('X-Seen-Host', self.headers.get('Host', ''))
+        self.send_header('X-Seen-Visitor', self.headers.get('X-Apps-Visitor', ''))
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()
@@ -74,17 +77,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?', 1)[0]
-        if self.server.role == 'api':
-            if SSE.match(path):
-                return self.stream()
-            cache = []
-            if path.startswith('/v1'):
-                cache = [('Cache-Control', 'private, no-store')]
-            elif path != '/health':
-                cache = [('Cache-Control', 'public, max-age=300')]
-            return self.reply(200, 'application/json', json.dumps({'path': self.path, 'pad': PAD}), cache)
-        page = '<!doctype html><html><body><main>Silicon Apps store %s</main><p>%s</p></body></html>' % (self.path, PAD)
-        self.reply(200, 'text/html; charset=utf-8', page, [('Content-Security-Policy', STORE_CSP)])
+        api = path == '/v1' or path.startswith('/v1/')
+        if path == '/v1/broken':
+            self.connection.close()  # Caddy answers 502 and writes an error entry with the request's headers.
+            self.close_connection = True
+            return
+        if SSE.match(path):
+            return self.stream()
+        cache = []
+        if api:
+            cache = [('Cache-Control', 'private, no-store')]
+        elif path in DOCUMENTS:
+            cache = [('Cache-Control', 'public, max-age=300')]
+        self.reply(200 if api or path in DOCUMENTS or path == '/health' else 404, 'application/json',
+                   json.dumps({'path': self.path, 'pad': PAD}), cache)
 
     def do_POST(self):
         size = int(self.headers.get('Content-Length') or 0)
@@ -103,29 +109,22 @@ class CaddyRoutingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory()
         root = Path(cls.temporary.name)
-        cls.release = root / 'release'
-        (cls.release / 'store/.next/static/chunks').mkdir(parents=True)
-        (cls.release / 'web').mkdir()
-        cls.chunk = b'console.log("hashed chunk");\n' * 64
-        (cls.release / 'store/.next/static/chunks/app-0123abcd.js').write_bytes(cls.chunk)
-        cls.installers = {name: ('# installer %s\n' % name).encode() * 40 for name in ('install.sh', 'install.ps1')}
-        for name, data in cls.installers.items():
-            (cls.release / 'web' / name).write_bytes(data)
-        cls.api, cls.store = Upstream('api'), Upstream('store')
-        for server in (cls.api, cls.store):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.api = Upstream()
+        threading.Thread(target=cls.api.serve_forever, daemon=True).start()
         cls.port = free_port()
         source = CADDYFILE.read_text()
-        for site in ('apps.teamofsilicons.com', 'developer.teamofsilicons.com'):
-            source = source.replace('\n%s {' % site, '\nhttp://%s:%d {' % (site, cls.port))
-        source = (source.replace('127.0.0.1:4310', '127.0.0.1:%d' % cls.api.server_port)
-                  .replace('127.0.0.1:4320', '127.0.0.1:%d' % cls.store.server_port)
-                  .replace('/opt/silicon-apps/current', str(cls.release)))
+        # The file's own global options, with the ones that keep this run on loopback without TLS.
+        assert source.startswith('{\n')
+        source = '{\n\tadmin off\n\tpersist_config off\n\tauto_https off\n\tdefault_bind 127.0.0.1\n' + source[2:]
+        source = (source.replace('\n%s {' % HOST, '\nhttp://%s:%d {' % (HOST, cls.port))
+                  .replace('127.0.0.1:4310', '127.0.0.1:%d' % cls.api.server_port)
+                  .replace('max_size 180MB', 'max_size 21MB'))  # A smaller limit, so the test sends less.
         config = root / 'Caddyfile'
-        config.write_text('{\n\tadmin off\n\tpersist_config off\n\tauto_https off\n\tdefault_bind 127.0.0.1\n}\n' + source)
+        config.write_text(source)
         home = root / 'home'
         env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home / 'data'), XDG_CONFIG_HOME=str(home / 'config'))
-        cls.log = (root / 'caddy.log').open('wb')
+        cls.log_path = root / 'caddy.log'
+        cls.log = cls.log_path.open('wb')
         cls.caddy = subprocess.Popen([CADDY, 'run', '--config', str(config), '--adapter', 'caddyfile'],
                                      stdout=cls.log, stderr=subprocess.STDOUT, env=env)
         deadline = time.monotonic() + 15
@@ -151,12 +150,11 @@ class CaddyRoutingTests(unittest.TestCase):
                 cls.caddy.kill()
                 cls.caddy.wait()
         cls.log.close()
-        for server in (cls.api, cls.store):
-            server.shutdown()
-            server.server_close()
+        cls.api.shutdown()
+        cls.api.server_close()
         cls.temporary.cleanup()
 
-    def request(self, path, host='apps.teamofsilicons.com', method='GET', body=None, headers=None):
+    def request(self, path, host=HOST, method='GET', body=None, headers=None):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=15)
         try:
             connection.request(method, path, body=body, headers={'Host': host, **(headers or {})})
@@ -188,43 +186,37 @@ class CaddyRoutingTests(unittest.TestCase):
                 self.assertEqual(response.getheader('Content-Security-Policy'), STRICT_CSP)
                 self.assert_security_headers(response)
 
-    def test_every_other_path_is_the_store_and_keeps_its_own_policy(self):
-        for path in ('/', '/search?q=notes', '/apps/ring', '/authors/0b5f', '/llms.txt', '/llms-full.txt',
-                     '/robots.txt', '/sitemap.xml', '/mcp', '/.well-known/security.txt', '/store?q=x',
-                     '/settings', '/favicon.ico', '/assets/index-old.js', '/v1x', '/healthz',
-                     '/_next/image?url=%2Fog.png', '/_next/data/build/index.json'):
+    def test_no_page_or_old_address_is_served_here(self):
+        for path in ('/', '/apps/ring', '/llms.txt', '/developer', '/docs',
+                     '/_next/static/chunks/app.js', '/robots.txt', '/v1x'):
             with self.subTest(path=path):
-                response, body = self.request(path, headers={'X-Forwarded-For': '203.0.113.9'})
-                self.assertEqual(response.status, 200)
-                self.assertEqual(response.getheader('X-Upstream'), 'store')
-                self.assertIn(('<main>Silicon Apps store %s</main>' % path).encode(), body)
-                self.assertEqual(response.msg.get_all('Content-Security-Policy'), [STORE_CSP])
-                # A client cannot spoof its address: Caddy trusts no forwarded headers.
-                self.assertEqual(response.getheader('X-Seen-Forwarded-For'), '127.0.0.1')
-                self.assertEqual(response.getheader('X-Seen-Host'), 'apps.teamofsilicons.com')
+                response, _ = self.request(path)
+                self.assertEqual((response.status, response.getheader('X-Upstream')), (404, 'api'))
+                self.assertIsNone(response.getheader('Location'))
                 self.assert_security_headers(response)
+        for host in ('apps.teamofsilicons.com', 'developer.teamofsilicons.com'):
+            response, _ = self.request('/v1/apps', host=host)
+            self.assertIsNone(response.getheader('X-Upstream'), host)
 
-    def test_hashed_static_files_are_immutable_and_never_fall_through_to_the_store(self):
-        response, body = self.request('/_next/static/chunks/app-0123abcd.js')
-        self.assertEqual(response.status, 200)
-        self.assertEqual(body, self.chunk)
-        self.assertIsNone(response.getheader('X-Upstream'))
-        self.assertEqual(response.getheader('Cache-Control'), 'public, max-age=31536000, immutable')
-        self.assertIn('javascript', response.getheader('Content-Type'))
-        self.assert_security_headers(response)
-        response, _ = self.request('/_next/static/chunks/missing.js')
-        self.assertEqual(response.status, 404)
-        self.assertIsNone(response.getheader('X-Upstream'))
+    def test_a_caller_cannot_name_its_own_address_and_the_store_can_name_its_visitor(self):
+        response, _ = self.request('/v1/apps', headers={'X-Forwarded-For': '203.0.113.9', 'X-Apps-Visitor': '198.51.100.7',
+                                                        'X-Apps-Pages-Key': PAGES_KEY})
+        self.assertEqual(response.getheader('X-Seen-Forwarded-For'), '127.0.0.1')
+        self.assertEqual(response.getheader('X-Seen-Host'), HOST)
+        self.assertEqual(response.getheader('X-Seen-Visitor'), '198.51.100.7')
 
-    def test_installers_are_plain_text_revalidated_and_byte_identical(self):
-        for name, data in self.installers.items():
-            response, body = self.request('/' + name)
-            self.assertEqual(response.status, 200)
-            self.assertEqual(body, data)
-            self.assertEqual(response.getheader('Content-Type'), 'text/plain; charset=utf-8')
-            self.assertEqual(response.getheader('Cache-Control'), 'no-cache')
-            self.assertEqual(response.getheader('Content-Security-Policy'), STRICT_CSP)
-            self.assertIsNone(response.getheader('X-Upstream'))
+    def test_the_stores_key_is_never_logged(self):
+        response, _ = self.request('/v1/broken', headers={'X-Apps-Pages-Key': PAGES_KEY, 'X-Apps-Visitor': '198.51.100.7',
+                                                          'X-Marker': 'logged'})
+        self.assertEqual(response.status, 502)
+        deadline = time.monotonic() + 5
+        while b'/v1/broken' not in self.log_path.read_bytes() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        log = self.log_path.read_text()
+        self.assertIn('/v1/broken', log)
+        self.assertIn('X-Marker', log)  # Request headers are in the entry; only these two are left out.
+        self.assertNotIn(PAGES_KEY, log)
+        self.assertNotIn('198.51.100.7', log)
 
     def test_event_streams_are_flushed_immediately_and_never_compressed(self):
         for path in ('/v1/events/stream', '/v1/apps/ring/events/stream?after=10'):
@@ -232,7 +224,7 @@ class CaddyRoutingTests(unittest.TestCase):
                 self.api.release_stream.clear()
                 connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
                 try:
-                    connection.request('GET', path, headers={'Host': 'apps.teamofsilicons.com',
+                    connection.request('GET', path, headers={'Host': HOST,
                                                              'Accept': 'text/event-stream',
                                                              'Accept-Encoding': 'gzip, zstd'})
                     response = connection.getresponse()
@@ -249,49 +241,26 @@ class CaddyRoutingTests(unittest.TestCase):
                 finally:
                     connection.close()
 
-    def test_compression_applies_to_pages_and_api_responses(self):
-        for path, upstream in (('/', 'store'), ('/v1/apps', 'api')):
-            response, _ = self.request(path, headers={'Accept-Encoding': 'gzip'})
-            self.assertEqual(response.getheader('X-Upstream'), upstream)
-            self.assertEqual(response.getheader('Content-Encoding'), 'gzip')
+    def test_api_responses_are_compressed(self):
+        response, _ = self.request('/v1/apps', headers={'Accept-Encoding': 'gzip'})
+        self.assertEqual(response.getheader('Content-Encoding'), 'gzip')
 
     def test_body_limits(self):
-        large = b'0' * (3 * 1000 * 1000)
-        response, _ = self.request('/mcp', method='POST', body=large, headers={'Content-Type': 'application/json'})
+        package = {'Content-Type': 'application/octet-stream'}
+        response, body = self.request('/v1/apps/ring/packages', method='POST', body=b'0' * (20 * 1000 * 1000), headers=package)
+        self.assertEqual((response.status, json.loads(body)['received']), (200, 20 * 1000 * 1000))
+        response, _ = self.request('/v1/apps/ring/packages', method='POST', body=b'0' * (22 * 1000 * 1000), headers=package)
         self.assertEqual(response.status, 413)
-        response, body = self.request('/mcp', method='POST', body=b'{}', headers={'Content-Type': 'application/json'})
-        self.assertEqual((response.status, response.getheader('X-Upstream')), (200, 'store'))
-        response, body = self.request('/v1/apps/ring/packages', method='POST', body=large,
-                                      headers={'Content-Type': 'application/octet-stream'})
-        self.assertEqual((response.status, json.loads(body)['received']), (200, len(large)))
-
-    def test_old_developer_and_docs_addresses_redirect(self):
-        portal = 'https://developers.teamofsilicons.com'
-        for host, path, location in [
-            ('apps.teamofsilicons.com', '/developer', portal + '/'),
-            ('apps.teamofsilicons.com', '/developer/apps/ring?tab=releases', portal + '/apps/ring/releases?tab=releases'),
-            ('apps.teamofsilicons.com', '/developer/invitations', portal + '/invitations'),
-            ('apps.teamofsilicons.com', '/docs', portal + '/docs/apps'),
-            ('apps.teamofsilicons.com', '/docs/reference/manifest?source=legacy', portal + '/docs/apps/reference/manifest?source=legacy'),
-            ('developer.teamofsilicons.com', '/developer/apps/ring', portal + '/apps/ring/publishing?'),
-            ('developer.teamofsilicons.com', '/anything?x=1', portal + '/anything?x=1'),
-        ]:
-            with self.subTest(host=host, path=path):
-                response, _ = self.request(path, host=host)
-                self.assertEqual(response.status, 308)
-                self.assertEqual(response.getheader('Location'), location)
 
 
 class CaddyfileTextTests(unittest.TestCase):
-    def test_upstreams_and_paths_match_the_installed_services(self):
+    def test_only_the_backend_address_is_served(self):
         text = CADDYFILE.read_text()
-        self.assertIn('reverse_proxy 127.0.0.1:4320', text)
-        self.assertIn('root * /opt/silicon-apps/current/store/.next/static', text)
-        self.assertIn('root * /opt/silicon-apps/current/web', text)
+        self.assertEqual(re.findall(r'^([a-z0-9.-]+) \{$', text, re.M), [HOST])
+        self.assertEqual(set(re.findall(r'reverse_proxy (\S+)', text)), {'127.0.0.1:4310'})
+        self.assertNotIn('file_server', text)
+        self.assertIn('max_size 180MB', text)
         self.assertIn('flush_interval -1', text)
-        unit = Path(__file__).with_name('silicon-apps-store.service').read_text()
-        self.assertIn('Environment=PORT=4320', unit)
-        self.assertIn('Environment=HOSTNAME=127.0.0.1', unit)
 
 
 if __name__ == '__main__':

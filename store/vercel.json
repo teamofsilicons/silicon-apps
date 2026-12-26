@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["bom1"],
+  "git": {
+    "deploymentEnabled": {
+      "next/pods": false,
+      "pods/server": false,
+      "pods/move": false,
+      "pods/updater": false,
+      "pods/api-test": false
+    }
+  }
+}

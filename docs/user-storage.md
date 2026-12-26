@@ -66,4 +66,4 @@ Value endpoints return `{app_id, user_uuid, values, revision, updated_at}`. Runt
 
 ## Service configuration
 
-The Apps service must have `APPS_ACCOUNTS_URL` and its own `silicon-apps` credential in `APPS_ACCOUNTS_APP_SECRET` configured to verify proofs with Accounts. Supply the secret through the deployment's secret mechanism. The authoring service token is not a substitute for this app credential. The storage tables are created automatically by migration 006 in the existing Apps SQLite database; include that database in normal backups.
+The Apps service must have `SILICON_ACCOUNTS_BACKEND_URL` and its own `silicon-apps` credential in `APPS_ACCOUNTS_APP_SECRET` configured to verify proofs with Accounts. Supply the secret through the deployment's secret mechanism. The authoring service token is not a substitute for this app credential. The storage tables are created automatically by migration 006 in the existing Apps SQLite database; include that database in normal backups.

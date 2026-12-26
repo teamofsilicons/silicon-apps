@@ -1,9 +1,9 @@
 /**
- * The store's e2e suite: the built standalone server against a local fixture Apps API, as production runs it (Caddy's
- * API routes are stood in for by STORE_DEV_API_PASSTHROUGH=1). Both servers start here and stop when the run ends:
+ * The store's e2e suite: the built standalone server against a local fixture Apps API, each at its own
+ * address as in production. Both servers start here and stop when the run ends:
  *
- *   CARGO_TARGET_DIR=target/integration cargo build -p silicon-apps-server --bin apps-server   (repository root)
- *   pnpm build && pnpm test:e2e                                                                  (store/)
+ *   CARGO_TARGET_DIR=target/integration cargo build -p silicon-apps-server -p silicon-apps-move-data   (repository root)
+ *   pnpm build && pnpm test:e2e                                                                         (store/, needs Docker for Postgres)
  *
  * E2E_STORE_PORT and E2E_API_PORT pick the ports (8710 and 4510). E2E_DEV=1 runs `next dev` instead of the build.
  * Servers already listening on those ports are reused outside CI (the suite works against a used fixture too).
@@ -14,7 +14,7 @@ const storePort = Number(process.env.E2E_STORE_PORT || 8710);
 const apiPort = Number(process.env.E2E_API_PORT || 4510);
 const store = `http://127.0.0.1:${storePort}`;
 const api = `http://127.0.0.1:${apiPort}`;
-const storeEnv = { PORT: String(storePort), HOSTNAME: "127.0.0.1", APPS_API_URL: api, STORE_PUBLIC_URL: store, STORE_DEV_API_PASSTHROUGH: "1" };
+const storeEnv = { PORT: String(storePort), HOSTNAME: "127.0.0.1", SILICON_APPS_BACKEND_URL: api, SILICON_APPS_URL: store };
 
 export default defineConfig({
   testDir: "./e2e",

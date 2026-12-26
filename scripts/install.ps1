@@ -3,7 +3,9 @@ param(
     [string]$Archive = "",
     [string]$Sha256 = "",
     [string]$HomeDirectory = $(if ($env:SILICON_HOME) { $env:SILICON_HOME } else { $env:USERPROFILE }),
-    [string]$Server = $(if ($env:APPS_URL) { $env:APPS_URL } else { "https://apps.teamofsilicons.com" }),
+    [string]$AppsBackendUrl = $env:SILICON_APPS_BACKEND_URL,
+    # Commands from before December 2026 name the earlier address this way. The CLI knows where it moved.
+    [string]$Server = "",
     [switch]$NoStartup,
     [switch]$NoPath
 )
@@ -54,7 +56,9 @@ try {
     if ($process.ExitCode -ne 0) { throw "Archive extraction failed: $errorText" }
     $appId = (& $binary --json accounts | ConvertFrom-Json).app_id
     if ($LASTEXITCODE -ne 0 -or $appId -notin @('apps', 'silicon-apps')) { throw 'Unexpected bootstrap app ID' }
-    & $binary --home $HomeDirectory --server $Server install $appId --archive $Archive --sha256 $Sha256
+    # Every release knows the official backend, so name one only when asked to.
+    $backend = @(if ($AppsBackendUrl) { "--apps-backend-url"; $AppsBackendUrl }) + @(if ($Server) { "--server"; $Server })
+    & $binary --home $HomeDirectory @backend install $appId --archive $Archive --sha256 $Sha256
     if ($LASTEXITCODE -ne 0) { throw "Apps installation failed with exit code $LASTEXITCODE" }
     $binDirectory = Join-Path $HomeDirectory '.apps\bin'
     $command = Join-Path $binDirectory ($commandName + '.cmd')

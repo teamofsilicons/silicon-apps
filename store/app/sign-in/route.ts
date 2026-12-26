@@ -4,7 +4,7 @@
  * signs in as the app `silicon-apps`.
  */
 import type { NextRequest } from "next/server";
-import { siteOrigin } from "@/lib/config";
+import { appsUrl } from "@/lib/endpoints";
 import { localPath } from "@/lib/forms";
 
 export function GET(request: NextRequest) {
@@ -12,11 +12,11 @@ export function GET(request: NextRequest) {
   if (!target) {
     try {
       const referer = new URL(request.headers.get("referer") || "");
-      if (referer.origin === siteOrigin() || referer.host === request.headers.get("host")) target = localPath(`${referer.pathname}${referer.search}`);
+      if (referer.origin === appsUrl() || referer.host === request.headers.get("host")) target = localPath(`${referer.pathname}${referer.search}`);
     } catch {
       target = "/";
     }
   }
-  if (!target || target.startsWith("/sign-in") || target.startsWith("/v1/")) target = "/";
-  return new Response(null, { status: 303, headers: { Location: `/v1/auth/login?return_to=${encodeURIComponent(target)}`, "Cache-Control": "no-store" } });
+  if (!target || target.startsWith("/sign-in") || /^\/(v1|api)\//.test(target)) target = "/";
+  return new Response(null, { status: 303, headers: { Location: `/api/v1/auth/login?return_to=${encodeURIComponent(target)}`, "Cache-Control": "no-store" } });
 }

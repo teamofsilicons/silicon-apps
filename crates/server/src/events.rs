@@ -2,7 +2,7 @@
 //!
 //! Catalog changes record history entries on each app. Whenever a catalog
 //! document is saved, the history entries it gained are appended to `events`
-//! in the same SQLite transaction, together with a webhook delivery for every
+//! in the same transaction, together with a webhook delivery for every
 //! subscription that may receive them. A change that rolls back leaves no
 //! event, and a committed change always has its events.
 //!
@@ -13,6 +13,7 @@ use crate::{
     Shared,
     error::{ApiError, Result},
     model::*,
+    store::Store,
     subscriptions,
 };
 use axum::{
@@ -22,8 +23,9 @@ use axum::{
         sse::{Event as SseEvent, KeepAlive, Sse},
     },
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use silicon_apps_storage::database::{EVENT_LOG_LOCK, EVENTS_CHANNEL};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgRow};
 use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
@@ -170,30 +172,49 @@ pub fn new_since(c: &Catalog, marks: &BTreeMap<String, usize>) -> Vec<NewEvent> 
     events
 }
 
+/// Take the event log until the caller's transaction ends. Readers ask for
+/// everything after the last number they saw, so a lower number must never
+/// become visible after a higher one. The commit wakes every copy.
+pub async fn lock_log(tx: &mut PgConnection) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(EVENT_LOG_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    announce(tx).await
+}
+/// Wake everybody who waits for events, on every copy, when this transaction commits.
+pub async fn announce(tx: &mut PgConnection) -> Result<()> {
+    sqlx::query("SELECT pg_notify($1,'')")
+        .bind(EVENTS_CHANNEL)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
 /// Append events and queue webhook deliveries inside the caller's transaction.
-pub fn append(conn: &Connection, c: &Catalog, events: &[NewEvent]) -> Result<usize> {
+pub async fn append(tx: &mut PgConnection, c: &Catalog, events: &[NewEvent]) -> Result<usize> {
     if events.is_empty() {
         return Ok(0);
     }
-    let targets = subscriptions::webhook_targets(conn)?;
+    let targets = subscriptions::webhook_targets(tx).await?;
+    lock_log(tx).await?;
     for event in events {
-        conn.execute(
-            "INSERT INTO events(id,type,app_id,actor_uuid,visibility,recipient_uuids,recipient_emails,data,idempotency_key,occurred_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![
-                event.id,
-                event.kind,
-                event.app_id,
-                event.actor_uuid,
-                event.visibility,
-                json!(event.recipient_uuids).to_string(),
-                json!(event.recipient_emails).to_string(),
-                event.data.to_string(),
-                event.idempotency_key,
-                event.occurred_at
-            ],
-        )?;
+        let seq: i64 = sqlx::query_scalar(
+            "INSERT INTO events(id,type,app_id,actor_uuid,visibility,recipient_uuids,recipient_emails,data,idempotency_key,occurred_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING seq",
+        )
+        .bind(&event.id)
+        .bind(&event.kind)
+        .bind(&event.app_id)
+        .bind(&event.actor_uuid)
+        .bind(event.visibility)
+        .bind(json!(event.recipient_uuids).to_string())
+        .bind(json!(event.recipient_emails).to_string())
+        .bind(event.data.to_string())
+        .bind(&event.idempotency_key)
+        .bind(&event.occurred_at)
+        .fetch_one(&mut *tx)
+        .await?;
         let stored = Event {
-            seq: conn.last_insert_rowid(),
+            seq,
             id: event.id.clone(),
             kind: event.kind.clone(),
             app_id: event.app_id.clone(),
@@ -206,7 +227,7 @@ pub fn append(conn: &Connection, c: &Catalog, events: &[NewEvent]) -> Result<usi
         };
         for subscription in &targets {
             if subscription.candidate(&stored, c) {
-                subscriptions::queue_delivery(conn, &subscription.id, stored.seq)?;
+                subscriptions::queue_delivery(tx, &subscription.id, stored.seq).await?;
             }
         }
     }
@@ -215,19 +236,30 @@ pub fn append(conn: &Connection, c: &Catalog, events: &[NewEvent]) -> Result<usi
 
 /// Record validation progress for an upload's authors. Progress is advisory:
 /// failing to record it never changes the upload's outcome.
-pub fn progress(s: &Shared, app_id: &str, actor: &str, key: &str, kind: &str, data: Value) {
+pub async fn progress(
+    s: &Shared,
+    conn: &mut PgConnection,
+    app_id: &str,
+    actor: &str,
+    key: &str,
+    kind: &str,
+    data: Value,
+) {
     let event = NewEvent::progress(app_id, kind, actor, data, key);
-    let mut store = s.store.lock().unwrap();
-    let result = (|| -> Result<()> {
-        let c = store.catalog()?;
-        let tx = store.connection.transaction()?;
-        append(&tx, &c, &[event])?;
-        tx.commit()?;
-        Ok(())
-    })();
+    let result = async {
+        let mut tx = conn.begin().await?;
+        let catalog = s.store.load_on(&mut tx).await?.catalog;
+        append(&mut tx, &catalog, &[event]).await?;
+        tx.commit().await?;
+        Result::Ok(())
+    }
+    .await;
     match result {
-        Ok(()) => store.notify_events(),
-        Err(error) => eprintln!("validation progress was not recorded: {}", error.message),
+        Ok(()) => s.store.notify_events(),
+        Err(error) => crate::log::error(
+            "validation progress was not recorded",
+            json!({"error":error.message}),
+        ),
     }
 }
 /// Bounded command output for a progress step; the full output is kept on the package.
@@ -276,46 +308,52 @@ impl Event {
 }
 pub const EVENT_COLUMNS: &str =
     "seq,id,type,app_id,actor_uuid,visibility,recipient_uuids,recipient_emails,data,occurred_at";
-pub fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Event> {
-    let list = |i: usize| -> rusqlite::Result<Vec<String>> {
-        Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or_default())
+pub fn from_row(r: &PgRow) -> sqlx::Result<Event> {
+    let list = |i: usize| -> sqlx::Result<Vec<String>> {
+        Ok(serde_json::from_str(r.try_get(i)?).unwrap_or_default())
     };
     Ok(Event {
-        seq: r.get(0)?,
-        id: r.get(1)?,
-        kind: r.get(2)?,
-        app_id: r.get(3)?,
-        actor_uuid: r.get(4)?,
-        visibility: r.get(5)?,
+        seq: r.try_get(0)?,
+        id: r.try_get(1)?,
+        kind: r.try_get(2)?,
+        app_id: r.try_get(3)?,
+        actor_uuid: r.try_get(4)?,
+        visibility: r.try_get(5)?,
         recipient_uuids: list(6)?,
         recipient_emails: list(7)?,
-        data: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or(Value::Null),
-        occurred_at: r.get(9)?,
+        data: serde_json::from_str(r.try_get(8)?).unwrap_or(Value::Null),
+        occurred_at: r.try_get(9)?,
     })
 }
-pub fn head(conn: &Connection) -> Result<i64> {
-    Ok(conn.query_row("SELECT COALESCE(MAX(seq),0) FROM events", [], |r| r.get(0))?)
+pub async fn head(conn: &mut PgConnection) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT COALESCE(MAX(seq),0) FROM events")
+            .fetch_one(conn)
+            .await?,
+    )
 }
-pub fn get(conn: &Connection, seq: i64) -> Result<Option<Event>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {EVENT_COLUMNS} FROM events WHERE seq=?1 AND NOT EXISTS(SELECT 1 FROM event_identity_retirements r WHERE r.event_seq=events.seq)"),
-            [seq],
-            from_row,
-        )
-        .optional()?)
+pub async fn get(conn: &mut PgConnection, seq: i64) -> Result<Option<Event>> {
+    let row = sqlx::query(AssertSqlSafe(format!("SELECT {EVENT_COLUMNS} FROM events WHERE seq=$1 AND NOT EXISTS(SELECT 1 FROM event_identity_retirements r WHERE r.event_seq=events.seq)")))
+        .bind(seq)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.as_ref().map(from_row).transpose()?)
 }
-fn read_after(
-    conn: &Connection,
+async fn read_after(
+    conn: &mut PgConnection,
     after: i64,
     app_id: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Event>> {
-    let mut statement = conn.prepare(&format!(
-        "SELECT {EVENT_COLUMNS} FROM events WHERE seq>?1 AND (?2 IS NULL OR app_id=?2) AND NOT EXISTS(SELECT 1 FROM event_identity_retirements r WHERE r.event_seq=events.seq) ORDER BY seq LIMIT ?3"
-    ))?;
-    let rows = statement.query_map(params![after, app_id, limit as i64], from_row)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT {EVENT_COLUMNS} FROM events WHERE seq>$1 AND ($2::text IS NULL OR app_id=$2) AND NOT EXISTS(SELECT 1 FROM event_identity_retirements r WHERE r.event_seq=events.seq) ORDER BY seq LIMIT $3"
+    )))
+    .bind(after)
+    .bind(app_id)
+    .bind(limit as i64)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.iter().map(from_row).collect::<sqlx::Result<_>>()?)
 }
 
 /// Whether an account's own feed includes an event: invitations and removals
@@ -414,7 +452,7 @@ struct Batch {
     scanned_to: i64,
     open: bool,
 }
-fn collect(
+async fn collect(
     s: &Shared,
     who: &Identity,
     feed: &Feed,
@@ -422,10 +460,10 @@ fn collect(
     after: i64,
     limit: usize,
 ) -> Result<Batch> {
-    let store = s.store.lock().unwrap();
-    let c = store.catalog()?;
+    let mut db = s.store.db().await?;
+    let c = s.store.load_on(&mut db).await?.catalog;
     let subscription = match feed {
-        Feed::Subscription(id) => match subscriptions::get(&store.connection, id)? {
+        Feed::Subscription(id) => match subscriptions::get(&mut db, id).await? {
             Some(sub) if sub.owner_uuid == who.uuid && sub.status == "active" => Some(sub),
             _ => {
                 return Ok(Batch {
@@ -455,11 +493,14 @@ fn collect(
     let mut cursor = after;
     let mut scanned = 0;
     loop {
-        let rows = read_after(&store.connection, cursor, app_filter, 500)?;
+        // The end of the log is read first: an event that is added between the
+        // two queries is in the page or after `end`, and never skipped.
+        let end = head(&mut db).await?;
+        let rows = read_after(&mut db, cursor, app_filter, 500).await?;
         if rows.is_empty() {
             // Retired events and events outside this app still consume sequence
             // numbers. Advance past them so replay cannot loop on an empty page.
-            cursor = cursor.max(head(&store.connection)?);
+            cursor = cursor.max(end);
             break;
         }
         scanned += rows.len();
@@ -495,17 +536,17 @@ fn collect(
     })
 }
 
-pub(crate) fn pending_hint(
+pub(crate) async fn pending_hint(
     s: &Shared,
     who: &Identity,
     feed: &Feed,
     types: &TypeFilter,
     after: i64,
 ) -> Result<(bool, i64)> {
-    if s.store.lock().unwrap().account_uuid_retired(&who.uuid)? {
+    if s.store.account_uuid_retired(&who.uuid).await? {
         return Err(ApiError::auth());
     }
-    let batch = collect(s, who, feed, types, after, 100)?;
+    let batch = collect(s, who, feed, types, after, 100).await?;
     if !batch.open {
         return Err(ApiError::forbidden());
     }
@@ -513,12 +554,11 @@ pub(crate) fn pending_hint(
 }
 
 /// Check the caller may open a feed before any event is read.
-pub fn authorize(s: &Shared, who: Option<&Identity>, feed: &Feed) -> Result<Identity> {
+pub async fn authorize(s: &Shared, who: Option<&Identity>, feed: &Feed) -> Result<Identity> {
     let who = who.ok_or_else(ApiError::auth)?;
-    let store = s.store.lock().unwrap();
     match feed {
         Feed::App(id) => {
-            let app = store.app(id)?;
+            let app = s.store.app(id).await?;
             if !app.visible(Some(who)) {
                 return Err(ApiError::missing());
             }
@@ -527,7 +567,8 @@ pub fn authorize(s: &Shared, who: Option<&Identity>, feed: &Feed) -> Result<Iden
             }
         }
         Feed::Subscription(id) => {
-            let sub = subscriptions::get(&store.connection, id)?
+            let sub = subscriptions::get(&mut *s.store.db().await?, id)
+                .await?
                 .filter(|sub| sub.owner_uuid == who.uuid)
                 .ok_or_else(subscriptions::missing)?;
             if sub.status != "active" {
@@ -565,7 +606,12 @@ fn cursor_param(q: &BTreeMap<String, String>, headers: Option<&HeaderMap>) -> Re
 }
 
 /// `GET /v1/events` and `/v1/apps/{app_id}/events`: the same feed as JSON pages.
-pub fn list(s: &Shared, who: &Identity, feed: Feed, q: &BTreeMap<String, String>) -> Result<Value> {
+pub async fn list(
+    s: &Shared,
+    who: &Identity,
+    feed: Feed,
+    q: &BTreeMap<String, String>,
+) -> Result<Value> {
     let types = TypeFilter::parse(q.get("types").map(String::as_str))?;
     let limit = match q.get("limit").filter(|v| !v.is_empty()) {
         None => 100,
@@ -578,18 +624,17 @@ pub fn list(s: &Shared, who: &Identity, feed: Feed, q: &BTreeMap<String, String>
     let requested = cursor_param(q, None)?;
     let after = match (&feed, requested) {
         (Feed::Subscription(id), Some(seq)) => {
-            subscriptions::advance_cursor(s, id, seq);
+            subscriptions::advance_cursor(s, id, seq).await;
             seq
         }
-        (Feed::Subscription(id), None) => {
-            subscriptions::get(&s.store.lock().unwrap().connection, id)?
-                .map(|sub| sub.cursor)
-                .unwrap_or(0)
-        }
+        (Feed::Subscription(id), None) => subscriptions::get(&mut *s.store.db().await?, id)
+            .await?
+            .map(|sub| sub.cursor)
+            .unwrap_or(0),
         (_, requested) => requested.unwrap_or(0),
     };
-    let batch = collect(s, who, &feed, &types, after, limit)?;
-    let head = head(&s.store.lock().unwrap().connection)?;
+    let batch = collect(s, who, &feed, &types, after, limit).await?;
+    let head = head(&mut *s.store.db().await?).await?;
     Ok(json!({
         "items":batch.events.iter().map(Event::view).collect::<Vec<_>>(),
         "next_after":batch.scanned_to,
@@ -614,23 +659,26 @@ struct StreamState {
     require_ting: bool,
     headers: HeaderMap,
     recheck_at: tokio::time::Instant,
+    closing: tokio::sync::watch::Receiver<bool>,
 }
 
 // Recheck queued events too: access or subscription filters can change while a
 // slow client drains a batch, or while a Ting notification is in flight.
-fn still_visible(st: &StreamState, event: &Event) -> Result<bool> {
-    let store = st.s.store.lock().unwrap();
-    if store.account_uuid_retired(&st.who.uuid)? {
+async fn still_visible(st: &StreamState, event: &Event) -> Result<bool> {
+    let mut db = st.s.store.db().await?;
+    if Store::account_uuid_retired_on(&mut db, &st.who.uuid).await? {
         return Ok(false);
     }
-    if store.connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM event_identity_retirements WHERE event_seq=?1)",
-        [event.seq],
-        |row| row.get::<_, bool>(0),
-    )? {
+    let retired: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM event_identity_retirements WHERE event_seq=$1)",
+    )
+    .bind(event.seq)
+    .fetch_one(&mut *db)
+    .await?;
+    if retired {
         return Ok(false);
     }
-    let catalog = store.catalog()?;
+    let catalog = st.s.store.load_on(&mut db).await?.catalog;
     Ok(st.types.allows(&event.kind)
         && match &st.feed {
             Feed::Account => account_can_see(event, &st.who, &catalog),
@@ -642,13 +690,11 @@ fn still_visible(st: &StreamState, event: &Event) -> Result<bool> {
                     && event.app_id.as_deref() == Some(id)
                     && event.visibility != "direct"
             }
-            Feed::Subscription(id) => {
-                subscriptions::get(&store.connection, id)?.is_some_and(|sub| {
-                    sub.status == "active"
-                        && sub.owner_uuid == st.who.uuid
-                        && sub.matches_for(event, &catalog, &st.who)
-                })
-            }
+            Feed::Subscription(id) => subscriptions::get(&mut db, id).await?.is_some_and(|sub| {
+                sub.status == "active"
+                    && sub.owner_uuid == st.who.uuid
+                    && sub.matches_for(event, &catalog, &st.who)
+            }),
         })
 }
 
@@ -670,18 +716,17 @@ pub async fn stream(
     // A subscription remembers the last event its reader acknowledged by
     // reconnecting with Last-Event-ID, so delivery is at least once.
     if let (Feed::Subscription(id), Some(seq)) = (&feed, requested) {
-        subscriptions::advance_cursor(s, id, seq);
+        subscriptions::advance_cursor(s, id, seq).await;
     }
-    let (start, notify) = {
-        let store = s.store.lock().unwrap();
-        let start = match (requested, &feed) {
-            (Some(seq), _) => seq,
-            (None, Feed::Subscription(id)) => subscriptions::get(&store.connection, id)?
-                .map(|sub| sub.cursor)
-                .unwrap_or(0),
-            (None, _) => head(&store.connection)?,
-        };
-        (start, store.events.subscribe())
+    // Listen first: an event added after this is in the log or wakes the stream.
+    let notify = s.store.events.subscribe();
+    let start = match (requested, &feed) {
+        (Some(seq), _) => seq,
+        (None, Feed::Subscription(id)) => subscriptions::get(&mut *s.store.db().await?, id)
+            .await?
+            .map(|sub| sub.cursor)
+            .unwrap_or(0),
+        (None, _) => head(&mut *s.store.db().await?).await?,
     };
     // Capture the cursor and notification listener before opening Ting. Events
     // committed during its handshake are included in the first reconciliation.
@@ -718,6 +763,7 @@ pub async fn stream(
         require_ting: transport == "ting",
         headers: headers.clone(),
         recheck_at: tokio::time::Instant::now(),
+        closing: s.closing.subscribe(),
     };
     let events = futures_util::stream::unfold(state, |mut st| async move {
         if let Some(comment) = st.ready.take() {
@@ -727,7 +773,9 @@ pub async fn stream(
             return Some((Ok::<_, std::convert::Infallible>(first), st));
         }
         loop {
-            if tokio::time::Instant::now() >= st.deadline {
+            // A copy that stops ends its streams: readers connect to another
+            // copy and continue after the last event they saw.
+            if tokio::time::Instant::now() >= st.deadline || *st.closing.borrow() {
                 return None;
             }
             if st
@@ -762,8 +810,12 @@ pub async fn stream(
                 st.recheck_at = tokio::time::Instant::now() + Duration::from_secs(15);
             }
             if let Some(event) = st.queue.pop_front() {
-                if !still_visible(&st, &event).unwrap_or(false) {
-                    continue;
+                match still_visible(&st, &event).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    // Not known right now. The reader comes back and continues
+                    // after the last event it saw, so this one is not lost.
+                    Err(_) => return None,
                 }
                 let sse = SseEvent::default()
                     .id(event.seq.to_string())
@@ -774,7 +826,7 @@ pub async fn stream(
             if tokio::time::Instant::now() >= st.deadline {
                 return None;
             }
-            let batch = match collect(&st.s, &st.who, &st.feed, &st.types, st.cursor, 100) {
+            let batch = match collect(&st.s, &st.who, &st.feed, &st.types, st.cursor, 100).await {
                 Ok(batch) => batch,
                 Err(_) => return None,
             };
@@ -794,17 +846,19 @@ pub async fn stream(
                                 return Some((Ok(SseEvent::default().comment("transport=direct reason=ting_unavailable")), st));
                             }
                         },
+                        _ = st.closing.changed() => {},
                         _ = wait => {},
                         _ = end => {},
                     }
                 } else if st.notify_open {
                     tokio::select! {
                         changed = st.notify.changed() => st.notify_open = changed.is_ok(),
+                        _ = st.closing.changed() => {},
                         _ = wait => {},
                         _ = end => {},
                     }
                 } else {
-                    tokio::select! { _ = wait => {}, _ = end => {} }
+                    tokio::select! { _ = st.closing.changed() => {}, _ = wait => {}, _ = end => {} }
                 }
             } else {
                 // Initial/reconnect catch-up and every live hint reconcile the

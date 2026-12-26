@@ -2,13 +2,14 @@
 //! breaks an attempt that is still on its way back from Silicon Accounts.
 mod common;
 use common::*;
-use silicon_apps_server::{AppState, router};
+use silicon_apps_server::router;
 
-fn app(dir: &std::path::Path) -> axum::Router {
+async fn app(dir: &std::path::Path) -> axum::Router {
     let mut cfg = config(dir);
+    cfg.accounts_url = openid_only().await;
     cfg.dev_auth = false;
     cfg.accounts_app_secret = Some("test-secret".into());
-    router(AppState::new(cfg).unwrap())
+    router(open_state(cfg).await)
 }
 
 /// Start a sign-in; returns its state and the cookie pair the browser keeps.
@@ -57,13 +58,13 @@ fn mismatch(r: &Response) -> bool {
 #[tokio::test]
 async fn an_earlier_attempt_survives_a_later_one() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app(dir.path());
+    let app = app(dir.path()).await;
     let (first, first_cookie) = start(&app).await;
     let (second, second_cookie) = start(&app).await;
     let both = format!("{first_cookie}; {second_cookie}");
 
     // The first attempt comes back after the second started: it passes the browser check and goes on to the code
-    // exchange (which fails here only because no Accounts server is running).
+    // exchange (which fails here only because the stand-in Accounts has no token endpoint).
     let r = callback(&app, &first, &both).await;
     assert!(!mismatch(&r), "{:?}", r.body);
     // Each attempt runs once.
@@ -76,7 +77,7 @@ async fn an_earlier_attempt_survives_a_later_one() {
 #[tokio::test]
 async fn a_state_without_its_cookie_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app(dir.path());
+    let app = app(dir.path()).await;
     let (state, _) = start(&app).await;
     let (_, other_cookie) = start(&app).await;
     assert!(mismatch(&callback(&app, &state, "").await));
@@ -89,7 +90,7 @@ async fn a_state_without_its_cookie_is_refused() {
 #[tokio::test]
 async fn the_single_cookie_from_before_still_works() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app(dir.path());
+    let app = app(dir.path()).await;
     let (state, _) = start(&app).await;
     assert!(!mismatch(
         &callback(&app, &state, &format!("apps_oauth_state={state}")).await
@@ -100,7 +101,7 @@ async fn the_single_cookie_from_before_still_works() {
 #[tokio::test]
 async fn sign_in_returns_only_to_this_site() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app(dir.path());
+    let app = app(dir.path()).await;
     let mut wrong = vec![];
     for (return_to, allowed) in [
         ("/", true),

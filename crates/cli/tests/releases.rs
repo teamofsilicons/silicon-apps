@@ -3,40 +3,26 @@
 //! a real Apps server and a fake isolated runner.
 use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, config::Config, router};
+use silicon_apps_server::{config::Config, router};
 use std::{fs, path::Path};
 use tokio::process::Command;
 
+#[path = "../../server/tests/common/mod.rs"]
+mod common;
 #[path = "support/mcp.rs"]
 mod mcp;
 
 fn config(dir: &Path, runner: &str) -> Config {
     Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.to_owned(),
-        dev_auth: true,
-        organizations_url: None,
-        accounts_url: "http://127.0.0.1:1".into(),
-        accounts_app_secret: None,
-        accounts_service_token: None,
-        ting_url: None,
-        public_url: "http://127.0.0.1:4311".into(),
-        allowed_origins: vec!["http://127.0.0.1:4311".into()],
         runner_url: Some(runner.into()),
         runner_token: Some("runner-token-runner-token-runner-token".into()),
         runner_targets: silicon_apps_client::package::TARGETS
             .iter()
             .map(|t| t.to_string())
             .collect(),
-        mail_url: None,
-        mail_token: None,
-        import_accounts: false,
-        historical_app_ids: Default::default(),
         rate_limit_reads_per_minute: 0,
         rate_limit_writes_per_minute: 0,
-        rate_limit_streams: 10,
-        signing_keys: None,
-        revoked_signing_keys: vec![],
+        ..common::config(dir)
     }
 }
 fn cli(home: &Path, server: &str, token: &str) -> Command {
@@ -44,10 +30,10 @@ fn cli(home: &Path, server: &str, token: &str) -> Command {
     command
         .args(["--json", "--home"])
         .arg(home)
-        .args(["--server", server]);
+        .args(["--apps-backend-url", server]);
     for name in [
-        "APPS_URL",
-        "ACCOUNTS_URL",
+        "SILICON_APPS_BACKEND_URL",
+        "SILICON_ACCOUNTS_BACKEND_URL",
         "SILICON_HOME",
         "SILICON_APPS_NO_DAEMON",
     ] {
@@ -122,7 +108,7 @@ async fn authors_sign_and_withdraw_and_installers_verify_in_ci_mode() {
     let author_home = tempfile::tempdir().unwrap();
     let ci_home = tempfile::tempdir().unwrap();
     let runner = runner().await;
-    let state = AppState::new(config(data.path(), &runner)).unwrap();
+    let state = common::open_state(config(data.path(), &runner)).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let app = router(state.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
@@ -363,7 +349,7 @@ async fn authors_leave_out_a_required_target_with_a_public_reason() {
     let work = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let runner = runner().await;
-    let state = AppState::new(config(data.path(), &runner)).unwrap();
+    let state = common::open_state(config(data.path(), &runner)).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let app = router(state.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();

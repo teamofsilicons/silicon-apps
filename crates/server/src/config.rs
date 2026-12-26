@@ -1,7 +1,9 @@
 use crate::{
     error::{ApiError, Result},
     model::{Identity, reserved_app_id, valid_app_id},
+    ratelimit::ProxyNetworks,
 };
+use silicon_apps_package::endpoints;
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 /// `APPS_HISTORICAL_APP_IDS`: app IDs that Silicon Accounts issued before
@@ -94,6 +96,44 @@ pub const RETIRED_VARIABLES: &[&str] = &[
     "SPACE_STATION_URL",
 ];
 
+/// Settings that had other names until 2026-12. The API does not start while one
+/// is set: ignoring it could quietly call another service than the one meant.
+const RENAMED_VARIABLES: &[(&str, &str)] = &[
+    ("APPS_PUBLIC_URL", "SILICON_APPS_BACKEND_URL"),
+    ("APPS_ACCOUNTS_URL", "SILICON_ACCOUNTS_BACKEND_URL"),
+    (
+        "APPS_ORGANIZATIONS_URL",
+        "SILICON_ORGANIZATIONS_BACKEND_URL",
+    ),
+    ("APPS_TING_URL", "SILICON_TING_BACKEND_URL"),
+];
+
+/// A service address: HTTPS, or HTTP on this computer, with no credentials,
+/// query or fragment.
+pub(crate) fn service_address(name: &str, value: &str) -> Result<String> {
+    let bad = || {
+        ApiError::bad(format!(
+            "{name} must be an https:// address (http:// only on this computer) without credentials, a query or a fragment."
+        ))
+    };
+    let url = url::Url::parse(value).map_err(|_| bad())?;
+    let local = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+        None => return Err(bad()),
+    };
+    if !(url.scheme() == "https" || url.scheme() == "http" && local)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(bad());
+    }
+    Ok(value.trim_end_matches('/').to_owned())
+}
+
 /// The retired variables for which `is_set` is true, in [`RETIRED_VARIABLES`]
 /// order. At startup `is_set` checks the process environment.
 pub fn retired_variables(is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
@@ -104,18 +144,69 @@ pub fn retired_variables(is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
         .collect()
 }
 
+/// `APPS_THREADS`: how many threads answer requests, 2 unless it is set. The
+/// usual number, one for each core of the machine, is too many for a copy that
+/// gets a small part of a large machine. Never only one: while it works on
+/// something long, nobody would answer. Read before everything else, because
+/// the settings in [`Config`] are read on these threads.
+pub fn threads(lookup: impl Fn(&str) -> Option<String>) -> Result<usize> {
+    match lookup("APPS_THREADS").filter(|v| !v.is_empty()) {
+        None => Ok(2),
+        Some(v) => v
+            .parse()
+            .ok()
+            .filter(|n| (2..=64).contains(n))
+            .ok_or_else(|| ApiError::bad("APPS_THREADS must be a whole number from 2 to 64.")),
+    }
+}
+
+/// Where packages and pictures are.
+#[derive(Clone)]
+pub enum FileSettings {
+    /// `APPS_FILES_BUCKET`, and `APPS_FILES_ENDPOINT` for a store that is not
+    /// Amazon S3 itself.
+    Bucket {
+        name: String,
+        endpoint: Option<String>,
+    },
+    /// `APPS_FILES_DIR`: a folder, for local development.
+    Folder(PathBuf),
+}
+
+/// Everything the server is told from outside, except `APPS_THREADS`, which
+/// [`threads`] reads before.
 #[derive(Clone)]
 pub struct Config {
     pub bind: SocketAddr,
+    /// `DATABASE_URL`: the Postgres that all copies share.
+    pub database_url: String,
+    /// `APPS_DATABASE_CONNECTIONS`: how many connections this copy opens at
+    /// most, including the one that listens for events.
+    pub database_connections: u32,
+    pub files: FileSettings,
+    /// `APPS_STOP_DELAY_SECONDS`: how long a stopping copy keeps answering, so
+    /// that the load balancer can move on first.
+    pub stop_delay: std::time::Duration,
+    /// Holds only the signing key that local development generates.
     pub data_dir: PathBuf,
     pub dev_auth: bool,
+    /// The Silicon Accounts backend. Its issuer name and sign-in page are read
+    /// from its own `/.well-known/openid-configuration`.
     pub accounts_url: String,
+    /// The Silicon Organizations backend.
     pub organizations_url: Option<String>,
     pub accounts_app_secret: Option<String>,
     pub accounts_service_token: Option<String>,
     /// Optional Ting 0.4 origin for live, session-scoped event hints.
     pub ting_url: Option<String>,
+    /// Where clients reach this service.
     pub public_url: String,
+    /// The store website. Browsers sign in there, so its session cookies and
+    /// the sign-in return address belong to it.
+    pub pages_url: String,
+    /// `SILICON_APPS_PAGES_KEY`: a secret shared with the website's own server,
+    /// which may then name the visitor a request is for (rate limits only).
+    pub pages_key: Option<String>,
     pub allowed_origins: Vec<String>,
     pub runner_url: Option<String>,
     pub runner_token: Option<String>,
@@ -132,6 +223,9 @@ pub struct Config {
     pub rate_limit_writes_per_minute: u32,
     /// Event streams one client may hold open at once; 0 disables the limit.
     pub rate_limit_streams: u32,
+    /// `TRUSTED_PROXY_NETWORKS`: the load balancers whose `X-Forwarded-For`
+    /// names the client that is counted.
+    pub trusted_proxy_networks: ProxyNetworks,
     /// `APPS_SIGNING_KEYS`: `key_id:base64-seed` Ed25519 keys, newest first.
     /// Required outside local development; locally a key is generated.
     pub signing_keys: Option<String>,
@@ -163,6 +257,7 @@ impl Config {
             };
             if !self.bind.ip().is_loopback()
                 || !local(&self.public_url)
+                || !local(&self.pages_url)
                 || self.allowed_origins.iter().any(|origin| !local(origin))
             {
                 return Err(ApiError::bad(
@@ -173,7 +268,11 @@ impl Config {
         Ok(())
     }
     pub fn from_env() -> Result<Self> {
-        let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+    /// The settings `lookup` returns, usually environment variables.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let get = |k: &str| lookup(k).filter(|v| !v.is_empty());
         let limit = |k: &str, default: u32| -> Result<u32> {
             get(k).map_or(Ok(default), |v| {
                 v.parse().map_err(|_| {
@@ -191,18 +290,81 @@ impl Config {
                 "APPS_DEV_AUTH=1 requires a loopback bind address.",
             ));
         }
-        let public_url = get("APPS_PUBLIC_URL").unwrap_or_else(|| format!("http://{bind}"));
-        let url = url::Url::parse(&public_url)
-            .map_err(|_| ApiError::bad("APPS_PUBLIC_URL must be an absolute URL."))?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err(ApiError::bad("APPS_PUBLIC_URL must use HTTP(S)."));
+        let database_url = get("DATABASE_URL").ok_or_else(|| {
+            ApiError::bad("DATABASE_URL is required: the address of the Postgres database.")
+        })?;
+        let database_connections = match get("APPS_DATABASE_CONNECTIONS") {
+            None => silicon_apps_storage::database::DEFAULT_CONNECTIONS,
+            // One listens for events, one makes changes, and the rest answer.
+            Some(v) => v.parse().ok().filter(|n| *n >= 3).ok_or_else(|| {
+                ApiError::bad("APPS_DATABASE_CONNECTIONS must be a whole number of at least 3.")
+            })?,
+        };
+        let files = match (get("APPS_FILES_BUCKET"), get("APPS_FILES_DIR")) {
+            (Some(name), None) => FileSettings::Bucket {
+                name,
+                endpoint: get("APPS_FILES_ENDPOINT"),
+            },
+            (None, Some(folder)) if bind.ip().is_loopback() => FileSettings::Folder(folder.into()),
+            (None, Some(_)) => {
+                return Err(ApiError::bad(
+                    "APPS_FILES_DIR is only for local development on a loopback address. Set APPS_FILES_BUCKET instead.",
+                ));
+            }
+            _ => {
+                return Err(ApiError::bad(
+                    "Set APPS_FILES_BUCKET, or APPS_FILES_DIR for local development, but not both.",
+                ));
+            }
+        };
+        let stop_delay = match get("APPS_STOP_DELAY_SECONDS") {
+            None => 5,
+            Some(v) => v.parse().ok().filter(|n| *n <= 15).ok_or_else(|| {
+                ApiError::bad("APPS_STOP_DELAY_SECONDS must be a whole number up to 15.")
+            })?,
+        };
+        for (old, new) in RENAMED_VARIABLES {
+            if get(old).is_some() {
+                return Err(ApiError::bad(format!(
+                    "{old} is now {new}. Set {new} to the backend's address and remove {old}."
+                )));
+            }
         }
-        if !bind.ip().is_loopback() && url.scheme() != "https" {
+        let address = |name: &str| -> Result<Option<String>> {
+            get(name)
+                .map(|value| service_address(name, &value))
+                .transpose()
+        };
+        let public_url = match address("SILICON_APPS_BACKEND_URL")? {
+            Some(url) => url,
+            None => format!("http://{bind}"),
+        };
+        let pages_url = match address("SILICON_APPS_URL")? {
+            Some(url) => url,
+            None if public_url == endpoints::APPS_BACKEND => endpoints::APPS_PAGES.into(),
+            None => public_url.clone(),
+        };
+        if !bind.ip().is_loopback()
+            && [&public_url, &pages_url]
+                .iter()
+                .any(|url| !url.starts_with("https:"))
+        {
             return Err(ApiError::bad(
-                "Non-loopback servers require APPS_PUBLIC_URL=https://… for secure sign-in cookies.",
+                "Non-loopback servers require SILICON_APPS_BACKEND_URL=https://… and SILICON_APPS_URL=https://… for secure sign-in cookies.",
             ));
         }
-        let mut allowed_origins = vec![url.origin().ascii_serialization()];
+        let pages_key = get("SILICON_APPS_PAGES_KEY");
+        if pages_key.as_ref().is_some_and(|key| key.len() < 32) {
+            return Err(ApiError::bad(
+                "SILICON_APPS_PAGES_KEY must be at least 32 random characters.",
+            ));
+        }
+        let mut allowed_origins = vec![
+            url::Url::parse(&pages_url)
+                .unwrap()
+                .origin()
+                .ascii_serialization(),
+        ];
         if let Some(origins) = get("APPS_ALLOWED_ORIGINS") {
             for origin in origins.split(',').map(str::trim) {
                 let parsed = url::Url::parse(origin).map_err(|_| {
@@ -231,19 +393,25 @@ impl Config {
         }
         Ok(Self {
             bind,
+            database_url,
+            database_connections,
+            files,
+            stop_delay: std::time::Duration::from_secs(stop_delay),
             allowed_origins,
             data_dir: get("APPS_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(".data")),
             dev_auth,
-            accounts_url: get("APPS_ACCOUNTS_URL")
-                .unwrap_or_else(|| "https://accounts.teamofsilicons.com".into()),
-            organizations_url: get("APPS_ORGANIZATIONS_URL")
-                .or_else(|| Some("https://organizations.teamofsilicons.com".into())),
+            accounts_url: address("SILICON_ACCOUNTS_BACKEND_URL")?
+                .unwrap_or_else(|| endpoints::ACCOUNTS_BACKEND.into()),
+            organizations_url: address("SILICON_ORGANIZATIONS_BACKEND_URL")?
+                .or_else(|| Some(endpoints::ORGANIZATIONS_BACKEND.into())),
             accounts_app_secret: get("APPS_ACCOUNTS_APP_SECRET"),
             accounts_service_token: get("APPS_ACCOUNTS_SERVICE_TOKEN"),
-            ting_url: get("APPS_TING_URL"),
-            public_url: public_url.trim_end_matches('/').into(),
+            ting_url: address("SILICON_TING_BACKEND_URL")?,
+            public_url,
+            pages_url,
+            pages_key,
             runner_url: get("APPS_RUNNER_URL"),
             runner_token: get("APPS_RUNNER_TOKEN"),
             runner_targets: get("APPS_RUNNER_TARGETS")
@@ -263,6 +431,9 @@ impl Config {
             rate_limit_reads_per_minute: limit("APPS_RATE_LIMIT_READS_PER_MINUTE", 600)?,
             rate_limit_writes_per_minute: limit("APPS_RATE_LIMIT_WRITES_PER_MINUTE", 120)?,
             rate_limit_streams: limit("APPS_RATE_LIMIT_STREAMS", 10)?,
+            trusted_proxy_networks: ProxyNetworks::parse(
+                &get("TRUSTED_PROXY_NETWORKS").unwrap_or_default(),
+            )?,
             signing_keys: get("APPS_SIGNING_KEYS"),
             revoked_signing_keys: get("APPS_REVOKED_SIGNING_KEYS")
                 .unwrap_or_default()
@@ -306,6 +477,153 @@ mod tests {
         );
         assert!(retired_variables(|_| false).is_empty());
         assert_eq!(retired_variables(|_| true), RETIRED_VARIABLES);
+    }
+
+    #[test]
+    fn two_threads_answer_unless_another_number_is_set() {
+        let set = |value: Option<&str>| {
+            threads(|name| {
+                assert_eq!(name, "APPS_THREADS");
+                value.map(str::to_owned)
+            })
+        };
+        assert_eq!(set(None).unwrap(), 2);
+        assert_eq!(set(Some("")).unwrap(), 2);
+        assert_eq!(set(Some("16")).unwrap(), 16);
+        for wrong in ["0", "1", "65", "-1", "two", "2.5"] {
+            assert!(set(Some(wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    fn with(settings: &[(&str, &str)]) -> Result<Config> {
+        Config::from_lookup(|name| {
+            settings
+                .iter()
+                .find(|(key, _)| *key == name)
+                .or(match name {
+                    "DATABASE_URL" => Some(&("", "postgres://127.0.0.1/apps")),
+                    "APPS_FILES_DIR"
+                        if settings.iter().all(|(key, _)| *key != "APPS_FILES_BUCKET") =>
+                    {
+                        Some(&("", ".data/files"))
+                    }
+                    _ => None,
+                })
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn a_deployed_server_keeps_nothing_in_a_folder() {
+        let deployed = [
+            ("APPS_BIND", "0.0.0.0:8080"),
+            ("SILICON_APPS_BACKEND_URL", "https://api.example.com"),
+        ];
+        let message = with(&deployed).err().unwrap().message;
+        assert!(message.contains("APPS_FILES_BUCKET"), "{message}");
+        let bucket = [&deployed[..], &[("APPS_FILES_BUCKET", "files")]].concat();
+        assert!(matches!(
+            with(&bucket).unwrap().files,
+            FileSettings::Bucket { endpoint: None, .. }
+        ));
+        assert!(with(&[("DATABASE_URL", "")]).is_err());
+        assert!(with(&[("APPS_DATABASE_CONNECTIONS", "2")]).is_err());
+    }
+
+    #[test]
+    fn addresses_default_to_backends_and_earlier_names_are_refused() {
+        let plain = with(&[]).unwrap();
+        assert_eq!(
+            plain.accounts_url,
+            "https://backend.accounts.teamofsilicons.com"
+        );
+        assert_eq!(
+            plain.organizations_url.as_deref(),
+            Some("https://backend.organizations.teamofsilicons.com")
+        );
+        assert_eq!(plain.ting_url, None);
+        assert_eq!(plain.pages_url, plain.public_url);
+
+        let live = with(&[
+            (
+                "SILICON_APPS_BACKEND_URL",
+                "https://backend.apps.teamofsilicons.com/",
+            ),
+            (
+                "APPS_ALLOWED_ORIGINS",
+                "https://apps.teamofsilicons.com,https://developers.teamofsilicons.com",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(live.public_url, "https://backend.apps.teamofsilicons.com");
+        assert_eq!(live.pages_url, "https://apps.teamofsilicons.com");
+        // Browsers write only from pages: the backend's own address is no origin.
+        assert_eq!(
+            live.allowed_origins,
+            [
+                "https://apps.teamofsilicons.com",
+                "https://developers.teamofsilicons.com"
+            ]
+        );
+
+        for (old, new) in RENAMED_VARIABLES {
+            // Refused even next to its new name, so a stale secret is noticed.
+            for settings in [
+                vec![(*old, "https://example.com")],
+                vec![(*old, "https://example.com"), (*new, "https://example.com")],
+            ] {
+                let message = with(&settings).err().unwrap().message;
+                assert!(message.contains(old) && message.contains(new), "{message}");
+            }
+        }
+
+        let own = with(&[
+            ("SILICON_APPS_BACKEND_URL", "https://api.example.com/"),
+            ("SILICON_APPS_URL", "https://store.example.com"),
+            ("SILICON_ACCOUNTS_BACKEND_URL", "http://127.0.0.1:8590"),
+            (
+                "SILICON_ORGANIZATIONS_BACKEND_URL",
+                "https://orgs.example.com",
+            ),
+            ("SILICON_TING_BACKEND_URL", "https://ting.example.com"),
+        ])
+        .unwrap();
+        assert_eq!(own.public_url, "https://api.example.com");
+        assert_eq!(own.pages_url, "https://store.example.com");
+        assert_eq!(own.allowed_origins, ["https://store.example.com"]);
+        assert_eq!(own.accounts_url, "http://127.0.0.1:8590");
+        assert_eq!(
+            own.organizations_url.as_deref(),
+            Some("https://orgs.example.com")
+        );
+        assert_eq!(own.ting_url.as_deref(), Some("https://ting.example.com"));
+    }
+
+    #[test]
+    fn addresses_off_this_computer_need_https() {
+        for name in [
+            "SILICON_APPS_BACKEND_URL",
+            "SILICON_APPS_URL",
+            "SILICON_ACCOUNTS_BACKEND_URL",
+            "SILICON_ORGANIZATIONS_BACKEND_URL",
+            "SILICON_TING_BACKEND_URL",
+        ] {
+            for value in [
+                "http://example.com",
+                "ftp://example.com",
+                "example.com",
+                "https://user:secret@example.com",
+                "https://example.com/?next=1",
+            ] {
+                let error = with(&[(name, value)]).err().map(|error| error.message);
+                assert!(
+                    error.as_ref().is_some_and(|message| message.contains(name)),
+                    "{name}={value}: {error:?}"
+                );
+            }
+            assert!(with(&[(name, "http://localhost:4000")]).is_ok(), "{name}");
+        }
+        assert!(with(&[("SILICON_APPS_PAGES_KEY", "short")]).is_err());
     }
 
     #[test]

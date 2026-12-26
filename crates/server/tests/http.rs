@@ -1,3 +1,4 @@
+mod common;
 use axum::{
     Json, Router,
     body::Body,
@@ -5,70 +6,18 @@ use axum::{
     routing::get,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use common::*;
 use ed25519_dalek::{Signer, SigningKey};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use silicon_apps_server::{
     AppState,
-    config::Config,
     model::*,
     router,
     store::{Mutation, Prepared, hash},
 };
+use silicon_apps_storage::files::{media_key, package_key};
 use tower::ServiceExt;
-fn config(dir: &std::path::Path) -> Config {
-    Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.to_owned(),
-        dev_auth: true,
-        organizations_url: None,
-        accounts_url: "http://127.0.0.1:1".into(),
-        accounts_app_secret: None,
-        accounts_service_token: None,
-        ting_url: None,
-        public_url: "http://127.0.0.1:4311".into(),
-        allowed_origins: vec!["http://127.0.0.1:4311".into()],
-        runner_url: None,
-        runner_token: None,
-        runner_targets: vec![],
-        mail_url: None,
-        mail_token: None,
-        import_accounts: false,
-        historical_app_ids: Default::default(),
-        rate_limit_reads_per_minute: 600,
-        rate_limit_writes_per_minute: 120,
-        rate_limit_streams: 10,
-        signing_keys: None,
-        revoked_signing_keys: vec![],
-    }
-}
-async fn call(
-    app: &Router,
-    method: &str,
-    path: &str,
-    token: Option<&str>,
-    body: Value,
-    key: Option<&str>,
-) -> (StatusCode, Value) {
-    let mut b = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("Content-Type", "application/json");
-    if let Some(t) = token {
-        b = b.header("Authorization", format!("Bearer {t}"));
-    }
-    if let Some(k) = key {
-        b = b.header("Idempotency-Key", k);
-    }
-    let response = app
-        .clone()
-        .oneshot(b.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or_default())
-}
 fn signed(key: &SigningKey, issuer: &str, aud: &str, expiry: i64) -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","kid":"test-key","typ":"JWT"}"#);
     let body = URL_SAFE_NO_PAD.encode(
@@ -82,7 +31,7 @@ fn signed(key: &SigningKey, issuer: &str, aud: &str, expiry: i64) -> String {
 #[tokio::test]
 async fn built_in_account_service_ids_are_unavailable_and_cannot_be_created() {
     let dir = tempfile::tempdir().unwrap();
-    let state = AppState::new(config(dir.path())).unwrap();
+    let state = open_state(config(dir.path())).await;
     let app = router(state.clone());
     for id in ["accounts", "silicon-accounts", "developer"] {
         let (status, body) = call(
@@ -107,19 +56,16 @@ async fn built_in_account_service_ids_are_unavailable_and_cannot_be_created() {
         .await;
         assert_eq!(status, 409, "{body}");
     }
-    let store = state.store.lock().unwrap();
-    assert!(store.catalog().unwrap().apps.is_empty());
-    let pending: i64 = store
-        .connection
-        .query_row("SELECT COUNT(*) FROM pending_secrets", [], |r| r.get(0))
-        .unwrap();
+    let store = &state.store;
+    assert!(store.catalog().await.unwrap().apps.is_empty());
+    let pending: i64 = one(store, "SELECT COUNT(*) FROM pending_secrets").await;
     assert_eq!(pending, 0);
 }
 #[tokio::test]
 async fn production_auth_verifies_signature_issuer_audience_expiry_and_active_account() {
     let key = SigningKey::from_bytes(&[7u8; 32]);
     let x = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
-    let provider=Router::new().route("/.well-known/jwks.json",get(move||{let x=x.clone();async move{Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}})).route("/v1/userinfo",get(||async{Json(json!({"uuid":"alice","kind":"carbon","id":"c:renamed","display_name":"Alice","pfp_url":"https://accounts.example/v1/photos/alice","email":"alice@example.com","email_verified":true,"verified_emails":["alice@example.com","alice@secondary.example"]}))}));
+    let provider=Router::new().route("/.well-known/openid-configuration",get(openid)).route("/.well-known/jwks.json",get(move||{let x=x.clone();async move{Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}})).route("/v1/userinfo",get(||async{Json(json!({"uuid":"alice","kind":"carbon","id":"c:renamed","display_name":"Alice","pfp_url":"https://accounts.example/v1/photos/alice","email":"alice@example.com","email_verified":true,"verified_emails":["alice@example.com","alice@secondary.example"]}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
@@ -127,7 +73,7 @@ async fn production_auth_verifies_signature_issuer_audience_expiry_and_active_ac
     let mut cfg = config(dir.path());
     cfg.dev_auth = false;
     cfg.accounts_url = issuer.clone();
-    let app = router(AppState::new(cfg).unwrap());
+    let app = router(open_state(cfg).await);
     let now = chrono::Utc::now().timestamp();
     let token = signed(&key, &issuer, "silicon-apps", now + 600);
     let (status, body) = call(&app, "GET", "/v1/me", Some(&token), json!({}), None).await;
@@ -175,6 +121,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let key = SigningKey::from_bytes(&[9u8; 32]);
     let x = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
     let provider = Router::new()
+        .route("/.well-known/openid-configuration", get(openid))
         .route("/.well-known/jwks.json", get(move || {let x=x.clone();async move {Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}}))
         .route("/v1/userinfo", get(move || {let active=current.clone();async move {
             if !active.load(Ordering::SeqCst) {
@@ -195,11 +142,11 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     cfg.dev_auth = false;
     cfg.accounts_url = issuer.clone();
     cfg.accounts_service_token = Some("test-service-token".into());
-    let state = AppState::new(cfg).unwrap();
-    seed_private(&state);
+    let state = open_state(cfg).await;
+    seed_private(&state).await;
     {
-        let store = state.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
+        let store = &state.store;
+        let mut catalog = (*store.catalog().await.unwrap()).clone();
         for (id, to) in [
             ("secondary-invite", "alice@secondary.example"),
             ("unverified-invite", "unverified@example.com"),
@@ -213,13 +160,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
                 created_at: now(),
             });
         }
-        store
-            .connection
-            .execute(
-                "UPDATE catalog SET document=?1 WHERE id=1",
-                [serde_json::to_string(&catalog).unwrap()],
-            )
-            .unwrap();
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     let app = router(state.clone());
     let now = chrono::Utc::now().timestamp();
@@ -334,18 +275,12 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     active.store(true, Ordering::SeqCst);
     // The audience bridge does not grant any author capability on another app.
     {
-        let store = state.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
+        let store = &state.store;
+        let mut catalog = (*store.catalog().await.unwrap()).clone();
         let other = catalog.apps.get_mut("secret-app").unwrap();
         other.authors[0].uuid = "bob".into();
         other.admin_uuid = "bob".into();
-        store
-            .connection
-            .execute(
-                "UPDATE catalog SET document=?1 WHERE id=1",
-                [serde_json::to_string(&catalog).unwrap()],
-            )
-            .unwrap();
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     let (status, body) = call(
         &app,
@@ -425,11 +360,11 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
     cfg.dev_auth = false;
     cfg.accounts_url = url;
     cfg.accounts_app_secret = Some("test-app-secret".into());
-    let state = AppState::new(cfg).unwrap();
-    seed_private(&state);
+    let state = open_state(cfg).await;
+    seed_private(&state).await;
     {
-        let store = state.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
+        let store = &state.store;
+        let mut catalog = (*store.catalog().await.unwrap()).clone();
         catalog.apps.get_mut("secret-app").unwrap().visibility = "public".into();
         catalog.invites.push(Invite {
             id: "rename-invite".into(),
@@ -444,13 +379,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
             .as_object_mut()
             .unwrap()
             .remove("pfp_url");
-        store
-            .connection
-            .execute(
-                "UPDATE catalog SET document=?1 WHERE id=1",
-                [legacy.to_string()],
-            )
-            .unwrap();
+        put_catalog(store, legacy.to_string()).await;
     }
     let app = router(state.clone());
     for (step, expected_id, expected_photo, expected_lookups) in [
@@ -530,12 +459,12 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
         assert_eq!(profile["total"], 1);
         assert_eq!(profile["items"][0]["authors"][0]["id"], expected_id);
 
-        let stored = state.store.lock().unwrap().app("secret-app").unwrap();
+        let stored = state.store.app("secret-app").await.unwrap();
         assert_eq!(stored.authors[0].display_name, "Alice Current");
         assert_eq!(stored.authors[0].pfp_url.as_deref(), expected_photo);
         assert_eq!(stored.authors[0].id, expected_id);
         assert_eq!(
-            state.store.lock().unwrap().catalog().unwrap().invites[0].to,
+            state.store.catalog().await.unwrap().invites[0].to,
             expected_id
         );
         assert_eq!(lookups.load(Ordering::SeqCst), expected_lookups);
@@ -562,16 +491,9 @@ async fn malformed_routes_are_rejected_before_contacting_accounts_or_creating_hi
     let mut cfg = config(dir.path());
     cfg.accounts_url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
-    let state = AppState::new(cfg).unwrap();
-    seed_private(&state);
-    let before = state
-        .store
-        .lock()
-        .unwrap()
-        .app("secret-app")
-        .unwrap()
-        .history
-        .len();
+    let state = open_state(cfg).await;
+    seed_private(&state).await;
+    let before = state.store.app("secret-app").await.unwrap().history.len();
     let app = router(state.clone());
     for (method, path) in [
         ("DELETE", "/v1/apps/secret-app/webhook/rotate"),
@@ -596,14 +518,7 @@ async fn malformed_routes_are_rejected_before_contacting_accounts_or_creating_hi
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        state
-            .store
-            .lock()
-            .unwrap()
-            .app("secret-app")
-            .unwrap()
-            .history
-            .len(),
+        state.store.app("secret-app").await.unwrap().history.len(),
         before
     );
     task.abort();
@@ -611,7 +526,7 @@ async fn malformed_routes_are_rejected_before_contacting_accounts_or_creating_hi
 #[tokio::test]
 async fn http_mutations_require_keys_hide_drafts_and_do_not_accept_forged_identity_headers() {
     let dir = tempfile::tempdir().unwrap();
-    let app = router(AppState::new(config(dir.path())).unwrap());
+    let app = router(open_state(config(dir.path())).await);
     let (status, _) = call(
         &app,
         "POST",
@@ -660,7 +575,7 @@ async fn http_mutations_require_keys_hide_drafts_and_do_not_accept_forged_identi
         .unwrap();
     assert_eq!(app.oneshot(req).await.unwrap().status(), 401);
 }
-fn seed_private(state: &silicon_apps_server::Shared) {
+async fn seed_private(state: &silicon_apps_server::Shared) {
     let who = Identity {
         publishing: Default::default(),
         publishing_error: None,
@@ -671,19 +586,21 @@ fn seed_private(state: &silicon_apps_server::Shared) {
         pfp_url: None,
         verified_emails: vec![],
     };
-    let mut s = state.store.lock().unwrap();
-    let mut change = |method: &str, path: &str, key: &str, body: Value, prepared: Prepared| {
+    let change = async |method: &str, path: &str, key: &str, body: Value, prepared: Prepared| {
         let digest = hash(body.to_string().as_bytes());
-        s.mutate(Mutation {
-            method,
-            path,
-            key,
-            who: Some(&who),
-            body: &body,
-            digest: &digest,
-            prepared,
-        })
-        .unwrap();
+        state
+            .store
+            .mutate(Mutation {
+                method,
+                path,
+                key,
+                who: Some(&who),
+                body: &body,
+                digest: &digest,
+                prepared,
+            })
+            .await
+            .unwrap();
     };
     change(
         "POST",
@@ -694,7 +611,7 @@ fn seed_private(state: &silicon_apps_server::Shared) {
             secret: Some("secret".into()),
             ..Default::default()
         },
-    );
+    ).await;
     let bytes = b"private package";
     let pkg = Package {
         id: "private-pkg".into(),
@@ -708,11 +625,7 @@ fn seed_private(state: &silicon_apps_server::Shared) {
         inspected: true,
         author_signature: None,
     };
-    std::fs::write(
-        state.config.data_dir.join("packages").join(&pkg.sha256),
-        bytes,
-    )
-    .unwrap();
+    save_package(state, bytes).await;
     for target in silicon_apps_server::model::REQUIRED_RELEASE_TARGETS {
         let mut fixture = pkg.clone();
         fixture.id = if target == "linux-x86_64" {
@@ -730,7 +643,8 @@ fn seed_private(state: &silicon_apps_server::Shared) {
                 package: Some(fixture),
                 ..Default::default()
             },
-        );
+        )
+        .await;
     }
     change(
         "POST",
@@ -738,34 +652,37 @@ fn seed_private(state: &silicon_apps_server::Shared) {
         "seed-release",
         json!({"version":"1.0.0","package_ids":["private-pkg", "private-windows-x86_64", "private-macos-aarch64"]}),
         Prepared::default(),
-    );
+    ).await;
     change(
         "PATCH",
         "apps/secret-app",
         "seed-interface-docs",
         json!({"interface_api_documentation_url":"https://example.com/docs"}),
         Prepared::default(),
-    );
+    )
+    .await;
     change(
         "POST",
         "apps/secret-app/publish",
         "seed-publish",
         json!({}),
         Prepared::default(),
-    );
+    )
+    .await;
     change(
         "PUT",
         "apps/secret-app/access",
         "seed-private",
         json!({"visibility":"private","domains":[],"account_ids":[]}),
         Prepared::default(),
-    );
+    )
+    .await;
 }
 #[tokio::test]
 async fn private_metadata_release_download_and_media_are_authorized_independently() {
     let dir = tempfile::tempdir().unwrap();
-    let state = AppState::new(config(dir.path())).unwrap();
-    seed_private(&state);
+    let state = open_state(config(dir.path())).await;
+    seed_private(&state).await;
     let app = router(state);
     for path in [
         "/v1/apps/secret-app",
@@ -793,7 +710,7 @@ async fn private_metadata_release_download_and_media_are_authorized_independentl
 #[tokio::test]
 async fn csrf_is_enforced_and_telemetry_is_gone() {
     let dir = tempfile::tempdir().unwrap();
-    let app = router(AppState::new(config(dir.path())).unwrap());
+    let app = router(open_state(config(dir.path())).await);
     let request = Request::builder()
         .method("POST")
         .uri("/v1/platforms")
@@ -856,33 +773,16 @@ async fn telemetry_queued_by_an_older_release_is_discarded_unsent() {
     let mut cfg = config(dir.path());
     // Any send would fail here, so a delivered row proves nothing was sent.
     cfg.mail_url = Some("http://127.0.0.1:9/never".into());
-    let state = AppState::new(cfg).unwrap();
-    state
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .execute(
-            "INSERT INTO outbox(id,kind,body,created_at) VALUES('legacy-event','telemetry','{\"step\":\"page_view\"}','2026-10-01T00:00:00Z')",
-            [],
-        )
-        .unwrap();
-    silicon_apps_server::start_background(state.clone())
-        .await
-        .unwrap();
+    let state = open_state(cfg).await;
+    run(&state.store, "INSERT INTO outbox(id,kind,body,created_at) VALUES('legacy-event','telemetry','{\"step\":\"page_view\"}','2026-10-01T00:00:00Z')").await;
+    silicon_apps_server::start_background(state.clone());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let (delivered, error): (Option<String>, Option<String>) = state
-            .store
-            .lock()
-            .unwrap()
-            .connection
-            .query_row(
-                "SELECT delivered_at,last_error FROM outbox WHERE id='legacy-event'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
+        let (delivered, error): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT delivered_at,last_error FROM outbox WHERE id='legacy-event'")
+                .fetch_one(&state.store.pool)
+                .await
+                .unwrap();
         if delivered.is_some() {
             assert_eq!(error, None);
             break;
@@ -899,7 +799,9 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
     cfg.dev_auth = false;
-    cfg.public_url = "https://apps.example.test".into();
+    cfg.accounts_url = openid_only().await;
+    cfg.public_url = "https://backend.apps.example.test".into();
+    cfg.pages_url = "https://apps.example.test".into();
     cfg.allowed_origins = vec![
         "https://apps.example.test".into(),
         "https://developer.example.test".into(),
@@ -907,7 +809,7 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
     cfg.accounts_app_secret = Some("test-secret".into());
     // A deployed service signs with the key from its runtime secret.
     cfg.signing_keys = Some(silicon_apps_server::signing::generate("oauth-test").0);
-    let app = router(AppState::new(cfg).unwrap());
+    let app = router(open_state(cfg).await);
     for (host, expected) in [
         (
             "developer.example.test",
@@ -915,6 +817,10 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
         ),
         (
             "attacker.example.test",
+            "https://apps.example.test/v1/auth/callback",
+        ),
+        (
+            "backend.apps.example.test",
             "https://apps.example.test/v1/auth/callback",
         ),
     ] {
@@ -961,14 +867,17 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
 #[tokio::test]
 async fn repeated_media_uploads_preserve_object_and_reject_conflicting_mime() {
     let dir = tempfile::tempdir().unwrap();
-    let state = AppState::new(config(dir.path())).unwrap();
-    seed_private(&state);
+    let state = open_state(config(dir.path())).await;
+    seed_private(&state).await;
     let app = router(state.clone());
     // Both JPEG and MP4 signature checks accept this sequence. Once published,
     // its URL must keep the first Content-Type and the same immutable object.
     let bytes = b"\xff\xd8\xff\0ftypabcdefgh";
     let digest = hash(bytes);
-    let path = dir.path().join("media/secret-app").join(&digest);
+    let path = dir
+        .path()
+        .join("files")
+        .join(media_key("secret-app", &digest));
     let upload = |mime: &str, key: &str| {
         Request::builder()
             .method("POST")
@@ -1038,9 +947,8 @@ async fn repeated_media_uploads_preserve_object_and_reject_conflicting_mime() {
     assert_eq!(
         state
             .store
-            .lock()
-            .unwrap()
             .app("secret-app")
+            .await
             .unwrap()
             .history
             .iter()
@@ -1057,7 +965,7 @@ async fn repeated_media_uploads_preserve_object_and_reject_conflicting_mime() {
 #[tokio::test]
 async fn failed_package_validation_is_durable_idempotent_and_conflicting_retries_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let state = AppState::new(config(dir.path())).unwrap();
+    let state = open_state(config(dir.path())).await;
     let app = router(state.clone());
     call(
         &app,
@@ -1086,7 +994,7 @@ async fn failed_package_validation_is_durable_idempotent_and_conflicting_retries
             .unwrap();
         assert_eq!(response.status(), 422);
     }
-    let app_state = state.store.lock().unwrap().app("test-app").unwrap();
+    let app_state = state.store.app("test-app").await.unwrap();
     let failures: Vec<_> = app_state
         .history
         .iter()
@@ -1108,7 +1016,7 @@ async fn failed_package_validation_is_durable_idempotent_and_conflicting_retries
 #[tokio::test]
 async fn tam_counts_distinct_authenticated_accounts_across_selected_targets() {
     let dir = tempfile::tempdir().unwrap();
-    let app = router(AppState::new(config(dir.path())).unwrap());
+    let app = router(open_state(config(dir.path())).await);
     for (target, key) in [
         ("linux-x86_64", "platform-one"),
         ("macos-aarch64", "platform-two"),
@@ -1155,7 +1063,7 @@ async fn ambiguous_accounts_registration_recovers_same_secret_after_restart() {
     let mut cfg = config(dir.path());
     cfg.accounts_url = issuer;
     cfg.accounts_service_token = Some("server-test-token".into());
-    let state = AppState::new(cfg.clone()).unwrap();
+    let state = open_state(cfg.clone()).await;
     let app = router(state.clone());
     let payload = json!({"app_id":"recover-app","name":"Recovery"});
     let (status, _) = call(
@@ -1168,10 +1076,10 @@ async fn ambiguous_accounts_registration_recovers_same_secret_after_restart() {
     )
     .await;
     assert_eq!(status, 503);
-    assert!(state.store.lock().unwrap().app("recover-app").is_err());
+    assert!(state.store.app("recover-app").await.is_err());
     drop(app);
     drop(state);
-    let state = AppState::new(cfg).unwrap();
+    let state = open_state(cfg).await;
     let app = router(state.clone());
     let (status, created) = call(
         &app,
@@ -1187,13 +1095,7 @@ async fn ambiguous_accounts_registration_recovers_same_secret_after_restart() {
     assert_eq!(docs.len(), 2);
     assert_eq!(docs[0]["apps"][0]["secret"], docs[1]["apps"][0]["secret"]);
     assert_eq!(created["app_secret"], docs[1]["apps"][0]["secret"]);
-    let pending: i64 = state
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .query_row("SELECT count(*) FROM pending_secrets", [], |r| r.get(0))
-        .unwrap();
+    let pending: i64 = one(&state.store, "SELECT count(*) FROM pending_secrets").await;
     assert_eq!(pending, 0);
     task.abort();
 }
@@ -1203,6 +1105,7 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
     let key = SigningKey::from_bytes(&[42u8; 32]);
     let x = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
     let provider = Router::new()
+        .route("/.well-known/openid-configuration", get(openid))
         .route("/.well-known/jwks.json", get(move || {let x=x.clone();async move {Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}}))
         .route("/v1/userinfo", get(|headers: axum::http::HeaderMap| async move {
             let token=headers["authorization"].to_str().unwrap().trim_start_matches("Bearer ");
@@ -1216,8 +1119,8 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
     let mut cfg = config(dir.path());
     cfg.dev_auth = false;
     cfg.accounts_url = issuer.clone();
-    let state = AppState::new(cfg).unwrap();
-    seed_private(&state);
+    let state = open_state(cfg).await;
+    seed_private(&state).await;
     let app = router(state.clone());
     let old = signed(
         &key,
@@ -1238,42 +1141,15 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
         .0,
         200
     );
-    let original = state
-        .store
-        .lock()
-        .unwrap()
-        .catalog()
-        .unwrap()
-        .apps
-        .remove("secret-app")
-        .unwrap();
-    let package_path = dir
-        .path()
-        .join("packages")
-        .join(&original.packages[0].sha256);
-    let bytes = std::fs::read(&package_path).unwrap();
+    let original = state.store.catalog().await.unwrap().apps["secret-app"].clone();
+    let package = package_key(&original.packages[0].sha256);
+    let saved = async || {
+        let file = state.files.open(&package).await.unwrap().unwrap();
+        file.body.collect().await.unwrap().into_bytes()
+    };
+    let bytes = saved().await;
     let new = "f858d0b5-98ba-4a4d-8ce5-114e93136f23";
-    let mapping = dir.path().join("mapping.csv");
-    std::fs::write(
-        &mapping,
-        format!("old_uuid,new_uuid,kind\nalice,{new},carbon\n"),
-    )
-    .unwrap();
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/migrate_account_uuids.py");
-    let output = std::process::Command::new("python3")
-        .arg(script)
-        .arg(&mapping)
-        .arg("--database")
-        .arg(dir.path().join("apps.sqlite"))
-        .arg("--apply")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    renumber_accounts(&state.store, &[("alice", new)]).await;
     assert_eq!(
         call(&app, "GET", "/v1/me", Some(&old), json!({}), None)
             .await
@@ -1298,20 +1174,12 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["authors"][0]["uuid"], new);
-    let migrated = state
-        .store
-        .lock()
-        .unwrap()
-        .catalog()
-        .unwrap()
-        .apps
-        .remove("secret-app")
-        .unwrap();
+    let migrated = state.store.catalog().await.unwrap().apps["secret-app"].clone();
     assert_eq!(
         serde_json::to_value(&migrated.releases).unwrap(),
         serde_json::to_value(&original.releases).unwrap()
     );
-    assert_eq!(std::fs::read(&package_path).unwrap(), bytes);
+    assert_eq!(saved().await, bytes);
     assert_eq!(migrated.secret_hash, original.secret_hash);
     assert_eq!(migrated.app_id, original.app_id);
     assert!(migrated.history.iter().all(|e| e.actor_uuid == new));
@@ -1344,8 +1212,8 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
     let mut cfg = config(dir.path());
     cfg.accounts_url = issuer;
     cfg.accounts_app_secret = Some("sa_app_test_browser_refresh".into());
-    let state = AppState::new(cfg.clone()).unwrap();
-    state.store.lock().unwrap().connection.execute("INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES('browser','expired','sar_old',0)", []).unwrap();
+    let state = open_state(cfg.clone()).await;
+    run(&state.store, "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES('browser','expired','sar_old',0)").await;
     let first = router(state.clone())
         .oneshot(
             Request::builder()
@@ -1357,21 +1225,15 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
         .await
         .unwrap();
     assert_eq!(first.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let saved: String = state
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .query_row(
-            "SELECT refresh_key FROM sessions WHERE id='browser'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let saved: String = one(
+        &state.store,
+        "SELECT refresh_key FROM sessions WHERE id='browser'",
+    )
+    .await;
     assert!(!saved.is_empty());
     drop(state);
     failing.store(false, std::sync::atomic::Ordering::SeqCst);
-    let restarted = AppState::new(cfg).unwrap();
+    let restarted = open_state(cfg).await;
     let second = router(restarted.clone())
         .oneshot(
             Request::builder()
@@ -1390,17 +1252,11 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
     );
     assert!(keys.lock().unwrap().len() >= 2);
     assert!(keys.lock().unwrap().iter().all(|key| key == &saved));
-    let stored: (String, Option<String>) = restarted
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .query_row(
-            "SELECT refresh_token,refresh_key FROM sessions WHERE id='browser'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    let stored: (String, Option<String>) =
+        sqlx::query_as("SELECT refresh_token,refresh_key FROM sessions WHERE id='browser'")
+            .fetch_one(&restarted.store.pool)
+            .await
+            .unwrap();
     assert_eq!(stored, ("sar_next".into(), None));
     task.abort();
 }
@@ -1427,8 +1283,8 @@ async fn expired_recovery_is_saved_and_rotated_again_without_extending_access_ex
     let mut cfg = config(dir.path());
     cfg.accounts_url = issuer;
     cfg.accounts_app_secret = Some("sa_app_test_browser_refresh".into());
-    let state = AppState::new(cfg).unwrap();
-    state.store.lock().unwrap().connection.execute("INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES('browser','expired','sar_old',0)", []).unwrap();
+    let state = open_state(cfg).await;
+    run(&state.store, "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES('browser','expired','sar_old',0)").await;
     let response = router(state.clone())
         .oneshot(
             Request::builder()
@@ -1447,13 +1303,13 @@ async fn expired_recovery_is_saved_and_rotated_again_without_extending_access_ex
     assert_ne!(observed[0].1, observed[1].1);
     task.abort();
 }
-fn report_app() -> (tempfile::TempDir, std::sync::Arc<AppState>, Router) {
+async fn report_app() -> (tempfile::TempDir, std::sync::Arc<AppState>, Router) {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
     // Reports need a delivery transport; nothing is sent because the outbox
     // worker is never started here.
     cfg.mail_url = Some("http://127.0.0.1:9/never".into());
-    let state = AppState::new(cfg).unwrap();
+    let state = open_state(cfg).await;
     let app = router(state.clone());
     (dir, state, app)
 }
@@ -1473,15 +1329,15 @@ async fn report(app: &Router, body: Value, key: &str) -> (StatusCode, Value) {
     )
     .await
 }
-fn report_outbox(state: &AppState) -> Vec<Value> {
-    let store = state.store.lock().unwrap();
-    let mut st = store
-        .connection
-        .prepare("SELECT body FROM outbox WHERE kind='mail.report' ORDER BY created_at")
-        .unwrap();
-    st.query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(|b| serde_json::from_str(&b.unwrap()).unwrap())
+async fn report_outbox(state: &AppState) -> Vec<Value> {
+    let bodies: Vec<String> =
+        sqlx::query_scalar("SELECT body FROM outbox WHERE kind='mail.report' ORDER BY created_at")
+            .fetch_all(&state.store.pool)
+            .await
+            .unwrap();
+    bodies
+        .iter()
+        .map(|b| serde_json::from_str(b).unwrap())
         .collect()
 }
 async fn get_bytes(app: &Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
@@ -1498,7 +1354,7 @@ async fn get_bytes(app: &Router, uri: &str) -> (StatusCode, axum::http::HeaderMa
 #[tokio::test]
 async fn report_with_a_png_screenshot_mails_a_private_link() {
     use base64::engine::general_purpose::STANDARD;
-    let (_dir, state, app) = report_app();
+    let (_dir, state, app) = report_app().await;
     let png = report_png();
     let data = STANDARD.encode(&png);
     let long_name = format!("  {}.png  ", "s".repeat(200));
@@ -1510,7 +1366,7 @@ async fn report_with_a_png_screenshot_mails_a_private_link() {
     .await;
     assert_eq!(status, 200, "{body}");
     let id = body["id"].as_str().unwrap();
-    let mail = report_outbox(&state);
+    let mail = report_outbox(&state).await;
     assert_eq!(mail.len(), 1);
     let mail = &mail[0];
     let url = mail["screenshot"]["url"].as_str().unwrap();
@@ -1529,23 +1385,22 @@ async fn report_with_a_png_screenshot_mails_a_private_link() {
     );
     // The base64 is kept nowhere: not in the outbox, the catalog or replays.
     {
-        let store = state.store.lock().unwrap();
+        let store = &state.store;
         for (table, column) in [
             ("outbox", "body"),
             ("catalog", "document"),
             ("idempotency", "response"),
         ] {
-            let hits: i64 = store
-                .connection
-                .query_row(
-                    &format!("SELECT COUNT(*) FROM {table} WHERE CAST({column} AS TEXT) LIKE ?1"),
-                    [format!("%{data}%")],
-                    |r| r.get(0),
-                )
-                .unwrap();
+            let hits: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {table} WHERE position($1 in {column})>0"
+            )))
+            .bind(&data)
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
             assert_eq!(hits, 0, "{table} holds the screenshot's base64");
         }
-        let catalog = store.catalog().unwrap();
+        let catalog = store.catalog().await.unwrap();
         let kept = &catalog.reports[0];
         assert_eq!(kept["message"], "The install button does nothing.");
         assert_eq!(kept["screenshot"]["size"], png.len());
@@ -1572,7 +1427,7 @@ async fn report_with_a_png_screenshot_mails_a_private_link() {
 }
 #[tokio::test]
 async fn only_a_signed_in_caller_may_attach_a_screenshot() {
-    let (_dir, state, app) = report_app();
+    let (_dir, state, app) = report_app().await;
     let data = base64::engine::general_purpose::STANDARD.encode(report_png());
     let shot = json!({"name":"a.png","content_type":"image/png","data":data});
     let (status, body) = call(
@@ -1585,7 +1440,7 @@ async fn only_a_signed_in_caller_may_attach_a_screenshot() {
     )
     .await;
     assert_eq!(status, 401, "{body}");
-    assert!(report_outbox(&state).is_empty());
+    assert!(report_outbox(&state).await.is_empty());
     let (status, body) = call(
         &app,
         "POST",
@@ -1599,11 +1454,11 @@ async fn only_a_signed_in_caller_may_attach_a_screenshot() {
 }
 #[tokio::test]
 async fn report_without_a_screenshot_still_queues_mail() {
-    let (_dir, state, app) = report_app();
+    let (_dir, state, app) = report_app().await;
     let (status, body) = report(&app, json!({"message":"Search is slow."}), "report-plain").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "queued");
-    let mail = report_outbox(&state);
+    let mail = report_outbox(&state).await;
     assert_eq!(mail[0]["message"], "Search is slow.");
     assert!(mail[0].get("screenshot").is_none());
     let (status, body) = report(
@@ -1617,7 +1472,7 @@ async fn report_without_a_screenshot_still_queues_mail() {
 #[tokio::test]
 async fn report_screenshots_and_unknown_fields_are_refused_with_400() {
     use base64::engine::general_purpose::STANDARD;
-    let (_dir, state, app) = report_app();
+    let (_dir, state, app) = report_app().await;
     let png = STANDARD.encode(report_png());
     let mut oversize = report_png();
     oversize.resize(5 * 1024 * 1024 + 1, 0);
@@ -1697,15 +1552,6 @@ async fn report_screenshots_and_unknown_fields_are_refused_with_400() {
         body.to_string().contains("Unknown field `severity`"),
         "{body}"
     );
-    assert!(report_outbox(&state).is_empty());
-    assert!(
-        state
-            .store
-            .lock()
-            .unwrap()
-            .catalog()
-            .unwrap()
-            .reports
-            .is_empty()
-    );
+    assert!(report_outbox(&state).await.is_empty());
+    assert!(state.store.catalog().await.unwrap().reports.is_empty());
 }

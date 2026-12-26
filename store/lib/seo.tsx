@@ -123,7 +123,7 @@ export function softwareApplicationLd(app: App, reviews: Review[] = []): Json {
     dateModified: app.updated_at,
     keywords: app.tags.length ? app.tags.join(", ") : undefined,
     image: logo && !logo.startsWith("data:") ? new URL(logo, CANONICAL_ORIGIN).toString() : absolute(`${appPath(app.app_id)}/og.png`),
-    screenshot: (app.carousel ?? []).filter(item => item.kind === "image" && safeImage(item.url) && !item.url.startsWith("data:")).slice(0, 5).map(item => new URL(item.url, CANONICAL_ORIGIN).toString()),
+    screenshot: (app.carousel ?? []).filter(item => item.kind === "image").map(item => safeImage(item.url)).filter((shot): shot is string => Boolean(shot) && !shot!.startsWith("data:")).slice(0, 5).map(shot => new URL(shot, CANONICAL_ORIGIN).toString()),
     installUrl: `${url}#install`,
     downloadUrl: `${url}#install`,
     offers: { "@type": "Offer", price: "0", priceCurrency: "USD", availability: "https://schema.org/InStock", url },

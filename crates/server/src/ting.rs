@@ -1,6 +1,7 @@
 //! Ting is a live wake-up transport, not the event store or an authorization service.
 //! Each Apps stream owns an anonymous receiver that accepts only silicon-apps.
-//! Only an empty hint crosses Ting; the stream reads authorized events from SQLite.
+//! Only an empty hint crosses Ting; the stream reads authorized events from
+//! the database. Every copy hints only the receivers of its own streams.
 //! Dropping the stream drops its socket. A reconnect always creates a new session.
 
 use crate::{
@@ -83,6 +84,8 @@ pub struct Publisher {
     client: Client,
     socket: tokio::sync::Mutex<Option<WebSocket>>,
     targets: Arc<Mutex<BTreeMap<String, Target>>>,
+    /// A receiver came or went.
+    receivers: Arc<tokio::sync::Notify>,
     // One short-lived, non-delegated app proof shared by all receivers. No login
     // tokens or refresh families, and no secrets in Debug, URLs or notification data.
     proof: tokio::sync::Mutex<Option<(Instant, Secret)>>,
@@ -113,17 +116,18 @@ impl Publisher {
             .is_none_or(str::is_empty)
         {
             return Err(ApiError::bad(
-                "APPS_TING_URL requires APPS_ACCOUNTS_APP_SECRET.",
+                "SILICON_TING_BACKEND_URL requires APPS_ACCOUNTS_APP_SECRET.",
             ));
         }
         let client = Client::new(url).map_err(|_| ApiError::bad(
-            "APPS_TING_URL must be an HTTPS origin, or a loopback HTTP origin for local development."
+            "SILICON_TING_BACKEND_URL must be an HTTPS origin, or a loopback HTTP origin for local development."
         ))?;
         Ok(Some(Self {
             client,
             proof: Default::default(),
             socket: Default::default(),
             targets: Default::default(),
+            receivers: Default::default(),
         }))
     }
 
@@ -209,8 +213,11 @@ impl Publisher {
                     failure: failure.clone(),
                 },
             );
+            // Look for events added since the stream chose its cursor.
+            self.receivers.notify_one();
             Ok(Receiver {
                 socket,
+                receivers: self.receivers.clone(),
                 targets: self.targets.clone(),
                 failed,
                 failure,
@@ -223,6 +230,7 @@ impl Publisher {
 
 pub struct Receiver {
     socket: WebSocket,
+    receivers: Arc<tokio::sync::Notify>,
     targets: Arc<Mutex<BTreeMap<String, Target>>>,
     failed: Arc<AtomicBool>,
     failure: Arc<tokio::sync::Notify>,
@@ -230,6 +238,7 @@ pub struct Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.targets.lock().unwrap().remove(self.session_id());
+        self.receivers.notify_one();
     }
 }
 impl Receiver {
@@ -325,10 +334,10 @@ impl Publisher {
 
 /// Observe committed events and coalesce hints for active authorized watchers.
 /// The durable event log is the retry/replay source. Session IDs are never stored
-/// in SQLite, reused after reconnect, or turned into account-wide broadcasts.
+/// in the database, reused after reconnect, or turned into account-wide broadcasts.
 pub async fn delivery_worker(s: Shared) {
     let Some(publisher) = &s.ting else { return };
-    let mut notify = s.store.lock().unwrap().events.subscribe();
+    let mut news = s.store.events.subscribe();
     loop {
         let targets = publisher.targets.lock().unwrap().clone();
         if targets.is_empty() {
@@ -344,7 +353,8 @@ pub async fn delivery_worker(s: Shared) {
                 &target.feed,
                 &target.types,
                 target.cursor,
-            );
+            )
+            .await;
             match scan {
                 Ok((pending, through)) => {
                     if pending && publisher.send_hint(&s, &session, through).await.is_err() {
@@ -363,8 +373,8 @@ pub async fn delivery_worker(s: Shared) {
             }
         }
         tokio::select! {
-            _ = notify.changed() => {},
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+            _ = publisher.receivers.notified() => {},
+            go_on = s.wait_for_work(&mut news, crate::QUIET) => if !go_on { return },
         }
     }
 }

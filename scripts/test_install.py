@@ -11,7 +11,7 @@ import unittest
 SCRIPT = Path(__file__).with_name('install.sh').resolve()
 
 class BootstrapTests(unittest.TestCase):
-    def install(self, command='silicon-apps', options=()):
+    def install(self, command='silicon-apps', options=(), backend=None):
         temporary = tempfile.TemporaryDirectory(prefix='apps-installer-test-')
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -24,7 +24,7 @@ home=""
 while [ "$#" -gt 0 ]; do
  case "$1" in
  --home) home="$2"; shift 2;;
- --server) shift 2;;
+ --apps-backend-url|--server) printf '%s %s\n' "$1" "$2" >> "$home/backend"; shift 2;;
  --json) shift;;
  *) break;;
  esac
@@ -62,6 +62,8 @@ esac
             target.addfile(member, io.BytesIO(body))
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         env = os.environ.copy(); env.update(SHELL='/bin/zsh', ZDOTDIR=str(profile))
+        env.pop('SILICON_APPS_BACKEND_URL', None)
+        if backend: env['SILICON_APPS_BACKEND_URL'] = backend
         args = ['sh', str(SCRIPT), '--archive',str(archive),'--sha256',digest,'--home',str(home),*options]
         result = subprocess.run(args, env=env, text=True,capture_output=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
@@ -88,5 +90,17 @@ esac
         home,profile,args,env,result = self.install(options=('--no-path','--no-startup'))
         self.assertFalse((profile/'.zshrc').exists())
         self.assertFalse((home/'.apps/startup').exists())
+
+    def test_names_a_backend_only_when_asked_to(self):
+        own, flag, old = 'https://backend.example.com', 'https://flag.example.com', 'https://apps.teamofsilicons.com'
+        for backend, options, expected in [
+            (None, (), None),
+            (own, (), f'--apps-backend-url {own}\n'),
+            (own, ('--apps-backend-url', flag), f'--apps-backend-url {flag}\n'),
+            # What released Silicon installers run.
+            (None, ('--server', old), f'--server {old}\n')]:
+            home = self.install(options=('--no-path', '--no-startup', *options), backend=backend)[0]
+            named = home/'backend'
+            self.assertEqual(named.read_text() if named.exists() else None, expected)
 
 if __name__ == '__main__': unittest.main()

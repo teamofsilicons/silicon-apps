@@ -4,24 +4,27 @@
 mod common;
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     http::{HeaderMap, StatusCode},
     routing::post,
 };
 use common::*;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
-use silicon_apps_server::{start_background, subscriptions::check_url};
+use silicon_apps_server::subscriptions::check_url;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 #[tokio::test]
 async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
-    let (_dir, state, app) = fresh();
-    seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true);
-    seed_app(&state, "alice", "hidden-app", &[], "linux-x86_64", true);
+    let (_dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true).await;
+    seed_app(&state, "alice", "hidden-app", &[], "linux-x86_64", true).await;
     mutate(
         &state,
         "alice",
@@ -30,7 +33,8 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
         "make-private",
         json!({"visibility":"private"}),
         Default::default(),
-    );
+    )
+    .await;
     let create = json!({"app_id":"briefcase","types":["release.promoted"],"delivery":{"mode":"webhook","url":"http://127.0.0.1:9/hooks/apps"},"description":"production releases"});
     let first = send(
         &app,
@@ -344,7 +348,7 @@ async fn patch(app: &axum::Router, id: &str, body: Value, key: &str) -> Response
     .await
 }
 fn rand_key() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static N: AtomicU64 = AtomicU64::new(0);
     format!("key-{:08}", N.fetch_add(1, Ordering::SeqCst))
 }
@@ -385,8 +389,8 @@ fn verify(secret: &str, headers: &HeaderMap, body: &[u8]) {
 
 #[tokio::test]
 async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
-    let (dir, state, app) = fresh();
-    seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true);
+    let (dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true).await;
     let (url, hook, receiver_task) = receiver().await;
     let created = send(
         &app,
@@ -412,37 +416,14 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
     )
     .await;
     assert_eq!(ping.status, 200, "{}", ping.body);
-    let original = || {
-        state.store.lock().unwrap().connection.query_row(
-        "SELECT json_group_array(json_array(seq,id,type,app_id,actor_uuid,visibility,recipient_uuids,recipient_emails,data,idempotency_key,occurred_at)) FROM events",
-        [], |r| r.get::<_, String>(0)).unwrap()
+    let original = async || -> String {
+        one(&state.store, "SELECT json_agg(json_build_array(seq,id,type,app_id,actor_uuid,visibility,recipient_uuids,recipient_emails,data,idempotency_key,occurred_at) ORDER BY seq)::text FROM events").await
     };
-    let bytes = original();
+    let bytes = original().await;
     let alice = "f858d0b5-98ba-4a4d-8ce5-114e93136f23";
     let bob = "9ab26444-1f74-46bb-a734-235e98cb6f2d";
-    let csv = dir.path().join("account-map.csv");
-    std::fs::write(
-        &csv,
-        format!("old_uuid,new_uuid,kind\nalice,{alice},carbon\nbob,{bob},carbon\n"),
-    )
-    .unwrap();
-    let result = std::process::Command::new("python3")
-        .arg(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../scripts/migrate_account_uuids.py"),
-        )
-        .arg(&csv)
-        .arg("--database")
-        .arg(dir.path().join("apps.sqlite"))
-        .arg("--apply")
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(original(), bytes);
+    renumber_accounts(&state.store, &[("alice", alice), ("bob", bob)]).await;
+    assert_eq!(original().await, bytes);
     let fresh_alice = format!("dev:{alice}:c:alice");
     let fresh_bob = format!("dev:{bob}:c:bob");
     let feed = send(
@@ -459,42 +440,38 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
     assert_eq!(feed.body["items"], json!([]));
     assert_eq!(feed.body["has_more"], false);
     {
-        let store = state.store.lock().unwrap();
-        let seq: i64 = store
-            .connection
-            .query_row(
-                "SELECT event_seq FROM subscription_deliveries WHERE id=?1",
-                [ping.body["delivery_id"].as_str().unwrap()],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let store = &state.store;
+        let mut db = store.db().await.unwrap();
+        let seq: i64 =
+            sqlx::query_scalar("SELECT event_seq FROM subscription_deliveries WHERE id=$1")
+                .bind(ping.body["delivery_id"].as_str().unwrap())
+                .fetch_one(&mut *db)
+                .await
+                .unwrap();
         assert!(
-            silicon_apps_server::events::get(&store.connection, seq)
+            silicon_apps_server::events::get(&mut db, seq)
+                .await
                 .unwrap()
                 .is_none()
         );
         assert!(
-            silicon_apps_server::subscriptions::queue_delivery(&store.connection, id, seq).is_err()
+            silicon_apps_server::subscriptions::queue_delivery(&mut db, id, seq)
+                .await
+                .is_err()
         );
-        assert_eq!(
-            store
-                .connection
-                .query_row(
-                    "SELECT status FROM subscription_deliveries WHERE event_seq=?1",
-                    [seq],
-                    |r| r.get::<_, String>(0)
-                )
-                .unwrap(),
-            "failed"
-        );
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM subscription_deliveries WHERE event_seq=$1")
+                .bind(seq)
+                .fetch_one(&mut *db)
+                .await
+                .unwrap();
+        assert_eq!(status, "failed");
         // Even an operator resetting the queue cannot bypass the retirement fence.
-        store
-            .connection
-            .execute(
-                "UPDATE subscription_deliveries SET status='pending',next_attempt_ms=0",
-                [],
-            )
-            .unwrap();
+        run(
+            store,
+            "UPDATE subscription_deliveries SET status='pending',next_attempt_ms=0",
+        )
+        .await;
     }
     let fresh_ping = send(
         &app,
@@ -518,20 +495,13 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
         assert_eq!(event["actor_uuid"], bob);
         assert_eq!(event["event_id"], fresh_ping.body["event_id"]);
     }
-    assert_eq!(
-        state
-            .store
-            .lock()
-            .unwrap()
-            .connection
-            .query_row(
-                "SELECT attempts FROM subscription_deliveries WHERE id=?1",
-                [ping.body["delivery_id"].as_str().unwrap()],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-        0
-    );
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT attempts FROM subscription_deliveries WHERE id=$1")
+            .bind(ping.body["delivery_id"].as_str().unwrap())
+            .fetch_one(&state.store.pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, 0);
     worker.abort();
     receiver_task.abort();
     mutate(
@@ -542,7 +512,8 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
         "after-cutover-details",
         json!({"name":"Updated Briefcase"}),
         Default::default(),
-    );
+    )
+    .await;
     let (base, server_task) = serve(state.clone()).await;
     let mut stream = Sse::open(
         &base,
@@ -561,10 +532,11 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
 
 #[tokio::test]
 async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
-    let (_dir, state, app) = fresh();
-    let (_package, release) = seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true);
+    let (_dir, state, app) = fresh().await;
+    let (_package, release) =
+        seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true).await;
     let (url, hook, task) = receiver().await;
-    start_background(state.clone()).await.unwrap();
+    silicon_apps_server::start_background(state.clone());
     let created = send(&app, "POST", "/v1/subscriptions", Some(BOB), Some(json!({"app_id":"briefcase","types":["release.*"],"channels":["production"],"delivery":{"mode":"webhook","url":url}})), Some("bob-briefcase-hook"), &[]).await;
     assert_eq!(created.status, 201, "{}", created.body);
     let secret = created.body["secret"].as_str().unwrap().to_owned();
@@ -582,7 +554,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
         "second-dev",
         json!({"version":"0.2.0","package_ids":["briefcase-linux-x86_64-pkg", "briefcase-windows-x86_64-pkg", "briefcase-macos-aarch64-pkg"]}),
         Default::default(),
-    );
+    ).await;
     assert_eq!(dev["channel"], "development");
     let (status, promoted) = call(
         &app,
@@ -640,13 +612,12 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
             .contains("receiver says hello")
     );
     // Skip the 10 second wait instead of sleeping through it.
-    state
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .execute("UPDATE subscription_deliveries SET next_attempt_ms=0", [])
-        .unwrap();
+    run(
+        &state.store,
+        "UPDATE subscription_deliveries SET next_attempt_ms=0",
+    )
+    .await;
+    state.store.notify_events();
     assert!(
         wait_until(|| hook.seen.lock().unwrap().len() == 2, 10).await,
         "retry"
@@ -674,17 +645,9 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
         seen[1].0["x-apps-event-id"].to_str().unwrap()
     );
     assert!(
-        wait_until(
-            || state
-                .store
-                .lock()
-                .unwrap()
-                .connection
-                .query_row("SELECT status FROM subscription_deliveries", [], |r| r
-                    .get::<_, String>(
-                    0
-                ))
-                .unwrap()
+        wait_for(
+            async || one::<String>(&state.store, "SELECT status FROM subscription_deliveries")
+                .await
                 == "delivered",
             5
         )
@@ -781,21 +744,16 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     )
     .await;
     assert!(wait_until(|| hook.seen.lock().unwrap().len() == 5, 10).await);
-    state.store.lock().unwrap().connection.execute("UPDATE subscription_deliveries SET created_ms=created_ms-73*3600*1000,next_attempt_ms=0 WHERE status='pending'", []).unwrap();
-    let failed = || {
-        state
-            .store
-            .lock()
-            .unwrap()
-            .connection
-            .query_row(
-                "SELECT COUNT(*) FROM subscription_deliveries WHERE status='failed'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap()
+    run(&state.store, "UPDATE subscription_deliveries SET created_ms=created_ms-73*3600*1000,next_attempt_ms=0 WHERE status='pending'").await;
+    state.store.notify_events();
+    let failed = async || -> i64 {
+        one(
+            &state.store,
+            "SELECT COUNT(*) FROM subscription_deliveries WHERE status='failed'",
+        )
+        .await
     };
-    assert!(wait_until(|| failed() == 1, 5).await);
+    assert!(wait_for(async || failed().await == 1, 5).await);
     let failed_list = send(
         &app,
         "GET",
@@ -839,11 +797,83 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
 }
 
 #[tokio::test]
+async fn only_the_beginning_of_a_receivers_answer_is_read() {
+    const PART: &[u8] = &[b'x'; 16 * 1024];
+    let (_dir, state, app) = fresh().await;
+    let (_package, release) =
+        seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true).await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = sent.clone();
+    let hook = post(move || {
+        let counted = counted.clone();
+        async move {
+            let endless = futures_util::stream::repeat_with(move || {
+                counted.fetch_add(PART.len(), Ordering::SeqCst);
+                Ok::<_, std::io::Error>(Bytes::from_static(PART))
+            });
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Body::from_stream(endless),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let hook = Router::new().route("/hook", hook);
+    let task = tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
+    silicon_apps_server::start_background(state.clone());
+    let subscription = json!({"app_id":"briefcase","types":["release.promoted"],"delivery":{"mode":"webhook","url":url}});
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/v1/subscriptions",
+        Some(BOB),
+        subscription,
+        Some("bob-endless"),
+    )
+    .await;
+    assert_eq!(status, 201, "{created}");
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/apps/briefcase/releases/{release}/promote"),
+        Some(ALICE),
+        json!({"version":"1.0.0"}),
+        Some("promote-endless"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let path = format!(
+        "/v1/subscriptions/{}/deliveries",
+        created["subscription"]["id"].as_str().unwrap()
+    );
+    // Well before the 10 seconds after which a delivery is given up.
+    let mut delivery = Value::Null;
+    for _ in 0..100 {
+        let listed = send(&app, "GET", &path, Some(BOB), None, None, &[]).await;
+        delivery = listed.body["items"][0].clone();
+        if delivery["attempts"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(delivery["attempts"], 1, "{delivery}");
+    assert_eq!(delivery["last_status"], 500);
+    let error = delivery["last_error"].as_str().unwrap();
+    assert!(error.ends_with(&"x".repeat(300)), "{error}");
+    assert!(!error.ends_with(&"x".repeat(301)));
+    // What the two ends of a connection hold on their way is a few megabytes.
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(sent < 32 * 1024 * 1024, "{sent} bytes were sent");
+    task.abort();
+}
+
+#[tokio::test]
 async fn losing_access_stops_deliveries() {
-    let (_dir, state, app) = fresh();
-    seed_app(&state, "alice", "secretive", &[], "linux-x86_64", true);
+    let (_dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "secretive", &[], "linux-x86_64", true).await;
     let (url, hook, task) = receiver().await;
-    start_background(state.clone()).await.unwrap();
+    silicon_apps_server::start_background(state.clone());
     let created = send(
         &app,
         "POST",
@@ -863,14 +893,9 @@ async fn losing_access_stops_deliveries() {
         "lock-it",
         json!({"visibility":"private"}),
         Default::default(),
-    );
-    let release = state
-        .store
-        .lock()
-        .unwrap()
-        .app("secretive")
-        .unwrap()
-        .releases[0]
+    )
+    .await;
+    let release = state.store.app("secretive").await.unwrap().releases[0]
         .id
         .clone();
     call(
@@ -889,8 +914,8 @@ async fn losing_access_stops_deliveries() {
 
 #[tokio::test]
 async fn stream_subscriptions_remember_where_they_stopped() {
-    let (_dir, state, app) = fresh();
-    let (_package, release) = seed_app(&state, "alice", "notes", &[], "linux-x86_64", true);
+    let (_dir, state, app) = fresh().await;
+    let (_package, release) = seed_app(&state, "alice", "notes", &[], "linux-x86_64", true).await;
     let created = send(
         &app,
         "POST",

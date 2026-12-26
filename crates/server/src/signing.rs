@@ -5,7 +5,7 @@
 //! target, version, channel, SHA-256, size, release ID and install script
 //! SHA-256) with the active Ed25519 key. The keys come from the runtime secret
 //! `APPS_SIGNING_KEYS`; local development generates one in the data
-//! directory. Public keys are published at
+//! folder. Public keys are published at
 //! `/.well-known/silicon-apps-keys.json`. Each key carries endorsements from
 //! the keys before it, so a CLI that pinned an older key can trust a newer one
 //! without a new release of the CLI.
@@ -17,13 +17,15 @@ use crate::{
     config::Config,
     error::{ApiError, Result},
     model::*,
+    store::Store,
 };
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use silicon_apps_storage::files::{Files, package_key};
+use sqlx::{Connection, PgConnection};
 use std::path::Path;
 
 pub const ALGORITHM: &str = "ed25519";
@@ -251,17 +253,15 @@ impl Keyring {
 
     /// Record the configured public keys and their endorsements, so a key
     /// stays published (and keeps endorsing) after its secret is removed.
-    pub fn record(&self, conn: &Connection) -> Result<()> {
+    pub async fn record(&self, conn: &mut PgConnection) -> Result<()> {
         for (index, (id, key)) in self.keys.iter().enumerate().rev() {
             let public = public_key(key);
-            let known: Option<String> = conn
-                .query_row(
-                    "SELECT public_key FROM signing_keys WHERE key_id=?1",
-                    [id],
-                    |r| r.get(0),
-                )
-                .ok();
-            if known.as_ref().is_some_and(|known| known != &public) {
+            let known: Option<(String, String)> =
+                sqlx::query_as("SELECT public_key,endorsements FROM signing_keys WHERE key_id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            if known.as_ref().is_some_and(|(known, _)| known != &public) {
                 return Err(ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "signing_key_id_reused",
@@ -269,14 +269,9 @@ impl Keyring {
                     "Give every new signing key a new key ID.",
                 ));
             }
-            let mut endorsements: Vec<Value> = match &known {
-                Some(_) => conn.query_row(
-                    "SELECT endorsements FROM signing_keys WHERE key_id=?1",
-                    [id],
-                    |r| Ok(serde_json::from_str(&r.get::<_, String>(0)?).unwrap_or_default()),
-                )?,
-                None => vec![],
-            };
+            let mut endorsements: Vec<Value> = known
+                .map(|(_, saved)| serde_json::from_str(&saved).unwrap_or_default())
+                .unwrap_or_default();
             // Every older configured key (later in the list) endorses this one.
             for (older_id, older) in &self.keys[index + 1..] {
                 if endorsements
@@ -288,21 +283,33 @@ impl Keyring {
                 let message = endorsement_message(id, &public);
                 endorsements.push(json!({"key_id":older_id,"signature":STANDARD.encode(older.sign(message.as_bytes()).to_bytes())}));
             }
-            conn.execute(
-                "INSERT INTO signing_keys(key_id,public_key,first_seen_at,endorsements) VALUES(?1,?2,?3,?4) ON CONFLICT(key_id) DO UPDATE SET endorsements=excluded.endorsements",
-                params![id, public, now(), Value::Array(endorsements).to_string()],
-            )?;
+            sqlx::query("INSERT INTO signing_keys(key_id,public_key,first_seen_at,endorsements) VALUES($1,$2,$3,$4) ON CONFLICT(key_id) DO UPDATE SET endorsements=excluded.endorsements")
+                .bind(id)
+                .bind(public)
+                .bind(now())
+                .bind(Value::Array(endorsements).to_string())
+                .execute(&mut *conn)
+                .await?;
         }
         Ok(())
     }
+    /// Whether `migrate` recorded the active key with this public key.
+    pub async fn is_recorded(&self, conn: &mut PgConnection) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM signing_keys WHERE key_id=$1 AND public_key=$2)",
+        )
+        .bind(self.active_id())
+        .bind(self.active_public_key())
+        .fetch_one(conn)
+        .await?)
+    }
     /// `/.well-known/silicon-apps-keys.json`.
-    pub fn document(&self, conn: &Connection, service: &str) -> Result<Value> {
-        let mut statement = conn.prepare(
-            "SELECT key_id,public_key,first_seen_at,endorsements FROM signing_keys ORDER BY first_seen_at DESC,key_id",
-        )?;
-        let rows: Vec<(String, String, String, String)> = statement
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect::<rusqlite::Result<_>>()?;
+    pub async fn document(&self, conn: &mut PgConnection, service: &str) -> Result<Value> {
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT key_id,public_key,first_seen_at,endorsements FROM signing_keys ORDER BY first_seen_at COLLATE \"C\" DESC,key_id COLLATE \"C\"",
+        )
+        .fetch_all(conn)
+        .await?;
         let mut keys = vec![];
         for (id, public, first_seen, endorsements) in rows {
             let status = if self.is_revoked(&id) {
@@ -331,7 +338,7 @@ impl Keyring {
                 "endorsement":format!("{ENDORSEMENT_CONTEXT}\nkey_id={{key_id}}\npublic_key={{public_key}}\n"),
                 "encoding":"UTF-8 text; signatures and public keys are standard base64."
             },
-            "docs":"https://developers.teamofsilicons.com/docs/apps/learn/signed-releases"
+            "docs":format!("{}/learn/signed-releases", silicon_apps_package::endpoints::DOCS)
         }))
     }
 }
@@ -365,33 +372,55 @@ fn write_secret(path: &Path, value: &str) -> std::io::Result<()> {
     }
 }
 
+/// What the install script of one package is, from its archive.
+pub struct Inspected {
+    app_id: String,
+    package_id: String,
+    install_script: Option<InstallScriptInfo>,
+}
 /// Read the install script information of packages uploaded before Apps
-/// recorded it. Archives that cannot be read stay unread and unsigned.
-pub fn inspect_packages(c: &mut Catalog, packages_dir: &Path) -> usize {
-    let mut count = 0;
-    for app in c.apps.values_mut() {
-        for package in app.packages.iter_mut().filter(|p| !p.inspected) {
-            let Ok(bytes) = std::fs::read(packages_dir.join(&package.sha256)) else {
+/// recorded it. Archives that are missing or broken stay unread and unsigned.
+pub async fn inspect_packages(c: &Catalog, files: &Files) -> Result<Vec<Inspected>> {
+    let mut done = vec![];
+    for app in c.apps.values() {
+        for package in app.packages.iter().filter(|p| !p.inspected) {
+            let Some(bytes) = crate::read_file(files, &package_key(&package.sha256)).await? else {
                 continue;
             };
             let Ok(manifest) = silicon_apps_package::inspect_archive(&bytes) else {
                 continue;
             };
             match silicon_apps_package::install_script(&bytes, &manifest, &package.target) {
-                Ok(script) => {
-                    package.install_script = script.map(|(s, _)| InstallScriptInfo {
+                Ok(script) => done.push(Inspected {
+                    app_id: app.app_id.clone(),
+                    package_id: package.id.clone(),
+                    install_script: script.map(|(s, _)| InstallScriptInfo {
                         path: s.path,
                         sha256: s.sha256,
                         size: s.size,
-                    });
-                    package.inspected = true;
-                    count += 1;
-                }
-                Err(error) => eprintln!(
-                    "package {} of {} could not be inspected: {error:#}",
-                    package.id, app.app_id
+                    }),
+                }),
+                Err(error) => crate::log::error(
+                    "a package could not be inspected",
+                    json!({"app_id":app.app_id,"package_id":package.id,"error":format!("{error:#}")}),
                 ),
             }
+        }
+    }
+    Ok(done)
+}
+/// Save what was read, unless somebody else did in the meantime.
+pub fn save_inspected(c: &mut Catalog, inspected: Vec<Inspected>) -> usize {
+    let mut count = 0;
+    for item in inspected {
+        if let Some(package) = c.apps.get_mut(&item.app_id).and_then(|app| {
+            app.packages
+                .iter_mut()
+                .find(|p| p.id == item.package_id && !p.inspected)
+        }) {
+            package.install_script = item.install_script;
+            package.inspected = true;
+            count += 1;
         }
     }
     count
@@ -443,9 +472,9 @@ pub fn sign_catalog(c: &mut Catalog, ring: &Keyring) -> usize {
                     if let Some(old) = ring.public_key_of(&existing.key_id)
                         && !verify(&old, &message, &existing.signature)
                     {
-                        eprintln!(
-                            "release {} package {} has a signature by {} that does not match its data; it was not re-signed",
-                            release.id, package_id, existing.key_id
+                        crate::log::error(
+                            "a signature does not match its data; it was not renewed",
+                            json!({"release_id":release.id,"package_id":package_id,"key_id":existing.key_id}),
                         );
                         continue;
                     }
@@ -497,34 +526,67 @@ pub fn resolution_signature(release: &Release, package: &Package) -> Option<Valu
 }
 
 /// An account's registered author keys.
-pub fn author_keys(conn: &Connection, owner_uuid: &str) -> Result<Vec<Value>> {
-    let mut statement = conn.prepare(
-        "SELECT key_id,name,public_key,created_at,revoked_at,revoked_reason FROM author_keys WHERE owner_uuid=?1 ORDER BY created_at,key_id",
-    )?;
-    let rows = statement.query_map([owner_uuid], |r| {
-        let revoked_at: Option<String> = r.get(4)?;
-        Ok(json!({
-            "key_id":r.get::<_,String>(0)?,
-            "name":r.get::<_,String>(1)?,
-            "algorithm":ALGORITHM,
-            "public_key":r.get::<_,String>(2)?,
-            "created_at":r.get::<_,String>(3)?,
-            "status":if revoked_at.is_some() {"revoked"} else {"active"},
-            "revoked_at":revoked_at,
-            "revoked_reason":r.get::<_,Option<String>>(5)?,
-        }))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+pub async fn author_keys(conn: &mut PgConnection, owner_uuid: &str) -> Result<Vec<Value>> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT key_id,name,public_key,created_at,revoked_at,revoked_reason FROM author_keys WHERE owner_uuid=$1 ORDER BY created_at COLLATE \"C\",key_id COLLATE \"C\"",
+    )
+    .bind(owner_uuid)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(key_id, name, public_key, created_at, revoked_at, revoked_reason)| {
+                json!({
+                    "key_id":key_id,
+                    "name":name,
+                    "algorithm":ALGORITHM,
+                    "public_key":public_key,
+                    "created_at":created_at,
+                    "status":if revoked_at.is_some() {"revoked"} else {"active"},
+                    "revoked_at":revoked_at,
+                    "revoked_reason":revoked_reason,
+                })
+            },
+        )
+        .collect())
+}
+fn key_not_found() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "author_key_not_found",
+        "No author key with this ID belongs to your account.",
+        "List your keys with GET /v1/keys or silicon-apps keys list.",
+    )
+}
+async fn author_key(conn: &mut PgConnection, owner_uuid: &str, key_id: &str) -> Result<Value> {
+    author_keys(conn, owner_uuid)
+        .await?
+        .into_iter()
+        .find(|k| k["key_id"] == key_id)
+        .ok_or_else(key_not_found)
 }
 /// An active author key of this account, by ID.
-pub fn active_author_key(conn: &Connection, owner_uuid: &str, key_id: &str) -> Result<String> {
-    let row: Option<(String, Option<String>)> = conn
-        .query_row(
-            "SELECT public_key,revoked_at FROM author_keys WHERE key_id=?1 AND owner_uuid=?2",
-            params![key_id, owner_uuid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok();
+pub async fn active_author_key(
+    conn: &mut PgConnection,
+    owner_uuid: &str,
+    key_id: &str,
+) -> Result<String> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT public_key,revoked_at FROM author_keys WHERE key_id=$1 AND owner_uuid=$2",
+    )
+    .bind(key_id)
+    .bind(owner_uuid)
+    .fetch_optional(conn)
+    .await?;
     match row {
         Some((public, None)) => Ok(public),
         Some((_, Some(_))) => Err(invalid_author_signature(
@@ -561,14 +623,12 @@ pub async fn handle(
     use axum::{Json, http::Method, response::IntoResponse};
     let who = who.ok_or_else(ApiError::auth)?;
     if *method == Method::GET {
-        let store = s.store.lock().unwrap();
-        return Ok(
-            Json(json!({"items":author_keys(&store.connection, &who.uuid)?})).into_response(),
-        );
+        let items = author_keys(&mut *s.store.db().await?, &who.uuid).await?;
+        return Ok(Json(json!({"items":items})).into_response());
     }
     crate::auth::check_csrf(s, headers)?;
     let key = crate::idempotency_key(headers)?;
-    let _guard = s.mutation_gate.lock().await;
+    let mut gate = s.store.gate().await?;
     let fingerprint = format!(
         "{}:{}:{}",
         method.as_str(),
@@ -580,8 +640,7 @@ pub async fn handle(
     } else {
         StatusCode::OK
     };
-    let mut store = s.store.lock().unwrap();
-    if let Some(prior) = store.replay(&who.uuid, key, &fingerprint)? {
+    if let Some(prior) = Store::replay(&mut gate, &who.uuid, key, &fingerprint).await? {
         return Ok((status, [("Idempotent-Replayed", "true")], Json(prior)).into_response());
     }
     let body: Value = if raw.is_empty() {
@@ -593,23 +652,7 @@ pub async fn handle(
     let fields = body
         .as_object()
         .ok_or_else(|| ApiError::bad("Expected a JSON object."))?;
-    let not_found = || {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            "author_key_not_found",
-            "No author key with this ID belongs to your account.",
-            "List your keys with GET /v1/keys or silicon-apps keys list.",
-        )
-    };
-    let tx = store
-        .connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let one = |tx: &Connection, key_id: &str| -> Result<Value> {
-        author_keys(tx, &who.uuid)?
-            .into_iter()
-            .find(|k| k["key_id"] == key_id)
-            .ok_or_else(not_found)
-    };
+    let mut tx = gate.begin().await?;
     let response = match (method.as_str(), p) {
         ("POST", ["keys"]) => {
             for field in fields.keys() {
@@ -635,11 +678,11 @@ pub async fn handle(
             if name.chars().count() > 100 || name.contains(['\n', '\r']) {
                 return Err(ApiError::bad("name is one line of at most 100 characters."));
             }
-            let taken: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM author_keys WHERE key_id=?1)",
-                [&key_id],
-                |r| r.get(0),
-            )?;
+            let taken: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM author_keys WHERE key_id=$1)")
+                    .bind(&key_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
             if taken {
                 let mut error = ApiError::new(
                     StatusCode::CONFLICT,
@@ -650,21 +693,27 @@ pub async fn handle(
                 error.details = json!({"key_id":key_id});
                 return Err(error);
             }
-            let active: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM author_keys WHERE owner_uuid=?1 AND revoked_at IS NULL",
-                [&who.uuid],
-                |r| r.get(0),
-            )?;
+            let active: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM author_keys WHERE owner_uuid=$1 AND revoked_at IS NULL",
+            )
+            .bind(&who.uuid)
+            .fetch_one(&mut *tx)
+            .await?;
             if active >= 20 {
                 return Err(ApiError::conflict(
                     "An account can have 20 active author keys. Revoke one you no longer use.",
                 ));
             }
-            tx.execute(
-                "INSERT INTO author_keys(key_id,owner_uuid,owner_id,name,public_key,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-                params![key_id, who.uuid, who.id, name, public, now()],
-            )?;
-            json!({"key":one(&tx, &key_id)?})
+            sqlx::query("INSERT INTO author_keys(key_id,owner_uuid,owner_id,name,public_key,created_at) VALUES($1,$2,$3,$4,$5,$6)")
+                .bind(&key_id)
+                .bind(&who.uuid)
+                .bind(&who.id)
+                .bind(name)
+                .bind(public)
+                .bind(now())
+                .execute(&mut *tx)
+                .await?;
+            json!({"key":author_key(&mut tx, &who.uuid, &key_id).await?})
         }
         ("DELETE", ["keys", key_id]) => {
             for field in fields.keys() {
@@ -683,19 +732,19 @@ pub async fn handle(
             if reason.chars().count() > 500 {
                 return Err(ApiError::bad("reason is limited to 500 characters."));
             }
-            one(&tx, key_id)?;
-            tx.execute(
-                "UPDATE author_keys SET revoked_at=?1,revoked_reason=?2 WHERE key_id=?3 AND owner_uuid=?4 AND revoked_at IS NULL",
-                params![now(), reason, key_id, who.uuid],
-            )?;
-            json!({"key":one(&tx, key_id)?})
+            author_key(&mut tx, &who.uuid, key_id).await?;
+            sqlx::query("UPDATE author_keys SET revoked_at=$1,revoked_reason=$2 WHERE key_id=$3 AND owner_uuid=$4 AND revoked_at IS NULL")
+                .bind(now())
+                .bind(reason)
+                .bind(key_id)
+                .bind(&who.uuid)
+                .execute(&mut *tx)
+                .await?;
+            json!({"key":author_key(&mut tx, &who.uuid, key_id).await?})
         }
         _ => return Err(ApiError::missing()),
     };
-    tx.execute(
-        "INSERT INTO idempotency(actor,key,fingerprint,response,created_at) VALUES(?1,?2,?3,?4,?5)",
-        params![who.uuid, key, fingerprint, response.to_string(), now()],
-    )?;
-    tx.commit()?;
+    Store::remember_answer(&mut tx, &who.uuid, key, &fingerprint, &response).await?;
+    tx.commit().await?;
     Ok((status, [("Idempotent-Replayed", "false")], Json(response)).into_response())
 }

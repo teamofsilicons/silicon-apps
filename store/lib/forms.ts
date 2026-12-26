@@ -1,8 +1,8 @@
 /** Helpers for the store's own POST routes (sign-out): same-origin checks and safe return paths. */
 import type { NextRequest } from "next/server";
-import { siteOrigin } from "./config";
+import { appsUrl } from "./endpoints";
 
-/** The request's own origin as the browser saw it (Caddy keeps the Host header). */
+/** The request's own origin as the browser saw it (the host in front of this server keeps it). */
 function requestOrigin(request: NextRequest): string {
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
   const proto = request.headers.get("x-forwarded-proto") || request.nextUrl.protocol.replace(":", "");
@@ -12,7 +12,7 @@ function requestOrigin(request: NextRequest): string {
 /** A form post must come from this site: its Origin is ours, or (older browsers) Sec-Fetch-Site says same-origin. */
 export function sameOrigin(request: NextRequest): boolean {
   const origin = request.headers.get("origin");
-  if (origin) return origin === siteOrigin() || origin === requestOrigin(request);
+  if (origin) return origin === appsUrl() || origin === requestOrigin(request);
   return request.headers.get("sec-fetch-site") === "same-origin";
 }
 

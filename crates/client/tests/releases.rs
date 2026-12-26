@@ -3,40 +3,14 @@
 use serde_json::json;
 use silicon_apps_client::{Client, Config, LocalState, install, package, updater};
 use silicon_apps_server::{
-    AppState,
-    config::Config as ServerConfig,
     model::{Identity, InstallScriptInfo, Package, now},
     router,
     store::{Mutation, Prepared, hash},
 };
 use std::fs;
 
-fn server_config(dir: &std::path::Path) -> ServerConfig {
-    ServerConfig {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.to_owned(),
-        dev_auth: true,
-        organizations_url: None,
-        accounts_url: "http://127.0.0.1:1".into(),
-        accounts_app_secret: None,
-        accounts_service_token: None,
-        ting_url: None,
-        public_url: "http://127.0.0.1:4311".into(),
-        allowed_origins: vec!["http://127.0.0.1:4311".into()],
-        runner_url: None,
-        runner_token: None,
-        runner_targets: vec![],
-        mail_url: None,
-        mail_token: None,
-        import_accounts: false,
-        historical_app_ids: Default::default(),
-        rate_limit_reads_per_minute: 600,
-        rate_limit_writes_per_minute: 120,
-        rate_limit_streams: 10,
-        signing_keys: None,
-        revoked_signing_keys: vec![],
-    }
-}
+#[path = "../../server/tests/common/mod.rs"]
+mod common;
 fn archive(version: &str, script: &str, target: &str) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let script_name = if cfg!(windows) {
@@ -57,7 +31,7 @@ fn archive(version: &str, script: &str, target: &str) -> Vec<u8> {
 #[tokio::test]
 async fn signed_installs_show_scripts_and_leave_withdrawn_releases() {
     let dir = tempfile::tempdir().unwrap();
-    let state = AppState::new(server_config(dir.path())).unwrap();
+    let state = common::open_state(common::config(dir.path())).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = router(state.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
@@ -112,7 +86,7 @@ async fn signed_installs_show_scripts_and_leave_withdrawn_releases() {
         );
         for target in targets {
             let bytes = archive(version, script, target);
-            fs::write(dir.path().join("packages").join(hash(&bytes)), &bytes).unwrap();
+            common::save_package(&state, &bytes).await;
             let manifest = package::inspect_archive(&bytes).unwrap();
             let (info, _) = package::install_script(&bytes, &manifest, target)
                 .unwrap()
@@ -138,8 +112,6 @@ async fn signed_installs_show_scripts_and_leave_withdrawn_releases() {
             let body = json!({});
             state
                 .store
-                .lock()
-                .unwrap()
                 .mutate(Mutation {
                     method: "POST",
                     path: &format!("apps/fixture/packages/{target}"),
@@ -152,6 +124,7 @@ async fn signed_installs_show_scripts_and_leave_withdrawn_releases() {
                         ..Default::default()
                     },
                 })
+                .await
                 .unwrap();
         }
         let dev = alice

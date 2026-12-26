@@ -2,8 +2,8 @@
  * Next 16 proxy, run before every page and route of the store.
  *
  * - Old store addresses keep working: /store and /store?q= go to / and /search, /store/{app_id} to /apps/{app_id},
- *   /apps/apps to /apps/silicon-apps, /developer/* and /docs/* to the shared developer portal (Caddy answers those
- *   first in production; these are the same redirects for any other front).
+ *   /apps/apps to /apps/silicon-apps, /developer/* and /docs/* to the shared developer portal, and so does everything
+ *   on that portal's earlier host.
  * - A fresh CSP nonce per request, as on the developer site: script-src 'self' 'nonce-…' 'strict-dynamic'. Next puts
  *   the nonce on its own scripts; the root layout puts it on the theme boot script and the JSON-LD.
  *   No other inline script runs.
@@ -13,19 +13,23 @@
  *   would only send an empty document for script to fill in, and the store must work without script.
  * - No telemetry: the store sends no page view events, and its quick reads tell the API not to record them
  *   (X-Apps-Telemetry: off).
- * - Local work only: under `next dev`, or with STORE_DEV_API_PASSTHROUGH=1 (the e2e suite sets it on the standalone
- *   server), the API's own paths are forwarded to APPS_API_URL, standing in for Caddy: /v1/* (the SSE streams
- *   included), /health, /openapi.json and the API's /.well-known documents. In production Caddy sends those paths to
- *   the API before they reach the store, so production never sets it.
+ * - The four things a page needs from the API in the browser itself come through here, because they use the sign-in
+ *   cookie, which belongs to this address: app pictures and videos, live events, and the start and end of signing in.
+ *   The backend is told which visitor each request is for (lib/visitor.ts).
+ * - Installed programs know only this address and update themselves through it: every other /v1 path, /openapi.json and
+ *   the files under /.well-known (the signing keys) are passed on to the backend, and its answer comes back as it is.
+ *   They sign in with a token, so the browser's cookie never goes along: no other site can act for a signed-in visitor.
+ *   Every other /api path is a 404 that names the backend.
  */
 import { NextResponse, type NextRequest } from "next/server";
+import { appsBackendUrl, appsUrl, developersUrl, OLD_DEVELOPERS_HOST } from "./lib/endpoints";
+import { PAGES_KEY_HEADER, VISITOR_HEADER, visitorHeaders } from "./lib/visitor";
 
 const isDev = process.env.NODE_ENV === "development";
-const DEVELOPERS = () => (process.env.DEVELOPERS_URL?.trim() || "https://developers.teamofsilicons.com").replace(/\/+$/, "");
-const API = () => (process.env.APPS_API_URL?.trim() || "http://127.0.0.1:4310").replace(/\/+$/, "");
-/** Answered by the Apps API, never by the store (Caddy routes them in production). */
-const API_PATHS = /^\/(v1(\/.*)?|health|openapi\.json|\.well-known\/(agent|agent-card|silicon-apps-keys)\.json)$/;
-const passthrough = () => isDev || process.env.STORE_DEV_API_PASSTHROUGH === "1";
+/** What browsers read from the API through this site. /v1/auth/callback is the return address Silicon Accounts knows. */
+const BROWSER_PATH = /^(?:\/api(\/v1\/(?:events\/stream|auth\/login|apps\/[^/]+\/media\/[^/]+))|(\/v1\/auth\/callback))$/;
+/** What installed programs call at this address. /.well-known/security.txt is this site's own page. */
+const PROGRAM_PATH = /^\/(?:v1(?:\/|$)|openapi\.json$|\.well-known\/(?!security\.txt$))/;
 
 function contentSecurityPolicy(nonce: string): string {
   return [
@@ -77,13 +81,13 @@ function legacy(request: NextRequest): NextResponse | null {
       const section = tab && ["releases", "authors", "history"].includes(tab) ? tab : "publishing";
       params.delete("tab");
       const query = params.toString();
-      return NextResponse.redirect(`${DEVELOPERS()}/apps/${app[1]}/${section}${query ? `?${query}` : ""}`, 308);
+      return NextResponse.redirect(`${developersUrl()}/apps/${app[1]}/${section}${query ? `?${query}` : ""}`, 308);
     }
-    return NextResponse.redirect(`${DEVELOPERS()}/${rest}${search}`, 308);
+    return NextResponse.redirect(`${developersUrl()}/${rest}${search}`, 308);
   }
   if (pathname === "/docs" || pathname.startsWith("/docs/")) {
     const rest = pathname.replace(/^\/docs\/?/, "");
-    return NextResponse.redirect(`${DEVELOPERS()}/docs/apps${rest ? `/${rest}` : ""}${search}`, 308);
+    return NextResponse.redirect(`${developersUrl()}/docs/apps${rest ? `/${rest}` : ""}${search}`, 308);
   }
   return null;
 }
@@ -108,12 +112,10 @@ async function hidden(request: NextRequest): Promise<boolean> {
   const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "silicon-apps-store" };
   const session = request.cookies.get("apps_session")?.value;
   if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) headers.Cookie = `apps_session=${session}`;
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  if (forwarded && /^[0-9a-fA-F:.]{2,45}$/.test(forwarded)) headers["X-Forwarded-For"] = forwarded;
-  headers["X-Apps-Telemetry"] = "off";
+  Object.assign(headers, visitorHeaders(request.headers), { "X-Apps-Telemetry": "off" });
   try {
     const path = app ? `/v1/apps/${encodeURIComponent(id)}` : `/v1/authors/${encodeURIComponent(id)}?limit=1`;
-    const response = await fetch(`${API()}${path}`, { headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(5_000) });
+    const response = await fetch(`${appsBackendUrl()}${path}`, { headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(5_000) });
     await response.body?.cancel();
     return response.status === 404;
   } catch {
@@ -124,8 +126,26 @@ async function hidden(request: NextRequest): Promise<boolean> {
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  if (passthrough() && API_PATHS.test(pathname)) {
-    return NextResponse.rewrite(new URL(`${API()}${pathname}${search}`));
+  if (request.headers.get("host") === OLD_DEVELOPERS_HOST) {
+    return (pathname.startsWith("/developer") && legacy(request)) || NextResponse.redirect(`${developersUrl()}${pathname}${search}`, 308);
+  }
+
+  const browserPath = BROWSER_PATH.exec(pathname);
+  if (browserPath && (request.method === "GET" || request.method === "HEAD")) {
+    const headers = new Headers(request.headers);
+    // Only this server may say who a request is for, and a browser's sign-in is its cookie.
+    for (const name of [PAGES_KEY_HEADER, VISITOR_HEADER, "Authorization"]) headers.delete(name);
+    for (const [name, value] of Object.entries(visitorHeaders(request.headers))) headers.set(name, value);
+    return NextResponse.rewrite(new URL(`${appsBackendUrl()}${browserPath[1] ?? browserPath[2]}${search}`), { request: { headers } });
+  }
+  if (PROGRAM_PATH.test(pathname)) {
+    const headers = new Headers(request.headers);
+    for (const name of [PAGES_KEY_HEADER, VISITOR_HEADER, "Cookie"]) headers.delete(name);
+    for (const [name, value] of Object.entries(visitorHeaders(request.headers))) headers.set(name, value);
+    return NextResponse.rewrite(new URL(`${appsBackendUrl()}${pathname}${search}`), { request: { headers } });
+  }
+  if (/^\/api(\/|$)/.test(pathname)) {
+    return NextResponse.json({ error: { code: "not_found", message: `The Silicon Apps API is at ${appsBackendUrl()}.`, hint: "Update silicon-apps, or call that address." } }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
   const moved = legacy(request);
@@ -147,18 +167,24 @@ export async function proxy(request: NextRequest) {
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (appsUrl().startsWith("https://")) response.headers.set("Strict-Transport-Security", "max-age=31536000");
   return response;
 }
 
 export const config = {
   matcher: [
     {
-      // Static files set their own headers; everything else (pages, route handlers, the API passthrough) comes here.
+      // Static files set their own headers; every page and route handler comes here.
       source: "/((?!_next/static|_next/image|fonts/|favicon\\.ico|icon|apple-touch-icon|og\\.png).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
         { type: "header", key: "purpose", value: "prefetch" },
       ],
     },
+    // Always, a browser's prefetch included.
+    "/v1/:path*",
+    "/.well-known/:path*",
+    "/openapi.json",
+    "/api/:path*",
   ],
 };

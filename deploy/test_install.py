@@ -1,6 +1,5 @@
 """Failure-path tests; never invoke real systemd, AWS, Docker or host installation."""
 import base64
-import email.message
 import hashlib
 import importlib.util
 import io
@@ -52,7 +51,7 @@ class InstallerTests(unittest.TestCase):
         self.root = Path(self.temporary.name).resolve()
 
     def bundle(self, links=None, manifest_links=None, contents=None):
-        contents = contents or {'bin/apps-server': b'candidate executable', 'web/install.sh': b'installer'}
+        contents = contents or {'bin/apps-server': b'candidate executable', 'deploy/install.py': b'installer'}
         links = links or {}
         manifest = json.dumps({'revision': REVISION, 'files': {
             name: hashlib.sha256(data).hexdigest() for name, data in contents.items()},
@@ -124,11 +123,11 @@ class InstallerTests(unittest.TestCase):
             release = installer.prepare_release(archive, digest, REVISION, self.root / 'install')
         finally:
             os.umask(old)
-        for name in ('', 'bin', 'web'):
+        for name in ('', 'bin', 'deploy'):
             self.assertEqual(stat.S_IMODE((release / name).stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE((release / 'bin/apps-server').stat().st_mode), 0o755)
         self.assertEqual(installer.prepare_release(archive, digest, REVISION, self.root / 'install'), release)
-        (release / 'web/install.sh').write_bytes(b'tampered')
+        (release / 'deploy/install.py').write_bytes(b'tampered')
         with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
             installer.prepare_release(archive, digest, REVISION, self.root / 'install')
 
@@ -141,7 +140,7 @@ class InstallerTests(unittest.TestCase):
     def test_untracked_nested_manifest_is_rejected(self):
         archive, digest = self.bundle()
         release = installer.prepare_release(archive, digest, REVISION, self.root / 'install')
-        (release / 'web/build.json').write_text('{}')
+        (release / 'deploy/build.json').write_text('{}')
         with self.assertRaisesRegex(ValueError, 'inventory'):
             installer.prepare_release(archive, digest, REVISION, self.root / 'install')
 
@@ -298,92 +297,24 @@ class SigningKeyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'has no APPS_SIGNING_KEYS'):
             installer.check_signing_keys({})
 
-    def test_api_secret_requires_the_store_origin(self):
+    def test_api_secret_requires_the_key_shared_with_the_store(self):
         secret = {'APPS_ACCOUNTS_APP_SECRET': 's', 'APPS_ACCOUNTS_SERVICE_TOKEN': 't', 'APPS_RUNNER_URL': 'http://w',
                   'APPS_DEV_AUTH': '0', 'APPS_SIGNING_KEYS': 'test-2026:' + SEED,
-                  'APPS_ALLOWED_ORIGINS': 'https://developers.teamofsilicons.com'}
+                  'SILICON_APPS_BACKEND_URL': 'https://backend.apps.example.com'}
         with patch.dict(installer.PINNED_SIGNING_KEYS, {'test-2026': PUBLIC}, clear=True):
-            with self.assertRaisesRegex(ValueError, 'APPS_ALLOWED_ORIGINS'):
-                installer.check_api_secret(secret)
-            secret['APPS_ALLOWED_ORIGINS'] = 'https://apps.teamofsilicons.com/, https://developers.teamofsilicons.com'
+            for value in (None, '', 'short-key', 'k' * 31 + ' '):
+                with self.assertRaisesRegex(ValueError, 'SILICON_APPS_PAGES_KEY') as caught:
+                    installer.check_api_secret(secret if value is None else dict(secret, SILICON_APPS_PAGES_KEY=value))
+                self.assertNotIn('short-key', str(caught.exception))
+            secret['SILICON_APPS_PAGES_KEY'] = 'k' * 32
             self.assertEqual(installer.check_api_secret(secret), 'test-2026')
             with self.assertRaisesRegex(ValueError, 'APPS_DEV_AUTH'):
                 installer.check_api_secret(dict(secret, APPS_DEV_AUTH='1'))
-
-
-class Page(io.BytesIO):
-    def __init__(self, body, status=200, content_type='text/html; charset=utf-8'):
-        super().__init__(body)
-        self.status = status
-        self.headers = email.message.Message()
-        self.headers['Content-Type'] = content_type
-
-
-HOME = b'<!DOCTYPE html><html><head><title>Silicon Apps: apps for Carbons and Silicons</title></head><body><main>Find an app</main></body></html>'
-
-
-class StoreTests(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.release = Path(self.temporary.name) / 'releases' / REVISION
-        (self.release / 'deploy').mkdir(parents=True)
-        unit = Path(__file__).with_name('silicon-apps-store.service')
-        (self.release / 'deploy' / unit.name).write_text(unit.read_text())
-        self.commands = []
-
-    def fake_run(self, active=True):
-        def fake(command, **kwargs):
-            self.commands.append(command)
-            if command[:2] == ['systemctl', 'is-active']:
-                return subprocess.CompletedProcess(command, 0 if active else 3)
-            return subprocess.CompletedProcess(command, 0)
-        return patch.object(installer.subprocess, 'run', side_effect=fake)
-
-    def test_store_renders_only_server_rendered_html(self):
-        opener = unittest.mock.Mock()
-        for page, expected in [(Page(HOME), True), (Page(b'<html><body><div id="root"></div></body></html>'), False),
-                               (Page(HOME, content_type='application/json'), False), (Page(HOME, status=203), False)]:
-            opener.open.return_value = page
-            self.assertEqual(installer.store_renders(opener, 4320), expected)
-        request = opener.open.call_args[0][0]
-        self.assertEqual(request.full_url, 'http://127.0.0.1:4320/')
-        # The store does not count a monitor as a page view.
-        self.assertRegex(request.get_header('User-agent'), 'monitor|python')
-
-    def test_store_readiness_waits_for_the_page(self):
-        with patch.object(installer.urllib.request, 'build_opener') as build, self.fake_run(), patch.object(installer.time, 'sleep'):
-            build.return_value.open.side_effect = [ConnectionRefusedError(), Page(b'<html>Loading</html>'), Page(HOME)]
-            installer.wait_ready('silicon-apps-store', 'store', timeout=5)
-        self.assertEqual(build.return_value.open.call_count, 3)
-
-    def test_preflight_runs_the_candidate_with_the_unit_sandbox_and_always_stops_it(self):
-        with self.fake_run(), patch.object(installer, 'store_renders', side_effect=[False, True]), patch.object(installer.time, 'sleep'):
-            installer.preflight_store(self.release)
-        launch = next(c for c in self.commands if c[0] == 'systemd-run')
-        properties = [launch[i + 1] for i, value in enumerate(launch) if value == '-p']
-        self.assertIn('User=silicon-apps-store', properties)
-        self.assertIn('ProtectSystem=strict', properties)
-        self.assertIn('NoNewPrivileges=true', properties)
-        self.assertIn('WorkingDirectory=%s/store' % self.release, properties)
-        self.assertIn('Environment=APPS_API_URL=http://127.0.0.1:4310', properties)
-        # The spare port is set after the unit's own PORT, so it wins.
-        self.assertGreater(properties.index('Environment=PORT=4321'), properties.index('Environment=PORT=4320'))
-        self.assertFalse([p for p in properties if p.split('=')[0] in ('ExecStart', 'Restart', 'RestartSec')])
-        self.assertFalse([p for p in properties if '/opt/silicon-apps/current' in p])
-        self.assertEqual(launch[launch.index('--') + 1:], [str(self.release / 'node/bin/node'), str(self.release / 'store/server.js')])
-        self.assertEqual(self.commands[-1], ['systemctl', 'stop', 'silicon-apps-store-preflight'])
-
-    def test_preflight_failure_changes_nothing_and_stops_the_candidate(self):
-        with self.fake_run(active=False), patch.object(installer.time, 'sleep'):
-            with self.assertRaisesRegex(RuntimeError, 'exited before it rendered'):
-                installer.preflight_store(self.release)
-        self.assertEqual(self.commands[-1], ['systemctl', 'stop', 'silicon-apps-store-preflight'])
-        with self.fake_run(), patch.object(installer, 'store_renders', return_value=False), patch.object(installer.time, 'sleep'), \
-                patch.object(installer.time, 'monotonic', side_effect=[0, 0, 0, 100]):
-            with self.assertRaisesRegex(RuntimeError, 'did not render'):
-                installer.preflight_store(self.release, timeout=5)
-        self.assertEqual(self.commands[-1], ['systemctl', 'stop', 'silicon-apps-store-preflight'])
+            with self.assertRaisesRegex(ValueError, 'SILICON_APPS_BACKEND_URL'):
+                installer.check_api_secret(dict(secret, SILICON_APPS_BACKEND_URL=''))
+            for old, new in installer.RENAMED_SETTINGS.items():
+                with self.assertRaisesRegex(ValueError, f'{old} is now {new}'):
+                    installer.check_api_secret(dict(secret, **{old: 'https://apps.example.com'}))
 
 
 class MainTests(unittest.TestCase):
@@ -400,15 +331,15 @@ class MainTests(unittest.TestCase):
         (self.state / 'silicon-apps/apps.sqlite').write_bytes(b'catalog')
         self.release = self.root / 'releases' / REVISION
         (self.release / 'deploy').mkdir(parents=True)
-        for name in ('Caddyfile', 'silicon-apps-api.service', 'silicon-apps-store.service'):
+        for name in ('Caddyfile', 'silicon-apps-api.service'):
             (self.release / 'deploy' / name).write_text(Path(__file__).with_name(name).read_text())
         self.secret = {'APPS_ACCOUNTS_APP_SECRET': 'app', 'APPS_ACCOUNTS_SERVICE_TOKEN': 'service',
                        'APPS_RUNNER_URL': 'http://worker:4312', 'APPS_RUNNER_TOKEN': 'r' * 40, 'APPS_DEV_AUTH': '0',
-                       'APPS_ALLOWED_ORIGINS': 'https://apps.teamofsilicons.com,https://developers.teamofsilicons.com',
-                       'APPS_SIGNING_KEYS': 'test-2026:' + SEED}
+                       'SILICON_APPS_PAGES_KEY': 'k' * 40, 'APPS_SIGNING_KEYS': 'test-2026:' + SEED,
+                       'SILICON_APPS_BACKEND_URL': 'https://backend.apps.example.com'}
         self.events = []
         self.states = {'silicon-apps-api': ('enabled', True), 'caddy': ('enabled', True),
-                       'silicon-apps-backup.timer': ('enabled', True), 'silicon-apps-store': ('disabled', False)}
+                       'silicon-apps-backup.timer': ('enabled', True)}
         self.fail_prefix = None
         self.backup_state = 'inactive'
 
@@ -440,7 +371,15 @@ class MainTests(unittest.TestCase):
                 self.states[name] = ('enabled' if action == 'enable' else 'disabled', self.states.get(name, ('', False))[1])
         return subprocess.CompletedProcess(command, 0)
 
-    def install(self, store_ready=None, secret_version=None, secret_stages=None):
+    def old_store(self):
+        """The host as a release from before the move leaves it: the store running under its own unit."""
+        unit = self.etc / 'systemd/system/silicon-apps-store.service'
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text('[Service]\nUser=silicon-apps-store\n')
+        self.states['silicon-apps-store'] = ('enabled', True)
+        return unit
+
+    def install(self, api_ready=None, secret_version=None, secret_stages=None):
         record = lambda name: (lambda *args, **kwargs: self.events.append(name + ' ' + ' '.join(str(a) for a in args)))
         argv = ['install.py', '--archive', 'release.tar.gz', '--sha256', '0' * 64, '--revision', REVISION, '--role', 'api',
                 '--secret', 'arn:aws:secretsmanager:us-east-2:1:secret:apps', '--bucket', 'apps-artifacts']
@@ -451,11 +390,11 @@ class MainTests(unittest.TestCase):
         self.secret_capture = unittest.mock.Mock(return_value=json.dumps(response))
         def ready(service, role, timeout=60):
             self.events.append('ready ' + service)
-            if service == 'silicon-apps-store' and store_ready:
-                store_ready()
+            if api_ready:
+                api_ready()
         with patch.multiple(installer, ROOT=self.root, ETC=self.etc, STATE=self.state,
                             account=record('account'), directory=record('directory'),
-                            preflight_store=record('preflight'), verify_signing=record('signing'),
+                            verify_signing=record('signing'),
                             wait_ready=ready, prepare_release=unittest.mock.Mock(return_value=self.release),
                             capture=self.secret_capture), \
                 patch.dict(installer.PINNED_SIGNING_KEYS, {'test-2026': PUBLIC}, clear=True), \
@@ -482,21 +421,35 @@ class MainTests(unittest.TestCase):
 
     def test_cutover_order(self):
         self.install()
-        order = ['preflight', 'systemctl stop silicon-apps-backup.timer', 'systemctl disable silicon-apps-backup.timer',
+        order = [str(self.release / 'bin/caddy') + ' validate', 'systemctl stop silicon-apps-backup.timer', 'systemctl disable silicon-apps-backup.timer',
                  'systemctl show silicon-apps-backup.service', 'systemctl stop caddy', 'systemctl disable caddy', 'systemctl stop silicon-apps-api',
                  'systemctl disable silicon-apps-api', 'python3 ' + str(self.release / 'deploy/backup.py'),
                  'systemctl daemon-reload', 'systemctl start silicon-apps-api', 'ready silicon-apps-api', 'signing test-2026',
-                 'systemctl start silicon-apps-store', 'ready silicon-apps-store',
-                 'systemctl enable silicon-apps-api silicon-apps-store caddy silicon-apps-backup.timer',
+                 'systemctl enable silicon-apps-api caddy silicon-apps-backup.timer',
                  'systemctl restart caddy silicon-apps-backup.timer']
         self.assertEqual([self.position(p) for p in order], sorted(self.position(p) for p in order))
-        self.assertLess(self.position('account silicon-apps-store'), self.position('preflight'))
         self.assertEqual((self.root / 'current').resolve(), self.release)
-        unit = (self.etc / 'systemd/system/silicon-apps-store.service').read_text()
-        self.assertIn('User=silicon-apps-store', unit)
+        self.assertFalse(any('silicon-apps-store' in e for e in self.events))
         self.assertIn('APPS_SIGNING_KEYS=', (self.etc / 'silicon-apps/api.env').read_text())
         self.assertEqual(json.loads((self.root / 'deployment.json').read_text())['revision'], REVISION)
         self.assertFalse((self.root / 'cutover-recovery.json').exists())
+
+    def test_an_upgrade_retires_the_store_that_used_to_run_here(self):
+        unit = self.old_store()
+        self.install()
+        self.assertFalse(unit.exists())
+        self.assertEqual(self.states['silicon-apps-store'], ('disabled', False))
+        self.assertLess(self.position('systemctl stop caddy'), self.position('systemctl stop silicon-apps-store'))
+        self.assertLess(self.position('systemctl stop silicon-apps-store'), self.position('systemctl start silicon-apps-api'))
+        self.assertFalse(any(e.startswith(('systemctl start silicon-apps-store', 'account silicon-apps-store')) for e in self.events))
+
+    def test_a_failed_backup_brings_the_old_store_back(self):
+        unit = self.old_store()
+        self.fail_prefix = 'python3 ' + str(self.release / 'deploy/backup.py')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.install()
+        self.assertTrue(unit.exists())
+        self.assertEqual(self.states['silicon-apps-store'], ('enabled', True))
 
     def assert_recovery_fenced(self):
         self.assertEqual((self.root / 'current').resolve(), self.release)
@@ -506,14 +459,16 @@ class MainTests(unittest.TestCase):
         self.assertEqual(receipt['phase'],'operator-recovery-required')
         self.assertEqual(receipt['previous_release'],str(self.previous))
         self.assertNotIn('APPS_RUNNER_TOKEN',json.dumps(receipt))
-        for unit in ('silicon-apps-api','silicon-apps-store','caddy'):
+        for unit in ('silicon-apps-api','caddy'):
             self.assertEqual(self.states[unit],('disabled',False))
         self.assertNotIn('systemctl start silicon-apps-api', self.events[self.position('systemctl start silicon-apps-api')+1:])
 
-    def test_store_failure_after_candidate_start_fences_without_old_restart(self):
-        def fail(): raise RuntimeError('silicon-apps-store readiness timed out')
-        with self.assertRaisesRegex(RuntimeError, 'readiness'): self.install(store_ready=fail)
+    def test_readiness_failure_after_candidate_start_fences_without_old_restart(self):
+        def fail(): raise RuntimeError('silicon-apps-api readiness timed out')
+        self.old_store()
+        with self.assertRaisesRegex(RuntimeError, 'readiness'): self.install(api_ready=fail)
         self.assert_recovery_fenced()
+        self.assertEqual(self.states['silicon-apps-store'], ('disabled', False))
         self.assertNotIn('systemctl restart caddy silicon-apps-backup.timer', self.events)
 
     def test_reviewed_secret_version_is_pinned_and_must_still_be_current(self):
@@ -522,11 +477,11 @@ class MainTests(unittest.TestCase):
         command = self.secret_capture.call_args.args[0]
         self.assertEqual(command[command.index('--version-id') + 1], version)
 
-    def test_retired_secret_version_fails_before_preflight(self):
+    def test_retired_secret_version_fails_before_any_change(self):
         version = '954b17a2-0ab1-4c19-af2a-3eb3a46fc66d'
         with self.assertRaisesRegex(ValueError, 'no longer current'):
             self.install(secret_version=version, secret_stages=['AWSPREVIOUS'])
-        self.assertFalse(any(e.startswith('preflight') or e.startswith('systemctl stop') for e in self.events))
+        self.assertFalse(any(e.startswith('systemctl stop') for e in self.events))
 
     def test_active_scheduled_backup_refuses_before_stopping_public_ingress(self):
         self.backup_state='active'
@@ -563,7 +518,6 @@ class MainTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'needs recovery'):self.install()
         self.assertEqual((self.root / 'current').resolve(),self.previous)
         self.assertFalse(any(e.startswith('systemctl stop') for e in self.events))
-        self.assertFalse(any(e.startswith('preflight') for e in self.events))
 
 
 LINUX_TARGETS = {'linux-x86_64', 'linux-i686', 'linux-aarch64', 'linux-armv7hf'}

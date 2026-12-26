@@ -4,7 +4,7 @@ mod common;
 use axum::{body::Body, http::Request};
 use common::*;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, router};
+use silicon_apps_server::router;
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -19,7 +19,7 @@ fn kinds(page: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn events_are_appended_with_their_change_and_never_on_failure() {
-    let (_dir, state, app) = fresh();
+    let (_dir, state, app) = fresh().await;
     let (status, _) = call(
         &app,
         "POST",
@@ -47,7 +47,7 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
     assert_eq!(created["actor_uuid"], "alice");
     assert!(created["seq"].as_i64().unwrap() > 0);
     // The event carries the same ID as the history entry written with it.
-    let history = state.store.lock().unwrap().app("log-app").unwrap().history;
+    let history = state.store.app("log-app").await.unwrap().history;
     assert_eq!(created["id"], history[0].id);
 
     // A refused change leaves no event.
@@ -99,21 +99,17 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
     assert_eq!(kinds(&page.body), ["app.created", "app.details_changed"]);
 
     // The log is append-only, enforced by the database.
-    let store = state.store.lock().unwrap();
-    assert!(
-        store
-            .connection
-            .execute("UPDATE events SET type='x'", [])
-            .is_err()
-    );
-    assert!(store.connection.execute("DELETE FROM events", []).is_err());
+    let store = &state.store;
+    for change in ["UPDATE events SET type='x'", "DELETE FROM events"] {
+        assert!(sqlx::query(change).execute(&store.pool).await.is_err());
+    }
 }
 
 #[tokio::test]
 async fn app_feeds_are_for_authors_and_reject_unknown_types() {
-    let (_dir, state, app) = fresh();
-    seed_app(&state, "alice", "open-app", &[], "linux-x86_64", true);
-    seed_app(&state, "alice", "draft-app", &[], "linux-x86_64", false);
+    let (_dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "open-app", &[], "linux-x86_64", true).await;
+    seed_app(&state, "alice", "draft-app", &[], "linux-x86_64", false).await;
     for (path, token, status, code) in [
         (
             "/v1/apps/open-app/events",
@@ -174,8 +170,9 @@ async fn app_feeds_are_for_authors_and_reject_unknown_types() {
 
 #[tokio::test]
 async fn app_stream_delivers_live_events_resumes_and_filters() {
-    let (_dir, state, _app) = fresh();
-    let (_package, release) = seed_app(&state, "alice", "live-app", &[], "linux-x86_64", true);
+    let (_dir, state, _app) = fresh().await;
+    let (_package, release) =
+        seed_app(&state, "alice", "live-app", &[], "linux-x86_64", true).await;
     let (base, task) = serve(state.clone()).await;
     let mut stream = Sse::open(
         &base,
@@ -267,9 +264,10 @@ async fn app_stream_delivers_live_events_resumes_and_filters() {
 
 #[tokio::test]
 async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps() {
-    let (_dir, state, app) = fresh();
-    let (package, release) = seed_app(&state, "alice", "shared-app", &[], "linux-x86_64", true);
-    seed_app(&state, "alice", "other-app", &[], "linux-x86_64", true);
+    let (_dir, state, app) = fresh().await;
+    let (package, release) =
+        seed_app(&state, "alice", "shared-app", &[], "linux-x86_64", true).await;
+    seed_app(&state, "alice", "other-app", &[], "linux-x86_64", true).await;
     // Bob installs shared-app only.
     let r = send(
         &app,
@@ -289,7 +287,7 @@ async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps()
         ("other-app", "other-promote"),
         ("shared-app", "shared-promote"),
     ] {
-        let release_id = state.store.lock().unwrap().app(app_id).unwrap().releases[0]
+        let release_id = state.store.app(app_id).await.unwrap().releases[0]
             .id
             .clone();
         let (status, _) = call(
@@ -385,7 +383,7 @@ async fn package_validation_progress_is_streamed_step_by_step() {
         cfg.runner_url = Some(runner);
         cfg.runner_token = Some("runner-token-runner-token-runner-token".into());
         cfg.runner_targets = vec!["linux-x86_64".into()];
-        let state = AppState::new(cfg).unwrap();
+        let state = open_state(cfg).await;
         let app = router(state.clone());
         let (status, _) = call(
             &app,

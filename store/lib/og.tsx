@@ -3,15 +3,16 @@
  * (public/og.png): BDO Grotesk on warm paper, the app's logo, name and description, and the command that installs it.
  *
  * Only public data is drawn. Logos are used only when they are data: images or this store's own API media read
- * through APPS_API_URL (never an arbitrary remote URL, so this server fetches nothing it was not built for).
+ * from its backend (never an arbitrary remote URL, so this server fetches nothing it was not built for).
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { HEXAGONS } from "@/components/site/brand";
-import { appsApiUrl } from "./config";
-import { formatCount, formatRating, monogramOf, operatingSystems, truncate } from "./format";
+import { appsBackendUrl } from "./endpoints";
+import { formatCount, formatRating, monogramOf, operatingSystems, safeImage, truncate } from "./format";
 import type { App } from "./types";
+import { visitorHeaders } from "./visitor";
 
 const fonts = (async () => {
   const dir = join(process.cwd(), "assets", "og");
@@ -40,14 +41,14 @@ function Mark({ size }: { size: number }) {
   );
 }
 
-/** A logo this server may draw: a data: image, or the store's own API media read through APPS_API_URL. */
+/** A logo this server may draw: a data: image, or the store's own media, read from its backend. */
 async function logoSource(logo: string): Promise<string | null> {
   const value = logo.trim();
   if (/^data:image\/(png|jpe?g|svg\+xml);base64,/i.test(value) && value.length < 1_500_000) return value;
-  const media = /^(?:https:\/\/apps\.teamofsilicons\.com)?(\/v1\/apps\/[a-z0-9_-]{1,64}\/media\/[a-f0-9]{64})$/.exec(value);
+  const media = /^\/api(\/v1\/apps\/[a-z0-9_-]{1,64}\/media\/[a-f0-9]{64})$/.exec(safeImage(value) ?? "");
   if (!media) return null;
   try {
-    const response = await fetch(`${appsApiUrl()}${media[1]}`, { cache: "no-store", signal: AbortSignal.timeout(4_000) });
+    const response = await fetch(`${appsBackendUrl()}${media[1]}`, { headers: visitorHeaders(new Headers()), cache: "no-store", signal: AbortSignal.timeout(4_000) });
     const type = (response.headers.get("content-type") || "").split(";")[0].trim();
     if (!response.ok || !/^image\/(png|jpeg)$/.test(type)) return null;
     const bytes = Buffer.from(await response.arrayBuffer());
