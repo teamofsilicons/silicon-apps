@@ -338,17 +338,18 @@ async fn a_reader_never_skips_events_that_are_written_in_parallel() {
     let reader = async {
         let (mut after, mut seen) = (0, vec![]);
         for _ in 0..2000 {
+            // Asked before the page, so the last page has everything.
+            let all: i64 = one(
+                &first.store,
+                "SELECT COUNT(*) FROM events WHERE id LIKE 'parallel-%'",
+            )
+            .await;
             let path = format!("/v1/apps/log-app/events?after={after}&limit=7");
             let page = read(&app, &path, Some(ALICE)).await.body;
             for event in page["items"].as_array().unwrap() {
                 seen.push(event["seq"].as_i64().unwrap());
             }
             after = page["next_after"].as_i64().unwrap();
-            let all: i64 = one(
-                &first.store,
-                "SELECT COUNT(*) FROM events WHERE id LIKE 'parallel-%'",
-            )
-            .await;
             if all == WRITERS as i64 && page["has_more"] == false {
                 return seen;
             }

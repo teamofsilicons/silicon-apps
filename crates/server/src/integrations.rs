@@ -658,7 +658,7 @@ async fn import_when_possible(s: Shared) {
         pause = (pause * 2).min(Duration::from_secs(300));
     }
 }
-/// Rows one copy sends before it lets others have a turn.
+/// Rows one copy sends before it looks at its other work.
 const OUTBOX_BATCH: usize = 25;
 /// How long a copy may take to send one row before another one tries.
 const OUTBOX_HOLD_MS: i64 = 5 * 60 * 1000;
@@ -740,7 +740,8 @@ async fn send_waiting(s: &Shared) -> Result<Duration> {
             }
         }
     }
-    Ok(OUTBOX_RETRY)
+    // There may be more. A row that failed is not due before OUTBOX_RETRY.
+    Ok(Duration::ZERO)
 }
 async fn deliver(s: &Shared, id: &str, kind: &str, body: &Value) -> Result<()> {
     // Silicon Apps records no telemetry. Rows an older release queued with
