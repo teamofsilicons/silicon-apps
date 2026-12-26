@@ -104,11 +104,9 @@ pub fn save(state: &LocalState, config: &Config, tokens: TokenResponse) -> Resul
     state.initialize()?;
     let saved = SavedSession {
         app_id: crate::APP_ID.into(),
-        // The answer to a repeated renewal can be older than its `expires_in` says.
-        expires_at: tokens.access_token_expires_at.map_or_else(
-            || chrono::Utc::now().timestamp() + tokens.expires_in as i64,
-            |at| at.unix_timestamp(),
-        ),
+        // Relative, so that a wrong clock here doesn't matter. In the answer to a repeated renewal
+        // it is what is left, down to 0.
+        expires_at: chrono::Utc::now().timestamp() + tokens.expires_in as i64,
         tokens,
         server: service_scope(&config.server)?,
         accounts_url: service_scope(&config.accounts_url)?,
@@ -118,7 +116,10 @@ pub fn save(state: &LocalState, config: &Config, tokens: TokenResponse) -> Resul
     write(state, &saved)
 }
 fn write(state: &LocalState, session: &SavedSession) -> Result<()> {
-    state::atomic_json(&state.root.join("session.json"), session)
+    let mut session = session.clone();
+    session.server = endpoints::to_saved(&session.server);
+    session.accounts_url = endpoints::to_saved(&session.accounts_url);
+    state::atomic_json(&state.root.join("session.json"), &session)
 }
 
 /// Scope credentials to the complete service URL (origin and optional tenant path).
@@ -253,15 +254,18 @@ pub async fn logout(state: &LocalState, config: &Config, client: &Client) -> Res
             .as_ref()
             .unwrap_or(&session.tokens.access_token)
             .expose();
-        client
-            .request(
-                "POST",
-                &["v1", "auth", "logout"],
-                &[],
-                Some(json!({"token":token})),
-                None,
-            )
-            .await?;
+        // A sign-in that has ended has nothing left to revoke.
+        if !session.ended {
+            client
+                .request(
+                    "POST",
+                    &["v1", "auth", "logout"],
+                    &[],
+                    Some(json!({"token":token})),
+                    None,
+                )
+                .await?;
+        }
         std::fs::remove_file(state.root.join("session.json"))?;
     }
     Ok(())

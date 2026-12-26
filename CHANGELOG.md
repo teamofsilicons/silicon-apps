@@ -1,11 +1,5 @@
 # Changelog
 
-## Next
-
-- A sign-in that Silicon Accounts no longer renews doesn't stop updates any more. The updater, `search`, `install` and other
-  commands go on without it and say that a new `silicon-apps login` is needed.
-- A renewal whose answer got lost is sent again under the same name, so it no longer ends the sign-in.
-
 ## CLI and client 0.4.2, package library 0.2.4
 
 - Calls the services at their own addresses, `backend.apps.teamofsilicons.com` and `backend.accounts.teamofsilicons.com`.
@@ -14,6 +8,12 @@
   `server` and `accounts` are `apps-backend-url` and `accounts-backend-url`, and the variables `APPS_URL` and `ACCOUNTS_URL` are
   `SILICON_APPS_BACKEND_URL` and `SILICON_ACCOUNTS_BACKEND_URL`. Updaters and installers released before still work.
 - The updater asks once for all installed apps, and waits longer after each failed update, up to 6 hours.
+- A sign-in that Silicon Accounts no longer renews doesn't stop updates any more. The updater, `search`, `install` and other
+  commands go on without it and say that a new `silicon-apps login` is needed.
+- A renewal whose answer got lost is sent again under the same name. With a server that passes the name on, it no longer ends
+  the sign-in.
+- Two versions can use the same home folder: saved sign-ins, installs and settings keep the earlier spelling of the official
+  addresses, which every version understands.
 - `silicon-accounts-client` 0.10.0 from crates.io.
 
 ## CLI and client 0.4.1, package library 0.2.3

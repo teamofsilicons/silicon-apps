@@ -181,7 +181,7 @@ async fn a_renewal_without_an_answer_is_sent_again_under_the_same_name() {
         // The repeated answer, already expired: its successor is renewed under a new name.
         (
             StatusCode::OK,
-            json!({"access_token":"old","refresh_token":"middle","expires_in":1800,"access_token_expires_at":"2020-01-01T00:00:00Z"}),
+            json!({"access_token":"old","refresh_token":"middle","expires_in":0}),
         ),
         (
             StatusCode::OK,
@@ -241,6 +241,9 @@ async fn a_refused_renewal_ends_the_sign_in_and_is_never_sent_again() {
     let status = auth::status(&local, &client, false).await.unwrap();
     assert_eq!(status["authenticated"], false);
     assert!(status["sign_in"].as_str().unwrap().contains("has ended"));
+    // Signing out works too, and has nothing left to ask the server.
+    auth::logout(&local, &config, &client).await.unwrap();
+    assert!(auth::read(&local).unwrap().is_none());
     // A new sign-in starts afresh.
     auth::save(&local, &config, tokens(3600)).unwrap();
     auth::authenticated_client(&local, &config, None)
