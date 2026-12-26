@@ -243,13 +243,18 @@ pub async fn run_with_overrides(
         if let Some(url) = accounts_url {
             config.accounts_url = url.to_owned();
         }
-        let result = match auth::authenticated_client(
-            state,
-            &config,
-            std::env::var("APPS_TOKEN").ok(),
-        )
-        .await
-        {
+        let mut client =
+            auth::authenticated_client(state, &config, std::env::var("APPS_TOKEN").ok()).await;
+        // An ended sign-in only stops what needs an account, never the updates of public apps.
+        let ended = client
+            .as_ref()
+            .err()
+            .filter(|error| error.is::<auth::SignInEnded>())
+            .map(|error| error.to_string());
+        if ended.is_some() {
+            client = Client::new(&config.server, None);
+        }
+        let result = match client {
             Ok(client) => check(&client, state, &config, None, !once).await,
             Err(error) => Err(error),
         };
@@ -258,12 +263,15 @@ pub async fn run_with_overrides(
         } else {
             unanswered.saturating_add(1)
         };
-        let value = match result {
+        let mut value = match result {
             Ok(value) => json!({"at":chrono::Utc::now().to_rfc3339(),"result":value}),
             Err(error) => {
                 json!({"at":chrono::Utc::now().to_rfc3339(),"error":format!("{error:#}")})
             }
         };
+        if let Some(ended) = ended {
+            value["sign_in"] = json!(ended);
+        }
         state::atomic_json(&state.root.join("updater.json"), &value)?;
         if !once && stop.exists() {
             return Ok(json!({"status":"stopped"}));

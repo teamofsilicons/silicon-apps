@@ -908,12 +908,24 @@ async fn execute(cli: &Cli) -> Result<Value> {
             }
     );
     let token = std::env::var("APPS_TOKEN").ok();
+    let mut ended = false;
     let client = if local {
         Client::new(&config.server, None)?
     } else {
-        auth::authenticated_client(&state, &config, token.clone()).await?
+        match auth::authenticated_client(&state, &config, token.clone()).await {
+            // What everybody may see needs no account. The server refuses the rest.
+            Err(error) if error.is::<auth::SignInEnded>() => {
+                ended = true;
+                if !cli.json {
+                    eprintln!("{error}");
+                }
+                Client::new(&config.server, None)?
+            }
+            client => client?,
+        }
     };
     if !local
+        && !ended
         && (token.is_some() || auth::read(&state)?.is_some())
         && let Ok(target) = package::current_target()
     {

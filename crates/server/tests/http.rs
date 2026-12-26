@@ -1187,6 +1187,57 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
 }
 
 #[tokio::test]
+async fn a_program_can_repeat_a_renewal_under_the_same_name() {
+    use axum::{Form, http::HeaderMap, routing::post};
+    use std::sync::{Arc, Mutex};
+    let names = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let observed = names.clone();
+    let provider = Router::new().route(
+        "/v1/oauth/token",
+        post(
+            move |headers: HeaderMap,
+                  Form(form): Form<std::collections::HashMap<String, String>>| {
+                let observed = observed.clone();
+                async move {
+                    assert_eq!(form["refresh_token"], "sar_old");
+                    observed.lock().unwrap().push(
+                        headers
+                            .get("idempotency-key")
+                            .map(|name| name.to_str().unwrap().to_owned()),
+                    );
+                    Json(json!({"access_token":"new","refresh_token":"sar_next","expires_in":1800}))
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.accounts_url = issuer;
+    cfg.accounts_app_secret = Some("sa_app_test_program_refresh".into());
+    let app = router(open_state(cfg).await);
+    for name in [Some("renewal-1"), Some("renewal-1"), None] {
+        let answer = send(
+            &app,
+            "POST",
+            "/v1/auth/refresh",
+            None,
+            Some(json!({"refresh_token":"sar_old"})),
+            name,
+            &[],
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body["refresh_token"], "sar_next");
+    }
+    let first = Some("renewal-1".to_owned());
+    assert_eq!(*names.lock().unwrap(), [first.clone(), first, None]);
+    task.abort();
+}
+
+#[tokio::test]
 async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
     use axum::{Form, http::HeaderMap, routing::post};
     use std::sync::{Arc, Mutex};

@@ -1,5 +1,5 @@
 //! Silicon Accounts authentication through the official current Rust client.
-use crate::{Client, Config, LocalState, endpoints, state};
+use crate::{ApiError, Client, Config, LocalState, endpoints, state};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,7 +15,26 @@ pub struct SavedSession {
     pub server: String,
     #[serde(default)]
     pub accounts_url: String,
+    /// Names the renewal that is under way. Saved before the renewal is sent and sent again with
+    /// it when its answer got lost: Accounts then gives the same answer. Without a name it takes
+    /// the second try for a stolen token and ends the sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_key: Option<String>,
+    /// Accounts refused to renew this sign-in. Nothing is sent again; only a new sign-in helps.
+    #[serde(default)]
+    pub ended: bool,
 }
+/// The saved sign-in can't be renewed any more. What needs no account still works without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignInEnded;
+impl std::fmt::Display for SignInEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Your Silicon Apps sign-in has ended. Run `silicon-apps login` to sign in again.",
+        )
+    }
+}
+impl std::error::Error for SignInEnded {}
 pub fn accounts(config: &Config) -> Result<AccountsClient> {
     Ok(AccountsClient::builder()
         .base_url(&config.accounts_url)
@@ -85,12 +104,21 @@ pub fn save(state: &LocalState, config: &Config, tokens: TokenResponse) -> Resul
     state.initialize()?;
     let saved = SavedSession {
         app_id: crate::APP_ID.into(),
-        expires_at: chrono::Utc::now().timestamp() + tokens.expires_in as i64,
+        // The answer to a repeated renewal can be older than its `expires_in` says.
+        expires_at: tokens.access_token_expires_at.map_or_else(
+            || chrono::Utc::now().timestamp() + tokens.expires_in as i64,
+            |at| at.unix_timestamp(),
+        ),
         tokens,
         server: service_scope(&config.server)?,
         accounts_url: service_scope(&config.accounts_url)?,
+        refresh_key: None,
+        ended: false,
     };
-    state::atomic_json(&state.root.join("session.json"), &saved)
+    write(state, &saved)
+}
+fn write(state: &LocalState, session: &SavedSession) -> Result<()> {
+    state::atomic_json(&state.root.join("session.json"), session)
 }
 
 /// Scope credentials to the complete service URL (origin and optional tenant path).
@@ -127,6 +155,8 @@ pub fn read(state: &LocalState) -> Result<Option<SavedSession>> {
     Ok(session)
 }
 /// Serialize rotating refresh-token use across the updater and interactive CLI.
+///
+/// Fails with [`SignInEnded`] once Accounts has refused to renew the saved sign-in.
 pub async fn authenticated_client(
     state: &LocalState,
     config: &Config,
@@ -140,33 +170,71 @@ pub async fn authenticated_client(
         return Ok(base);
     }
     let _lock = state.lock("auth")?;
-    let Some(session) = read(state)? else {
-        return Ok(base);
-    };
-    check_scope(&session, config)?;
-    if session.app_id == crate::APP_ID && session.expires_at > chrono::Utc::now().timestamp() + 30 {
-        return Ok(base.authenticated(Some(session.tokens.access_token.expose().into())));
+    // The answer to a repeated renewal can have expired already; its successor is renewed once more.
+    for _ in 0..3 {
+        let Some(mut session) = read(state)? else {
+            return Ok(base);
+        };
+        check_scope(&session, config)?;
+        if session.ended {
+            return Err(SignInEnded.into());
+        }
+        if session.app_id == crate::APP_ID
+            && session.expires_at > chrono::Utc::now().timestamp() + 30
+        {
+            return Ok(base.authenticated(Some(session.tokens.access_token.expose().into())));
+        }
+        let Some(refresh) = &session.tokens.refresh_token else {
+            bail!("Apps sign-in expired and has no refresh token. Run `silicon-apps login` again.");
+        };
+        let refresh = refresh.expose().to_owned();
+        let key = match &session.refresh_key {
+            Some(key) => key.clone(),
+            None => {
+                let key = uuid::Uuid::new_v4().to_string();
+                session.refresh_key = Some(key.clone());
+                write(state, &session)?;
+                key
+            }
+        };
+        let answer = base
+            .request(
+                "POST",
+                &["v1", "auth", "refresh"],
+                &[],
+                Some(json!({"refresh_token":refresh})),
+                Some(&key),
+            )
+            .await;
+        match answer {
+            Ok(value) => save(state, config, serde_json::from_value(value)?)?,
+            // 400 is about this sign-in. Every other failure (401 is about the Apps server's own
+            // secret) can pass, so the sign-in stays and the same renewal is sent again later.
+            Err(error)
+                if error
+                    .downcast_ref::<ApiError>()
+                    .is_some_and(|error| error.status == 400) =>
+            {
+                session.ended = true;
+                write(state, &session)?;
+                return Err(SignInEnded.into());
+            }
+            Err(error) => return Err(error),
+        }
     }
-    let Some(refresh) = session.tokens.refresh_token else {
-        bail!("Apps sign-in expired and has no refresh token. Run `silicon-apps login` again.");
-    };
-    let value = base
-        .request(
-            "POST",
-            &["v1", "auth", "refresh"],
-            &[],
-            Some(json!({"refresh_token":refresh.expose()})),
-            None,
-        )
-        .await?;
-    let tokens: TokenResponse = serde_json::from_value(value)?;
-    let token = tokens.access_token.expose().to_owned();
-    save(state, config, tokens)?;
-    Ok(base.authenticated(Some(token)))
+    bail!("Silicon Accounts returned an expired sign-in. Try again in a moment.")
 }
 pub async fn status(state: &LocalState, client: &Client, explicit_token: bool) -> Result<Value> {
-    if !explicit_token && read(state)?.is_none() {
-        return Ok(json!({"app_id":crate::APP_ID,"authenticated":false}));
+    if !explicit_token {
+        let session = read(state)?;
+        if session.as_ref().is_some_and(|session| session.ended) {
+            return Ok(
+                json!({"app_id":crate::APP_ID,"authenticated":false,"sign_in":SignInEnded.to_string()}),
+            );
+        }
+        if session.is_none() {
+            return Ok(json!({"app_id":crate::APP_ID,"authenticated":false}));
+        }
     }
     let account = client.me().await?;
     Ok(json!({"app_id":crate::APP_ID,"authenticated":true,"account":account}))
