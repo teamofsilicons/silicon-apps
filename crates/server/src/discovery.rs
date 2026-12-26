@@ -121,7 +121,12 @@ pub async fn negotiate(State(s): State<Shared>, mut request: Request, next: Next
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
-    let key = ClientKey::from_request(request.headers(), peer, s.config.pages_key.as_deref());
+    let key = ClientKey::from_request(
+        request.headers(),
+        peer,
+        s.config.pages_key.as_deref(),
+        &s.config.trusted_proxy_networks,
+    );
     let decision = if request.uri().path() == "/health" {
         None
     } else {

@@ -4,16 +4,22 @@
 //! loopback peer without `X-Forwarded-For` come from a trusted local caller,
 //! such as the store's own server, and are not limited. A website server on
 //! another host proves itself with the key it shares with this service, and
-//! then names the visitor it is asking for, or none for its own reads.
+//! then names the visitor it is asking for, or none for its own reads. Behind
+//! a load balancer the visitor is the one that `X-Forwarded-For` names, but only
+//! when the request comes from one of the `TRUSTED_PROXY_NETWORKS`.
 
-use crate::{error::ApiError, store::hash};
+use crate::{
+    error::{ApiError, Result},
+    store::hash,
+};
 use axum::http::{HeaderMap, StatusCode};
+use ipnet::IpNet;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{
     collections::BTreeSet,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
@@ -23,6 +29,59 @@ pub const WINDOW_SECONDS: u64 = 60;
 pub const PAGES_KEY_HEADER: &str = "X-Apps-Pages-Key";
 pub const VISITOR_HEADER: &str = "X-Apps-Visitor";
 
+/// The networks of our own load balancers. Only they may say who they ask for.
+#[derive(Clone, Debug, Default)]
+pub struct ProxyNetworks(Vec<IpNet>);
+impl ProxyNetworks {
+    /// `TRUSTED_PROXY_NETWORKS`: networks such as `10.0.0.0/16`, separated by commas.
+    pub fn parse(raw: &str) -> Result<Self> {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|network| !network.is_empty())
+            .map(|network| match network.parse::<IpNet>() {
+                Ok(IpNet::V6(v6)) if v6.addr().to_ipv4_mapped().is_some() => {
+                    Err(ApiError::bad(format!(
+                        "TRUSTED_PROXY_NETWORKS: write `{network}` as an IPv4 network."
+                    )))
+                }
+                Ok(network) => Ok(network),
+                Err(_) => Err(ApiError::bad(format!(
+                    "TRUSTED_PROXY_NETWORKS: `{network}` is not a network such as 10.0.0.0/16 or fd00::/8."
+                ))),
+            })
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+    fn contain(&self, address: IpAddr) -> bool {
+        self.0.iter().any(|network| network.contains(&address))
+    }
+    /// Who really asks. Every proxy adds the address it was called from at the
+    /// end, so the header is read backwards, up to the first address that is
+    /// not one of ours. What stands before it can be made up and is not read.
+    fn visitor(&self, headers: &HeaderMap, peer: IpAddr) -> IpAddr {
+        let peer = peer.to_canonical();
+        if !self.contain(peer) {
+            return peer;
+        }
+        let lines: Vec<_> = headers.get_all("X-Forwarded-For").iter().collect();
+        let addresses = lines
+            .iter()
+            .rev()
+            .flat_map(|line| line.as_bytes().rsplit(|byte| *byte == b','));
+        for address in addresses {
+            let address = std::str::from_utf8(address)
+                .ok()
+                .and_then(|text| text.trim().parse::<IpAddr>().ok());
+            match address.map(|address| address.to_canonical()) {
+                Some(address) if self.contain(address) => {}
+                Some(address) => return address,
+                None => return peer,
+            }
+        }
+        peer
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ClientKey(pub Option<String>);
 impl ClientKey {
@@ -30,6 +89,7 @@ impl ClientKey {
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
         pages_key: Option<&str>,
+        proxies: &ProxyNetworks,
     ) -> Self {
         let digest = |kind: &str, value: &str| {
             Some(format!(
@@ -78,7 +138,7 @@ impl ClientKey {
             .map(str::to_owned);
         match peer {
             Some(peer) if peer.ip().is_loopback() => forwarded.map(|ip| format!("ip:{ip}")).into(),
-            Some(peer) => Self(Some(format!("ip:{}", peer.ip()))),
+            Some(peer) => Self(Some(format!("ip:{}", proxies.visitor(headers, peer.ip())))),
             None => Self(Some(format!(
                 "ip:{}",
                 forwarded.unwrap_or_else(|| "unknown".into())
@@ -234,7 +294,7 @@ impl Limiter {
         })
     }
     /// Count an open event stream for the client until the guard drops.
-    pub async fn open_stream(&self, key: &ClientKey) -> Result<StreamGuard, ApiError> {
+    pub async fn open_stream(&self, key: &ClientKey) -> Result<StreamGuard> {
         let Some(key) = &key.0 else {
             return Ok(StreamGuard(None));
         };
