@@ -1366,7 +1366,7 @@ async fn report_with_a_png_screenshot_mails_a_private_link() {
     .await;
     assert_eq!(status, 200, "{body}");
     let id = body["id"].as_str().unwrap();
-    let mail = report_outbox(&state);
+    let mail = report_outbox(&state).await;
     assert_eq!(mail.len(), 1);
     let mail = &mail[0];
     let url = mail["screenshot"]["url"].as_str().unwrap();
@@ -1440,7 +1440,7 @@ async fn only_a_signed_in_caller_may_attach_a_screenshot() {
     )
     .await;
     assert_eq!(status, 401, "{body}");
-    assert!(report_outbox(&state).is_empty());
+    assert!(report_outbox(&state).await.is_empty());
     let (status, body) = call(
         &app,
         "POST",
@@ -1458,7 +1458,7 @@ async fn report_without_a_screenshot_still_queues_mail() {
     let (status, body) = report(&app, json!({"message":"Search is slow."}), "report-plain").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "queued");
-    let mail = report_outbox(&state);
+    let mail = report_outbox(&state).await;
     assert_eq!(mail[0]["message"], "Search is slow.");
     assert!(mail[0].get("screenshot").is_none());
     let (status, body) = report(
@@ -1552,6 +1552,6 @@ async fn report_screenshots_and_unknown_fields_are_refused_with_400() {
         body.to_string().contains("Unknown field `severity`"),
         "{body}"
     );
-    assert!(report_outbox(&state).is_empty());
+    assert!(report_outbox(&state).await.is_empty());
     assert!(state.store.catalog().await.unwrap().reports.is_empty());
 }

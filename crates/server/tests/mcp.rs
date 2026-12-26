@@ -33,7 +33,7 @@ async fn write(
     value
 }
 
-async fn mails(state: &Shared) -> u32 {
+async fn mails(state: &Shared) -> i64 {
     one(
         &state.store,
         "SELECT count(*) FROM outbox WHERE kind='mail.friendliness'",
