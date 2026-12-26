@@ -7,7 +7,7 @@ image="${1:-}"
 [ -n "$image" ] || { echo "Say which image: bash deploy/pods/test.sh IMAGE" >&2; exit 2; }
 docker image inspect "$image" >/dev/null || { echo "FAIL there is no image $image" >&2; exit 1; }
 failed=0
-for part in two-copies.sh api-test/run.sh; do
+for part in api-test/run.sh two-copies.sh; do
   echo "== $part"
   if [ ! -f "$part" ]; then echo "FAIL $part is missing"; failed=1
   elif bash "$part" "$image"; then echo "PASS $part"

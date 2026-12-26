@@ -71,13 +71,13 @@ jobs:
       - run: cargo fmt --all -- --check
       # Every part runs, whatever failed before, so that one run shows all faults.
       - if: ${{ !cancelled() }}
-        run: scripts/with-postgres.sh scripts/with-files.sh cargo test --workspace --locked --no-fail-fast
+        run: deploy/pods/say-why.sh scripts/with-postgres.sh scripts/with-files.sh cargo test --workspace --locked --no-fail-fast
       - if: ${{ !cancelled() }}
-        run: docker build -t silicon-apps-move-data --target move-data .
+        run: deploy/pods/say-why.sh docker build -t silicon-apps-move-data --target move-data .
       - if: ${{ !cancelled() }}
         name: Build the server image
-        run: docker build -t silicon-apps .
+        run: deploy/pods/say-why.sh docker build -t silicon-apps .
       - if: ${{ !cancelled() }}
-        run: bash deploy/pods/test.sh silicon-apps
+        run: deploy/pods/say-why.sh bash deploy/pods/test.sh silicon-apps
       - if: ${{ !cancelled() }}
-        run: bash deploy/pods/old-to-new.sh silicon-apps silicon-apps-move-data
+        run: deploy/pods/say-why.sh bash deploy/pods/old-to-new.sh silicon-apps silicon-apps-move-data
