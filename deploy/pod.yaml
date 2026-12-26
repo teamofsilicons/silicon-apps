@@ -64,7 +64,7 @@ optional:
   - APPS_RATE_LIMIT_WRITES_PER_MINUTE
   - APPS_RATE_LIMIT_STREAMS
 calls: [accounts, organizations, ting]
-size: { cpu: 100m, memory: 256Mi, memory_limit: 1Gi, tmp: 64Mi }
+size: { cpu: 100m, memory: 256Mi, memory_limit: 1Gi, tmp: 1280Mi }   # tmp: a package is unpacked there to check it, up to 1 GB in 20,000 files
 scale: { min: 1, max: 6, cpu_percent: 70 }
 max_request_mb: 180
 max_request_seconds: 180   # the package checker may take up to 100 seconds

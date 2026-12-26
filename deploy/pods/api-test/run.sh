@@ -102,7 +102,9 @@ settings=(
 main=(-e APPS_IMPORT_ACCOUNTS=1 -e APPS_RATE_LIMIT_READS_PER_MINUTE=0 -e APPS_RATE_LIMIT_WRITES_PER_MINUTE=0 -e APPS_RATE_LIMIT_STREAMS=0)
 small=(-e APPS_IMPORT_ACCOUNTS=0 -e APPS_RATE_LIMIT_READS_PER_MINUTE=6 -e APPS_RATE_LIMIT_WRITES_PER_MINUTE=3 -e APPS_RATE_LIMIT_STREAMS=2
   -e "TRUSTED_PROXY_NETWORKS=$tester/32")
-closed=(--read-only --tmpfs /tmp:size=2200m --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --memory 1g)
+tmp="$(sed -n 's/^size:.* tmp: \([0-9]*\)Mi .*/\1/p' "$root/deploy/pod.yaml")"  # as much as a real pod gets
+[ -n "$tmp" ] || { echo "FAIL deploy/pod.yaml does not say how large /tmp is"; exit "$bad"; }
+closed=(--read-only --tmpfs "/tmp:size=${tmp}m" --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --memory 1g)
 
 pod() { # pod NAME starts what holds the network of one copy
   box "$1-net" --network "$run" --network-alias "$1" --add-host "inside.example.com:10.0.0.1" -v "$PWD:/test:ro" "$python" python /test/pod.py neighbours 8090 8091 8092
