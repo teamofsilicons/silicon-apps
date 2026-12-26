@@ -1,1 +1,11 @@
-{ "$schema": "https://openapi.vercel.sh/vercel.json", "regions": ["cle1"] }
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": [
+    "cle1"
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "next/pods": false
+    }
+  }
+}
