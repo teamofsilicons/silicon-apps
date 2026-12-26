@@ -1,21 +1,42 @@
+//! The records of the store: one catalog document, and the tables beside it.
+//!
+//! Functions that end in `_on` use the connection they are given. A request
+//! that holds the [`Gate`] uses only these: waiting for a second connection
+//! while others wait for the gate could stop a whole copy. The others borrow a
+//! connection for a moment.
 use crate::{
+    database::Gate,
     error::{ApiError, Result},
     model::*,
+    moved_links,
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use silicon_publishing_policy::{Permission, ResourceKind, ResourcePolicy};
-use std::{collections::BTreeMap, path::Path};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, pool::PoolConnection};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 pub struct Store {
     pub reviewers: std::collections::BTreeSet<String>,
-    pub connection: Connection,
-    /// Bumped after every commit that appends events; streams and the
-    /// webhook worker wait on it.
+    pub pool: PgPool,
+    /// The newest catalog this copy has read, with its revision.
+    known: Mutex<Option<Loaded>>,
+    /// Changes on this copy wait here before they wait for other copies.
+    changes: Arc<tokio::sync::Mutex<()>>,
+    /// Bumped after every commit that appends events, on any copy; streams and
+    /// the webhook worker wait on it.
     pub events: tokio::sync::watch::Sender<u64>,
     /// Signs every new release's packages before the catalog is saved.
-    pub signer: Option<std::sync::Arc<crate::signing::Keyring>>,
+    pub signer: Option<Arc<crate::signing::Keyring>>,
+}
+/// A catalog as it was saved, and the revision a change to it must still find.
+#[derive(Clone)]
+pub struct Loaded {
+    pub revision: i64,
+    pub catalog: Arc<Catalog>,
 }
 /// Orders accepted by `GET /v1/apps?sort=`.
 pub const SORTS: [&str; 6] = [
@@ -25,15 +46,6 @@ pub const SORTS: [&str; 6] = [
     "name",
     "updated",
     "newest",
-];
-const MIGRATIONS: [&str; 7] = [
-    include_str!("../../../migrations/001_catalog.sql"),
-    include_str!("../../../migrations/002_events.sql"),
-    include_str!("../../../migrations/003_signing.sql"),
-    include_str!("../../../migrations/004_account_uuid_backfill.sql"),
-    include_str!("../../../migrations/005_retired_identity_events.sql"),
-    include_str!("../../../migrations/006_user_storage.sql"),
-    include_str!("../../../migrations/007_report_screenshots.sql"),
 ];
 #[derive(Default)]
 pub struct Prepared {
@@ -218,88 +230,117 @@ fn invite_matches(i: &Invite, w: &Identity) -> bool {
 pub fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
+fn invalid_catalog() -> ApiError {
+    ApiError::unavailable("Catalog storage is invalid; restore from backup.")
+}
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
-        if let Some(p) = path.parent() {
-            std::fs::create_dir_all(p)
-                .map_err(|_| ApiError::unavailable("Cannot create database directory."))?;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(path)
-                .map_err(|_| ApiError::unavailable("Cannot create the database file securely."))?;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|_| ApiError::unavailable("Cannot secure the database file."))?;
-        }
-        let c = Connection::open(path)?;
-        c.pragma_update(None, "journal_mode", "WAL")?;
-        c.busy_timeout(std::time::Duration::from_secs(10))?;
-        Self::migrate(c)
-    }
-    pub fn memory() -> Result<Self> {
-        Self::migrate(Connection::open_in_memory()?)
-    }
-    fn migrate(c: Connection) -> Result<Self> {
-        for migration in MIGRATIONS {
-            c.execute_batch(migration)?;
-        }
-        Ok(Self {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
             reviewers: Default::default(),
-            connection: c,
+            pool,
+            known: Mutex::new(None),
+            changes: Default::default(),
             events: tokio::sync::watch::channel(0).0,
             signer: None,
-        })
+        }
+    }
+    /// A connection for a moment. Give it back before waiting for anything else.
+    pub async fn db(&self) -> Result<PoolConnection<Postgres>> {
+        Ok(self.pool.acquire().await?)
+    }
+    /// The right to change things, over all copies.
+    pub async fn gate(&self) -> Result<Gate> {
+        Gate::enter(&self.pool, &self.changes).await
     }
     /// Retired subjects can never authenticate, including before Accounts cache expiry.
-    pub fn account_uuid_retired(&self, uuid: &str) -> Result<bool> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT 1 FROM account_uuid_migrations WHERE old_uuid=?1",
-                [uuid],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+    pub async fn account_uuid_retired(&self, uuid: &str) -> Result<bool> {
+        Self::account_uuid_retired_on(&mut *self.db().await?, uuid).await
+    }
+    pub async fn account_uuid_retired_on(conn: &mut PgConnection, uuid: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM account_uuid_migrations WHERE old_uuid=$1)",
+        )
+        .bind(uuid)
+        .fetch_one(conn)
+        .await?)
     }
     pub fn notify_events(&self) {
         self.events.send_modify(|n| *n = n.wrapping_add(1));
     }
     /// Save a changed catalog and append the history entries it gained since
-    /// `marks` to the event log, in the caller's transaction.
-    pub fn save_catalog(
-        tx: &Connection,
+    /// `marks` to the event log, in the caller's transaction. Fails when the
+    /// catalog is no longer at `revision`, so no other change is ever lost.
+    pub async fn save_catalog(
+        tx: &mut PgConnection,
         c: &Catalog,
+        revision: i64,
         marks: &BTreeMap<String, usize>,
     ) -> Result<usize> {
-        tx.execute(
-            "UPDATE catalog SET document=?1 WHERE id=1",
-            [serde_json::to_string(c).unwrap()],
-        )?;
-        crate::events::append(tx, c, &crate::events::new_since(c, marks))
+        Self::save_document(tx, c, revision).await?;
+        crate::events::append(tx, c, &crate::events::new_since(c, marks)).await
     }
-    pub fn catalog(&self) -> Result<Catalog> {
-        let raw: String =
-            self.connection
-                .query_row("SELECT document FROM catalog WHERE id=1", [], |r| r.get(0))?;
-        serde_json::from_str(&raw)
-            .map_err(|_| ApiError::unavailable("Catalog storage is invalid; restore from backup."))
+    /// The same without events.
+    pub async fn save_document(tx: &mut PgConnection, c: &Catalog, revision: i64) -> Result<()> {
+        let saved = sqlx::query(
+            "UPDATE catalog SET document=$1,revision=revision+1 WHERE id=1 AND revision=$2",
+        )
+        .bind(serde_json::to_string(c).unwrap())
+        .bind(revision)
+        .execute(tx)
+        .await?;
+        if saved.rows_affected() != 1 {
+            return Err(ApiError::unavailable(
+                "Somebody else changed the catalog at the same moment. Nothing was saved.",
+            ));
+        }
+        Ok(())
+    }
+    pub async fn catalog(&self) -> Result<Arc<Catalog>> {
+        Ok(self.load().await?.catalog)
+    }
+    pub async fn load(&self) -> Result<Loaded> {
+        self.load_on(&mut *self.db().await?).await
+    }
+    /// The catalog as it is now. The document is read again only when its
+    /// revision is new. Never call this after saving a catalog in the same
+    /// transaction: what is not committed must not be remembered.
+    pub async fn load_on(&self, conn: &mut PgConnection) -> Result<Loaded> {
+        let revision: i64 = sqlx::query_scalar("SELECT revision FROM catalog WHERE id=1")
+            .fetch_one(&mut *conn)
+            .await?;
+        if let Some(known) = self.known.lock().unwrap().as_ref()
+            && known.revision == revision
+        {
+            return Ok(known.clone());
+        }
+        let (revision, document): (i64, String) =
+            sqlx::query_as("SELECT revision,document FROM catalog WHERE id=1")
+                .fetch_one(conn)
+                .await?;
+        let loaded = Loaded {
+            revision,
+            catalog: Arc::new(serde_json::from_str(&document).map_err(|_| invalid_catalog())?),
+        };
+        let mut known = self.known.lock().unwrap();
+        if known.as_ref().is_none_or(|k| k.revision < revision) {
+            *known = Some(loaded.clone());
+        }
+        Ok(loaded)
+    }
+    /// The catalog for a change: nobody else can save it until this
+    /// transaction ends.
+    pub async fn load_to_change(&self, tx: &mut PgConnection) -> Result<Loaded> {
+        sqlx::query("SELECT 1 FROM catalog WHERE id=1 FOR UPDATE")
+            .execute(&mut *tx)
+            .await?;
+        self.load_on(tx).await
     }
     /// One-time correction of the platform's own ID, never a public rename API.
-    pub fn migrate_silicon_apps_id(&mut self) -> Result<bool> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let raw: String =
-            tx.query_row("SELECT document FROM catalog WHERE id=1", [], |r| r.get(0))?;
-        let mut catalog: Catalog = serde_json::from_str(&raw)
-            .map_err(|_| ApiError::unavailable("Catalog storage is invalid."))?;
+    pub async fn migrate_silicon_apps_id(&self) -> Result<bool> {
+        let mut gate = self.gate().await?;
+        let mut tx = gate.begin().await?;
+        let loaded = self.load_to_change(&mut tx).await?;
+        let mut catalog = (*loaded.catalog).clone();
         let Some(old) = catalog.apps.get("apps") else {
             return Ok(false);
         };
@@ -329,29 +370,44 @@ impl Store {
                 invite.app_id = APP_ID.into();
             }
         }
-        tx.execute(
-            "UPDATE catalog SET document=?1 WHERE id=1",
-            [serde_json::to_string(&catalog).unwrap()],
-        )?;
+        Self::save_document(&mut tx, &catalog, loaded.revision).await?;
         let migrated = catalog.apps[APP_ID].history.last().unwrap();
         crate::events::append(
-            &tx,
+            &mut tx,
             &catalog,
             &[crate::events::NewEvent::from_history(APP_ID, migrated)],
-        )?;
-        tx.execute(
-            "UPDATE pending_secrets SET app_id=?1 WHERE app_id='apps'",
-            [APP_ID],
-        )?;
-        tx.execute("UPDATE outbox SET body=json_set(body,'$.app_id',?1) WHERE delivered_at IS NULL AND json_extract(body,'$.app_id')='apps'", [APP_ID])?;
+        )
+        .await?;
+        sqlx::query("UPDATE pending_secrets SET app_id=$1 WHERE app_id='apps'")
+            .bind(APP_ID)
+            .execute(&mut *tx)
+            .await?;
+        let waiting: Vec<(String, String)> =
+            sqlx::query_as("SELECT id,body FROM outbox WHERE delivered_at IS NULL")
+                .fetch_all(&mut *tx)
+                .await?;
+        for (id, body) in waiting {
+            let Ok(mut body) = serde_json::from_str::<Value>(&body) else {
+                continue;
+            };
+            if body["app_id"] == "apps" {
+                body["app_id"] = json!(APP_ID);
+                sqlx::query("UPDATE outbox SET body=$1 WHERE id=$2")
+                    .bind(body.to_string())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         // Reuse rotating refresh tokens to obtain the new audience before any
         // browser access token from the old identity is presented again.
-        tx.execute("UPDATE sessions SET expires_at=0", [])?;
-        tx.commit()?;
+        sqlx::query("UPDATE sessions SET expires_at=0")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(true)
     }
-    pub fn authorize_invitation(&self, id: &str, who: &Identity) -> Result<()> {
-        let catalog = self.catalog()?;
+    pub fn authorize_invitation(catalog: &Catalog, id: &str, who: &Identity) -> Result<()> {
         let invite = catalog
             .invites
             .iter()
@@ -366,26 +422,31 @@ impl Store {
         }
         Ok(())
     }
-    pub fn app(&self, id: &str) -> Result<App> {
-        self.catalog()?
+    pub async fn app(&self, id: &str) -> Result<App> {
+        self.app_on(&mut *self.db().await?, id).await
+    }
+    pub async fn app_on(&self, conn: &mut PgConnection, id: &str) -> Result<App> {
+        self.load_on(conn)
+            .await?
+            .catalog
             .apps
-            .remove(id)
+            .get(id)
+            .cloned()
             .ok_or_else(ApiError::missing)
     }
-    pub fn pending_secret(
-        &self,
+    pub async fn pending_secret(
+        conn: &mut PgConnection,
         actor: &str,
         key: &str,
         fingerprint: &str,
     ) -> Result<Option<String>> {
-        let row: Option<(String, String)> = self
-            .connection
-            .query_row(
-                "SELECT fingerprint,secret FROM pending_secrets WHERE actor=?1 AND key=?2",
-                params![actor, key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT fingerprint,secret FROM pending_secrets WHERE actor=$1 AND key=$2",
+        )
+        .bind(actor)
+        .bind(key)
+        .fetch_optional(conn)
+        .await?;
         match row {
             Some((fp, secret)) if fp == fingerprint => Ok(Some(secret)),
             Some(_) => Err(ApiError::conflict(
@@ -394,36 +455,70 @@ impl Store {
             None => Ok(None),
         }
     }
-    pub fn reserve_secret(
-        &self,
+    /// Whether an app is being registered with Accounts right now.
+    pub async fn secret_reserved(conn: &mut PgConnection, app_id: &str) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pending_secrets WHERE app_id=$1)")
+                .bind(app_id)
+                .fetch_one(conn)
+                .await?,
+        )
+    }
+    pub async fn reserve_secret(
+        conn: &mut PgConnection,
         actor: &str,
         key: &str,
         fingerprint: &str,
         app_id: &str,
         secret: &str,
     ) -> Result<()> {
-        let occupied: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_secrets WHERE app_id=?1)",
-            [app_id],
-            |r| r.get(0),
-        )?;
-        if occupied {
+        if Self::secret_reserved(conn, app_id).await? {
             return Err(ApiError::conflict(
                 "An Accounts operation for this app is pending. Retry the original request with its original idempotency key.",
             ));
         }
-        self.connection.execute("INSERT INTO pending_secrets(actor,key,fingerprint,app_id,secret,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![actor,key,fingerprint,app_id,secret,now()])?;
+        sqlx::query("INSERT INTO pending_secrets(actor,key,fingerprint,app_id,secret,created_at) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(actor)
+            .bind(key)
+            .bind(fingerprint)
+            .bind(app_id)
+            .bind(secret)
+            .bind(now())
+            .execute(conn)
+            .await?;
         Ok(())
     }
-    pub fn replay(&self, actor: &str, key: &str, fingerprint: &str) -> Result<Option<Value>> {
-        let prior: Option<(String, String)> = self
-            .connection
-            .query_row(
-                "SELECT fingerprint,response FROM idempotency WHERE actor=?1 AND key=?2",
-                params![actor, key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+    /// Keep the answer to a change, for a retry with the same idempotency key.
+    pub async fn remember_answer(
+        tx: &mut PgConnection,
+        actor: &str,
+        key: &str,
+        fingerprint: &str,
+        response: &Value,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO idempotency(actor,key,fingerprint,response,created_at) VALUES($1,$2,$3,$4,$5)")
+            .bind(actor)
+            .bind(key)
+            .bind(fingerprint)
+            .bind(response.to_string())
+            .bind(now())
+            .execute(tx)
+            .await?;
+        Ok(())
+    }
+    pub async fn replay(
+        conn: &mut PgConnection,
+        actor: &str,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<Option<Value>> {
+        let prior: Option<(String, String)> = sqlx::query_as(
+            "SELECT fingerprint,response FROM idempotency WHERE actor=$1 AND key=$2",
+        )
+        .bind(actor)
+        .bind(key)
+        .fetch_optional(conn)
+        .await?;
         match prior {
             None => Ok(None),
             Some((fp, response)) if fp == fingerprint => {
@@ -465,19 +560,67 @@ impl Store {
             )),
         }
     }
-    pub fn expire_secret_replays(&self) -> Result<usize> {
-        Ok(self.connection.execute("UPDATE idempotency SET response=json_set(json_remove(response,'$.app_secret','$.webhook_secret','$.secret'),'$._secret_expired',json('true')) WHERE julianday(created_at)<julianday('now','-10 minutes') AND (json_type(response,'$.app_secret') IS NOT NULL OR json_type(response,'$.webhook_secret') IS NOT NULL OR json_type(response,'$.secret') IS NOT NULL)",[])?)
+    /// Forget the one-time secrets in answers older than ten minutes. Safe to
+    /// repeat, and safe on several copies at once.
+    pub async fn expire_secret_replays(conn: &mut PgConnection) -> Result<usize> {
+        const SECRETS: [&str; 3] = ["app_secret", "webhook_secret", "secret"];
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            r#"SELECT actor,key,response,created_at FROM idempotency
+               WHERE (response LIKE '%"app\_secret":%' OR response LIKE '%"webhook\_secret":%' OR response LIKE '%"secret":%')
+                 AND response NOT LIKE '%"\_secret\_expired":true%'"#,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let limit = chrono::Utc::now() - chrono::Duration::minutes(10);
+        let mut expired = 0;
+        for (actor, key, response, created_at) in rows {
+            if !chrono::DateTime::parse_from_rfc3339(&created_at).is_ok_and(|at| at < limit) {
+                continue;
+            }
+            let Ok(Value::Object(mut answer)) = serde_json::from_str(&response) else {
+                continue;
+            };
+            let before = answer.len();
+            answer.retain(|name, _| !SECRETS.contains(&name.as_str()));
+            if answer.len() == before {
+                continue;
+            }
+            answer.insert("_secret_expired".into(), json!(true));
+            expired += sqlx::query(
+                "UPDATE idempotency SET response=$1 WHERE actor=$2 AND key=$3 AND response=$4",
+            )
+            .bind(Value::Object(answer).to_string())
+            .bind(actor)
+            .bind(key)
+            .bind(response)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected() as usize;
+        }
+        Ok(expired)
     }
 
-    pub fn read(
+    pub async fn read(
         &self,
         path: &str,
         q: &BTreeMap<String, String>,
         who: Option<&Identity>,
     ) -> Result<Value> {
-        let c = self.catalog()?;
+        if path.trim_matches('/') == "friendliness" {
+            self.require_reviewer(who)?;
+        }
+        Self::read_from(&*self.catalog().await?, path, q, who)
+    }
+    /// Answer a read from a catalog that is already loaded. The review queue
+    /// is only for reviewers: whoever asks for it here has checked that.
+    pub fn read_from(
+        c: &Catalog,
+        path: &str,
+        q: &BTreeMap<String, String>,
+        who: Option<&Identity>,
+    ) -> Result<Value> {
         let p: Vec<_> = path.trim_matches('/').split('/').collect();
-        let mcp_targets = runtime_targets(&c);
+        let mcp_targets = runtime_targets(c);
         let catalog_view = |app: &App| {
             let mut view = app.view(who);
             if app.mcp.is_some() {
@@ -486,7 +629,6 @@ impl Store {
             view
         };
         if p == ["friendliness"] {
-            self.require_reviewer(who)?;
             let mut queue = c.apps.values().filter(|a| a.published && a.deleted_at.is_none())
                 .filter_map(|app| app.friendliness.pending.as_ref().map(|request|
                     json!({"app_id":app.app_id, "request":request,"silicon_friendly_level":app.friendliness.level})))
@@ -885,25 +1027,35 @@ impl Store {
             _ => Err(ApiError::missing()),
         }
     }
-    pub fn mutate(&mut self, m: Mutation<'_>) -> Result<(Value, bool)> {
+    /// Change something, as the HTTP layer does after its own checks.
+    pub async fn mutate(&self, m: Mutation<'_>) -> Result<(Value, bool)> {
+        self.mutate_on(&mut *self.gate().await?, m).await
+    }
+    /// The same for a request that holds the gate already.
+    pub async fn mutate_on(
+        &self,
+        conn: &mut PgConnection,
+        m: Mutation<'_>,
+    ) -> Result<(Value, bool)> {
         if m.path.starts_with("friendliness/") {
             self.require_reviewer(m.who)?;
         }
-        self.expire_secret_replays()?;
+        Self::expire_secret_replays(conn).await?;
         let actor = m.who.map(|i| i.uuid.as_str()).unwrap_or("anonymous");
         let fingerprint = format!("{}:{}:{}", m.method, m.path, m.digest);
-        if let Some(mut v) = self.replay(actor, m.key, &fingerprint)? {
+        if let Some(mut v) = Self::replay(conn, actor, m.key, &fingerprint).await? {
             let parts: Vec<_> = m.path.split('/').collect();
             if parts.len() == 3 && parts[0] == "invites" {
-                self.authorize_invitation(parts[1], need(m.who)?)?;
+                let catalog = self.load_on(conn).await?.catalog;
+                Self::authorize_invitation(&catalog, parts[1], need(m.who)?)?;
             }
             if parts.len() >= 2 && parts[0] == "apps" {
-                let app = self.app(parts[1])?;
+                let app = self.app_on(conn, parts[1]).await?;
                 authorize_retry(&app, m.who, m.method, &parts)?;
             } else if parts == ["apps"]
                 && let Some(id) = v["app"]["app_id"].as_str()
             {
-                let app = self.app(id)?;
+                let app = self.app_on(conn, id).await?;
                 author(&app, m.who)?;
                 if app.deleted_at.is_some() {
                     return Err(ApiError::missing());
@@ -924,23 +1076,20 @@ impl Store {
             }
             return Ok((v, true));
         }
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let raw: String =
-            tx.query_row("SELECT document FROM catalog WHERE id=1", [], |r| r.get(0))?;
-        let mut c: Catalog = serde_json::from_str(&raw)
-            .map_err(|_| ApiError::unavailable("Catalog storage is invalid."))?;
+        let mut tx = conn.begin().await?;
+        let loaded = self.load_to_change(&mut tx).await?;
+        let mut c = (*loaded.catalog).clone();
         let before = crate::events::marks(&c);
         let mut outbox = vec![];
         let mut response = apply(&mut c, &m, &mut outbox)?;
         let path: Vec<_> = m.path.split('/').collect();
         if let ["apps", app, "storage-schema"] = path.as_slice() {
             crate::user_storage::check_existing_records(
-                &tx,
+                &mut tx,
                 app,
                 c.apps[*app].user_storage.as_ref().unwrap(),
-            )?;
+            )
+            .await?;
         }
         if let Some(signer) = &self.signer
             && crate::signing::sign_catalog(&mut c, signer) > 0
@@ -962,27 +1111,30 @@ impl Store {
                 event.idempotency_key = Some(m.key.into());
             }
         }
-        let appended = Self::save_catalog(&tx, &c, &before)?;
-        tx.execute("INSERT INTO idempotency(actor,key,fingerprint,response,created_at) VALUES(?1,?2,?3,?4,?5)",params![actor,m.key,fingerprint,response.to_string(),now()])?;
-        tx.execute(
-            "DELETE FROM pending_secrets WHERE actor=?1 AND key=?2",
-            params![actor, m.key],
-        )?;
+        let appended = Self::save_catalog(&mut tx, &c, loaded.revision, &before).await?;
+        Self::remember_answer(&mut tx, actor, m.key, &fingerprint, &response).await?;
+        sqlx::query("DELETE FROM pending_secrets WHERE actor=$1 AND key=$2")
+            .bind(actor)
+            .bind(m.key)
+            .execute(&mut *tx)
+            .await?;
         for (kind, body) in outbox {
-            tx.execute(
-                "INSERT INTO outbox(id,kind,body,created_at) VALUES(?1,?2,?3,?4)",
-                params![new_id(), kind, body.to_string(), now()],
-            )?;
+            queue(&mut tx, &kind, &body).await?;
         }
         if let (Some(shot), Some(report_id)) =
             (&m.prepared.report_screenshot, response["id"].as_str())
         {
-            tx.execute(
-                "INSERT INTO report_screenshots(report_id,key_hash,name,content_type,data,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-                params![report_id, hash(shot.key.as_bytes()), shot.name, shot.content_type, shot.bytes, now()],
-            )?;
+            sqlx::query("INSERT INTO report_screenshots(report_id,key_hash,name,content_type,data,created_at) VALUES($1,$2,$3,$4,$5,$6)")
+                .bind(report_id)
+                .bind(hash(shot.key.as_bytes()))
+                .bind(&shot.name)
+                .bind(shot.content_type)
+                .bind(&shot.bytes)
+                .bind(now())
+                .execute(&mut *tx)
+                .await?;
         }
-        tx.commit()?;
+        tx.commit().await?;
         if appended > 0 {
             self.notify_events();
         }
@@ -990,19 +1142,17 @@ impl Store {
     }
     /// A report's screenshot as `(content_type, name, bytes)` when `key` is
     /// the one mailed to the maintainers.
-    pub fn report_screenshot(
+    pub async fn report_screenshot(
         &self,
         report_id: &str,
         key: &str,
     ) -> Result<Option<(String, String, Vec<u8>)>> {
-        let row: Option<(String, String, String, Vec<u8>)> = self
-            .connection
-            .query_row(
-                "SELECT key_hash,content_type,name,data FROM report_screenshots WHERE report_id=?1",
-                [report_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
+        let row: Option<(String, String, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT key_hash,content_type,name,data FROM report_screenshots WHERE report_id=$1",
+        )
+        .bind(report_id)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.and_then(|(stored, content_type, name, data)| {
             let given = hash(key.as_bytes());
             let same = stored.len() == given.len()
@@ -1014,27 +1164,41 @@ impl Store {
             (!key.is_empty() && same).then_some((content_type, name, data))
         }))
     }
-    pub fn validation_failure(
-        &mut self,
+    pub async fn validation_failure(
+        &self,
+        conn: &mut PgConnection,
         app_id: &str,
         who: &str,
         key: &str,
         fingerprint: &str,
         error: &ApiError,
     ) -> Result<()> {
-        let mut c = self.catalog()?;
+        let mut tx = conn.begin().await?;
+        let loaded = self.load_to_change(&mut tx).await?;
+        let mut c = (*loaded.catalog).clone();
         let marks = crate::events::marks(&c);
         let app = c.apps.get_mut(app_id).ok_or_else(ApiError::missing)?;
         app.event(who, "package.validation_failed", error.details.clone());
         app.history.last_mut().unwrap().idempotency_key = Some(key.into());
         let response = json!({"_status":error.status.as_u16(),"error":{"code":error.code,"message":error.message,"hint":error.hint,"details":error.details}});
-        let tx = self.connection.transaction()?;
-        Self::save_catalog(&tx, &c, &marks)?;
-        tx.execute("INSERT INTO idempotency(actor,key,fingerprint,response,created_at) VALUES(?1,?2,?3,?4,?5)",params![who,key,fingerprint,response.to_string(),now()])?;
-        tx.commit()?;
+        Self::save_catalog(&mut tx, &c, loaded.revision, &marks).await?;
+        Self::remember_answer(&mut tx, who, key, fingerprint, &response).await?;
+        tx.commit().await?;
         self.notify_events();
         Ok(())
     }
+}
+/// Queue mail or a sync with Accounts, in the transaction that asks for it.
+pub async fn queue(tx: &mut PgConnection, kind: &str, body: &Value) -> Result<()> {
+    sqlx::query("INSERT INTO outbox(id,kind,body,created_at) VALUES($1,$2,$3,$4)")
+        .bind(new_id())
+        .bind(kind)
+        .bind(body.to_string())
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    // The worker that sends it may be asleep, or on another copy.
+    crate::events::announce(tx).await
 }
 fn page(q: &BTreeMap<String, String>, key: &str, default: usize) -> usize {
     q.get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -1621,7 +1785,10 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
                     ApiError::bad("interface_api_documentation_url must be an HTTPS URL or null.")
                 })?;
                 validate_interface_url(url)?;
-                Some(url.to_owned())
+                Some(match &app.interface_api_documentation_url {
+                    Some(saved) => moved_links::keep(saved, url),
+                    None => url.to_owned(),
+                })
             };
             if app.published
                 && app.interface_documentation_required
@@ -1656,7 +1823,11 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
             ("banner_alt", &mut app.banner_alt),
         ] {
             if b.get(key).is_some() {
-                *dest = str_field(b, key)?.to_owned();
+                let sent = str_field(b, key)?;
+                *dest = match key {
+                    "logo" | "banner" => moved_links::keep(dest, sent),
+                    _ => sent.to_owned(),
+                };
             }
         }
         if b.get("tagline").is_some() {
@@ -1666,13 +1837,14 @@ fn apply(c: &mut Catalog, m: &Mutation<'_>, outbox: &mut Vec<(String, Value)>) -
             app.tags = strings(b, "tags")?;
         }
         if let Some(links) = b.get("links") {
-            app.links = links.clone();
+            app.links = moved_links::keep_all(&app.links, links.clone());
         }
         if let Some(carousel) = b.get("carousel") {
-            app.carousel = carousel
-                .as_array()
-                .ok_or_else(|| ApiError::bad("carousel must be an array."))?
-                .clone();
+            if !carousel.is_array() {
+                return Err(ApiError::bad("carousel must be an array."));
+            }
+            let kept = moved_links::keep_all(&json!(app.carousel), carousel.clone());
+            app.carousel = kept.as_array().cloned().unwrap_or_default();
         }
         if let Some(step) = b.get("setup_step") {
             app.setup_step =

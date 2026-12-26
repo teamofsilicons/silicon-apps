@@ -1,6 +1,7 @@
 use crate::{
     error::{ApiError, Result},
     model::{Identity, reserved_app_id, valid_app_id},
+    ratelimit::ProxyNetworks,
 };
 use silicon_apps_package::endpoints;
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
@@ -143,9 +144,32 @@ pub fn retired_variables(is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
         .collect()
 }
 
+/// Where packages and pictures are.
+#[derive(Clone)]
+pub enum FileSettings {
+    /// `APPS_FILES_BUCKET`, and `APPS_FILES_ENDPOINT` for a store that is not
+    /// Amazon S3 itself.
+    Bucket {
+        name: String,
+        endpoint: Option<String>,
+    },
+    /// `APPS_FILES_DIR`: a folder, for local development.
+    Folder(PathBuf),
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub bind: SocketAddr,
+    /// `DATABASE_URL`: the Postgres that all copies share.
+    pub database_url: String,
+    /// `APPS_DATABASE_CONNECTIONS`: how many connections this copy opens at
+    /// most, including the one that listens for events.
+    pub database_connections: u32,
+    pub files: FileSettings,
+    /// `APPS_STOP_DELAY_SECONDS`: how long a stopping copy keeps answering, so
+    /// that the load balancer can move on first.
+    pub stop_delay: std::time::Duration,
+    /// Holds only the signing key that local development generates.
     pub data_dir: PathBuf,
     pub dev_auth: bool,
     /// The Silicon Accounts backend. Its issuer name and sign-in page are read
@@ -181,6 +205,9 @@ pub struct Config {
     pub rate_limit_writes_per_minute: u32,
     /// Event streams one client may hold open at once; 0 disables the limit.
     pub rate_limit_streams: u32,
+    /// `TRUSTED_PROXY_NETWORKS`: the load balancers whose `X-Forwarded-For`
+    /// names the client that is counted.
+    pub trusted_proxy_networks: ProxyNetworks,
     /// `APPS_SIGNING_KEYS`: `key_id:base64-seed` Ed25519 keys, newest first.
     /// Required outside local development; locally a key is generated.
     pub signing_keys: Option<String>,
@@ -245,6 +272,39 @@ impl Config {
                 "APPS_DEV_AUTH=1 requires a loopback bind address.",
             ));
         }
+        let database_url = get("DATABASE_URL").ok_or_else(|| {
+            ApiError::bad("DATABASE_URL is required: the address of the Postgres database.")
+        })?;
+        let database_connections = match get("APPS_DATABASE_CONNECTIONS") {
+            None => silicon_apps_storage::database::DEFAULT_CONNECTIONS,
+            // One listens for events, one makes changes, and the rest answer.
+            Some(v) => v.parse().ok().filter(|n| *n >= 3).ok_or_else(|| {
+                ApiError::bad("APPS_DATABASE_CONNECTIONS must be a whole number of at least 3.")
+            })?,
+        };
+        let files = match (get("APPS_FILES_BUCKET"), get("APPS_FILES_DIR")) {
+            (Some(name), None) => FileSettings::Bucket {
+                name,
+                endpoint: get("APPS_FILES_ENDPOINT"),
+            },
+            (None, Some(folder)) if bind.ip().is_loopback() => FileSettings::Folder(folder.into()),
+            (None, Some(_)) => {
+                return Err(ApiError::bad(
+                    "APPS_FILES_DIR is only for local development on a loopback address. Set APPS_FILES_BUCKET instead.",
+                ));
+            }
+            _ => {
+                return Err(ApiError::bad(
+                    "Set APPS_FILES_BUCKET, or APPS_FILES_DIR for local development, but not both.",
+                ));
+            }
+        };
+        let stop_delay = match get("APPS_STOP_DELAY_SECONDS") {
+            None => 5,
+            Some(v) => v.parse().ok().filter(|n| *n <= 15).ok_or_else(|| {
+                ApiError::bad("APPS_STOP_DELAY_SECONDS must be a whole number up to 15.")
+            })?,
+        };
         for (old, new) in RENAMED_VARIABLES {
             if get(old).is_some() {
                 return Err(ApiError::bad(format!(
@@ -315,6 +375,10 @@ impl Config {
         }
         Ok(Self {
             bind,
+            database_url,
+            database_connections,
+            files,
+            stop_delay: std::time::Duration::from_secs(stop_delay),
             allowed_origins,
             data_dir: get("APPS_DATA_DIR")
                 .map(PathBuf::from)
@@ -349,6 +413,9 @@ impl Config {
             rate_limit_reads_per_minute: limit("APPS_RATE_LIMIT_READS_PER_MINUTE", 600)?,
             rate_limit_writes_per_minute: limit("APPS_RATE_LIMIT_WRITES_PER_MINUTE", 120)?,
             rate_limit_streams: limit("APPS_RATE_LIMIT_STREAMS", 10)?,
+            trusted_proxy_networks: ProxyNetworks::parse(
+                &get("TRUSTED_PROXY_NETWORKS").unwrap_or_default(),
+            )?,
             signing_keys: get("APPS_SIGNING_KEYS"),
             revoked_signing_keys: get("APPS_REVOKED_SIGNING_KEYS")
                 .unwrap_or_default()
@@ -399,8 +466,34 @@ mod tests {
             settings
                 .iter()
                 .find(|(key, _)| *key == name)
+                .or(match name {
+                    "DATABASE_URL" => Some(&("", "postgres://127.0.0.1/apps")),
+                    "APPS_FILES_DIR"
+                        if settings.iter().all(|(key, _)| *key != "APPS_FILES_BUCKET") =>
+                    {
+                        Some(&("", ".data/files"))
+                    }
+                    _ => None,
+                })
                 .map(|(_, value)| (*value).to_owned())
         })
+    }
+
+    #[test]
+    fn a_deployed_server_keeps_nothing_in_a_folder() {
+        let deployed = [
+            ("APPS_BIND", "0.0.0.0:8080"),
+            ("SILICON_APPS_BACKEND_URL", "https://api.example.com"),
+        ];
+        let message = with(&deployed).err().unwrap().message;
+        assert!(message.contains("APPS_FILES_BUCKET"), "{message}");
+        let bucket = [&deployed[..], &[("APPS_FILES_BUCKET", "files")]].concat();
+        assert!(matches!(
+            with(&bucket).unwrap().files,
+            FileSettings::Bucket { endpoint: None, .. }
+        ));
+        assert!(with(&[("DATABASE_URL", "")]).is_err());
+        assert!(with(&[("APPS_DATABASE_CONNECTIONS", "2")]).is_err());
     }
 
     #[test]

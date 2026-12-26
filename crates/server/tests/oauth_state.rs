@@ -2,14 +2,14 @@
 //! breaks an attempt that is still on its way back from Silicon Accounts.
 mod common;
 use common::*;
-use silicon_apps_server::{AppState, router};
+use silicon_apps_server::router;
 
 async fn app(dir: &std::path::Path) -> axum::Router {
     let mut cfg = config(dir);
     cfg.accounts_url = openid_only().await;
     cfg.dev_auth = false;
     cfg.accounts_app_secret = Some("test-secret".into());
-    router(AppState::new(cfg).unwrap())
+    router(open_state(cfg).await)
 }
 
 /// Start a sign-in; returns its state and the cookie pair the browser keeps.

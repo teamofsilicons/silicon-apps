@@ -7,8 +7,8 @@ use common::*;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use silicon_apps_server::{
-    AppState, Shared,
-    ratelimit::{ClientKey, PAGES_KEY_HEADER, VISITOR_HEADER},
+    Shared,
+    ratelimit::{ClientKey, PAGES_KEY_HEADER, ProxyNetworks, VISITOR_HEADER},
     router,
 };
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,7 @@ fn token(key: &SigningKey, issuer: &str) -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","kid":"test-key","typ":"JWT"}"#);
     let expiry = chrono::Utc::now().timestamp() + 600;
     let claims = URL_SAFE_NO_PAD.encode(
-        json!({"iss":issuer,"sub":"alice","aud":"silicon-apps","exp":expiry,"id":"c:alice","kind":"carbon"})
+        json!({"iss":issuer,"sub":"alice","aud":"silicon-apps","exp":expiry,"id":"c:alice","kind":"carbon","fid":"test-family","mid":"silicon-apps:alice"})
             .to_string(),
     );
     let message = format!("{header}.{claims}");
@@ -79,7 +79,7 @@ async fn accounts(key: &SigningKey) -> (String, Arc<Mutex<Vec<String>>>) {
     (base, sent)
 }
 
-fn split(dir: &std::path::Path, accounts_url: String) -> Shared {
+async fn split(dir: &std::path::Path, accounts_url: String) -> Shared {
     let mut cfg = config(dir);
     cfg.dev_auth = false;
     cfg.accounts_url = accounts_url;
@@ -87,7 +87,7 @@ fn split(dir: &std::path::Path, accounts_url: String) -> Shared {
     cfg.public_url = "http://127.0.0.1:4311".into();
     cfg.pages_url = "http://127.0.0.1:4320".into();
     cfg.allowed_origins = vec!["http://127.0.0.1:4320".into()];
-    AppState::new(cfg).unwrap()
+    open_state(cfg).await
 }
 
 #[tokio::test]
@@ -95,7 +95,7 @@ async fn sign_in_uses_the_accounts_page_and_returns_to_the_store_website() {
     let key = SigningKey::from_bytes(&[3; 32]);
     let dir = tempfile::tempdir().unwrap();
     let (backend, _) = accounts(&key).await;
-    let app = router(split(dir.path(), backend));
+    let app = router(split(dir.path(), backend).await);
     // However the request arrived, only the website is a return address.
     for host in ["127.0.0.1:4320", "127.0.0.1:4311", "attacker.example"] {
         let r = send(
@@ -143,7 +143,7 @@ async fn tokens_are_checked_against_the_name_accounts_publishes() {
     let key = SigningKey::from_bytes(&[4; 32]);
     let dir = tempfile::tempdir().unwrap();
     let (backend, _) = accounts(&key).await;
-    let app = router(split(dir.path(), backend.clone()));
+    let app = router(split(dir.path(), backend.clone()).await);
     let good = send(
         &app,
         "GET",
@@ -174,18 +174,16 @@ async fn a_saved_sign_in_from_another_accounts_is_over_and_never_sent() {
     let key = SigningKey::from_bytes(&[5; 32]);
     let dir = tempfile::tempdir().unwrap();
     let (backend, sent) = accounts(&key).await;
-    let state = split(dir.path(), backend);
+    let state = split(dir.path(), backend).await;
     for (id, issuer) in [("mine", ISSUER), ("theirs", "https://accounts.other.test")] {
-        state
-            .store
-            .lock()
-            .unwrap()
-            .connection
-            .execute(
-                "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES(?1,?2,?1,0)",
-                [id, &token(&key, issuer)],
-            )
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES($1,$2,$1,0)",
+        )
+        .bind(id)
+        .bind(token(&key, issuer))
+        .execute(&state.store.pool)
+        .await
+        .unwrap();
     }
     let app = router(state);
     let session = async |id: &str| {
@@ -225,7 +223,11 @@ fn only_the_websites_own_server_may_name_a_visitor() {
         if let Some(visitor) = visitor {
             headers.insert(VISITOR_HEADER, visitor.parse().unwrap());
         }
-        ClientKey::from_request(&headers, peer, configured).0
+        let proxies = ProxyNetworks::parse("203.0.113.0/24").unwrap();
+        let with_proxies = ClientKey::from_request(&headers, peer, configured, &proxies).0;
+        let plain = ClientKey::from_request(&headers, peer, configured, &Default::default()).0;
+        assert_eq!(plain, with_proxies);
+        plain
     };
     let address = Some("ip:203.0.113.9".to_owned());
     assert_eq!(
@@ -243,9 +245,82 @@ fn only_the_websites_own_server_may_name_a_visitor() {
     assert_eq!(client(Some(""), None, None), address);
 }
 
+#[test]
+fn only_our_own_load_balancers_may_name_the_client_of_a_request() {
+    let proxies = ProxyNetworks::parse("10.1.0.0/16, 10.2.0.0/16,fd00::/8").unwrap();
+    let client = |peer: &str, forwarded: &[&[u8]]| {
+        let mut headers = HeaderMap::new();
+        for line in forwarded {
+            headers.append(
+                "X-Forwarded-For",
+                axum::http::HeaderValue::from_bytes(line).unwrap(),
+            );
+        }
+        let peer = Some(std::net::SocketAddr::new(peer.parse().unwrap(), 4000));
+        ClientKey::from_request(&headers, peer, None, &proxies)
+            .0
+            .unwrap()
+            .trim_start_matches("ip:")
+            .to_owned()
+    };
+    let balancer = "10.1.2.3";
+    assert_eq!(client(balancer, &[b"198.51.100.7"]), "198.51.100.7");
+    // An address the client made up stands in front of its real one.
+    assert_eq!(
+        client(balancer, &[b"192.0.2.1, 198.51.100.7"]),
+        "198.51.100.7"
+    );
+    assert_eq!(
+        client(balancer, &[b"192.0.2.1", b"10.1.9.9 , 198.51.100.7"]),
+        "198.51.100.7"
+    );
+    // So does anything else it sent, and that does not hide the real one.
+    assert_eq!(
+        client(balancer, &[b"\xff\xfe,,198.51.100.7"]),
+        "198.51.100.7"
+    );
+    // Two proxies of ours in a row, in one header or in two.
+    assert_eq!(
+        client(balancer, &[b"192.0.2.1, 198.51.100.7, 10.2.0.8"]),
+        "198.51.100.7"
+    );
+    assert_eq!(
+        client(balancer, &[b"192.0.2.1, 198.51.100.7", b"10.2.0.8"]),
+        "198.51.100.7"
+    );
+    // Nobody else can name somebody.
+    assert_eq!(client("203.0.113.9", &[b"198.51.100.7"]), "203.0.113.9");
+    assert_eq!(client("10.3.0.1", &[b"198.51.100.7"]), "10.3.0.1");
+    // Without a usable address it is the peer.
+    let unusable: [&[&[u8]]; 5] = [
+        &[],
+        &[b""],
+        &[b"198.51.100.7, unknown"],
+        &[b"198.51.100.7,"],
+        &[b"10.2.0.8, 10.1.0.1"],
+    ];
+    for forwarded in unusable {
+        assert_eq!(client(balancer, forwarded), balancer, "{forwarded:?}");
+    }
+    // The same address in its two forms is one client.
+    assert_eq!(
+        client("::ffff:10.1.2.3", &[b"::ffff:198.51.100.7"]),
+        "198.51.100.7"
+    );
+    assert_eq!(client("::ffff:203.0.113.9", &[]), "203.0.113.9");
+    assert_eq!(client("fd00::1", &[b"2001:db8::7, fd12::2"]), "2001:db8::7");
+    // A local caller is believed as before.
+    assert_eq!(client("127.0.0.1", &[b"198.51.100.7"]), "198.51.100.7");
+
+    for wrong in ["10.0.0.0", "10.0.0.0/33", "ten", "::ffff:10.0.0.0/104"] {
+        let error = ProxyNetworks::parse(&format!("10.1.0.0/16,{wrong}")).unwrap_err();
+        assert!(error.message.contains(wrong), "{}", error.message);
+    }
+}
+
 #[tokio::test]
 async fn the_backend_hands_out_the_installers() {
-    let (_dir, _state, app) = fresh();
+    let (_dir, _state, app) = fresh().await;
     for (path, file) in [
         ("/install.sh", include_str!("../../../scripts/install.sh")),
         ("/install.ps1", include_str!("../../../scripts/install.ps1")),
@@ -269,74 +344,126 @@ async fn the_backend_hands_out_the_installers() {
     }
 }
 
-#[test]
-fn saved_links_follow_the_backends_to_their_own_addresses() {
-    let (dir, state, _) = fresh();
-    seed_app(&state, "alice", "ring", &[], "macos-aarch64", true);
-    seed_app(&state, "alice", "plain", &[], "macos-aarch64", true);
+/// The backends moved to addresses of their own. What is saved stays byte for
+/// byte as it was, and every answer shows the address that works today.
+#[tokio::test]
+async fn saved_links_follow_the_backends_to_their_own_addresses() {
+    let (dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "ring", &[], "macos-aarch64", true).await;
+    seed_app(&state, "alice", "plain", &[], "macos-aarch64", true).await;
     let media = "/v1/apps/ring/media/0123abcd";
     let old = "https://apps.teamofsilicons.com";
-    let photo = "accounts.teamofsilicons.com/v1/photos/a?v=2";
-    let outbox = |state: &Shared| -> u32 {
-        let store = state.store.lock().unwrap();
-        store
-            .connection
-            .query_row(
-                "SELECT COUNT(*) FROM outbox WHERE kind='accounts.sync' AND json_extract(body,'$.app_id')='ring'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
-    {
-        let store = state.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
-        let app = catalog.apps.get_mut("ring").unwrap();
-        app.logo = format!("{old}{media}");
-        app.banner = format!("{old}/app-logos/ring.png");
-        app.carousel = vec![
-            json!({"kind":"image","url":format!("{old}{media}")}),
-            json!({"kind":"image","url":media}),
-        ];
-        app.links =
-            json!({"website":old,"custom":[{"label":"API","url":format!("{old}/openapi.json")}]});
-        app.interface_api_documentation_url = Some(format!("{old}/openapi.json"));
-        app.authors[0].pfp_url = Some(format!("https://{photo}"));
-        store
-            .connection
-            .execute(
-                "UPDATE catalog SET document=?1 WHERE id=1",
-                [serde_json::to_string(&catalog).unwrap()],
-            )
-            .unwrap();
-    }
-    let synced = outbox(&state);
-    drop(state);
-
     let new = "https://backend.apps.teamofsilicons.com";
-    let mut document = None;
-    // The first start changes them, the next one finds nothing to do.
-    for _ in 0..2 {
-        let state = AppState::new(config(dir.path())).unwrap();
-        assert_eq!(outbox(&state), synced + 1);
-        let store = state.store.lock().unwrap();
-        let app = store.app("ring").unwrap();
-        assert_eq!(app.logo, format!("{new}{media}"));
+    let photo = "accounts.teamofsilicons.com/v1/photos/a?v=2";
+    let mut catalog = (*state.store.catalog().await.unwrap()).clone();
+    let ring = catalog.apps.get_mut("ring").unwrap();
+    ring.logo = format!("{old}{media}");
+    ring.banner = format!("{old}/app-logos/ring.png");
+    ring.carousel = vec![
+        json!({"kind":"image","url":format!("{old}{media}")}),
+        json!({"kind":"image","url":media}),
+    ];
+    ring.links =
+        json!({"website":old,"custom":[{"label":"API","url":format!("{old}/openapi.json")}]});
+    ring.interface_api_documentation_url = Some(format!("{old}/openapi.json"));
+    ring.authors[0].pfp_url = Some(format!("https://{photo}"));
+    put_catalog(&state.store, serde_json::to_string(&catalog).unwrap()).await;
+    let saved = document(&state.store).await;
+    let saved_ring =
+        |document: &str| serde_json::from_str::<Value>(document).unwrap()["apps"]["ring"].clone();
+
+    let shows_new_links = |ring: &Value| {
+        assert_eq!(ring["logo"], format!("{new}{media}"));
         // Pages and their files stay where they are.
-        assert_eq!(app.banner, format!("{old}/app-logos/ring.png"));
-        assert_eq!(app.links["website"], old);
-        assert_eq!(app.links["custom"][0]["url"], format!("{new}/openapi.json"));
-        assert_eq!(app.carousel[0]["url"], format!("{new}{media}"));
-        assert_eq!(app.carousel[1]["url"], media);
+        assert_eq!(ring["banner"], format!("{old}/app-logos/ring.png"));
+        assert_eq!(ring["links"]["website"], old);
         assert_eq!(
-            app.interface_api_documentation_url,
-            Some(format!("{new}/openapi.json"))
+            ring["links"]["custom"][0]["url"],
+            format!("{new}/openapi.json")
+        );
+        assert_eq!(ring["carousel"][0]["url"], format!("{new}{media}"));
+        assert_eq!(ring["carousel"][1]["url"], media);
+        assert_eq!(
+            ring["interface_api_documentation_url"],
+            format!("{new}/openapi.json")
         );
         assert_eq!(
-            app.authors[0].pfp_url,
-            Some(format!("https://backend.{photo}"))
+            ring["authors"][0]["pfp_url"],
+            format!("https://backend.{photo}")
         );
-        let now = serde_json::to_value(store.catalog().unwrap()).unwrap();
-        assert_eq!(document.get_or_insert(now.clone()), &now);
+    };
+    let get = async |path: &str, token| send(&app, "GET", path, token, None, None, &[]).await.body;
+    for token in [None, Some(ALICE)] {
+        shows_new_links(&get("/v1/apps/ring", token).await);
+        let list = get("/v1/apps", token).await;
+        let items = list["items"].as_array().unwrap();
+        shows_new_links(items.iter().find(|a| a["app_id"] == "ring").unwrap());
     }
+    let author = get("/v1/people/alice", None).await;
+    assert_eq!(author["pfp_url"], format!("https://backend.{photo}"));
+    assert_eq!(
+        document(&state.store).await,
+        saved,
+        "reading changes nothing"
+    );
+
+    // Neither does another start, with `migrate` before it.
+    drop(open_state(config(dir.path())).await);
+    assert_eq!(document(&state.store).await, saved);
+
+    // A change to one app leaves the others as they are.
+    let change = async |id: &str, body: Value, key: &str| {
+        let path = format!("/v1/apps/{id}");
+        let r = send(
+            &app,
+            "PATCH",
+            &path,
+            Some(ALICE),
+            Some(body),
+            Some(key),
+            &[],
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        r
+    };
+    change("plain", json!({"tagline":"Another one"}), "change-plain").await;
+    assert_eq!(
+        saved_ring(&document(&state.store).await),
+        saved_ring(&saved)
+    );
+
+    // Sending back what an answer showed, or the saved form, changes no link.
+    let shown = get("/v1/apps/ring", Some(ALICE)).await;
+    let links = |from: &Value| {
+        let fields = [
+            "logo",
+            "banner",
+            "carousel",
+            "links",
+            "interface_api_documentation_url",
+        ];
+        Value::Object(
+            fields
+                .map(|f| (f.to_owned(), from[f].clone()))
+                .into_iter()
+                .collect(),
+        )
+    };
+    for (key, sent) in [("send-shown", &shown), ("send-saved", &saved_ring(&saved))] {
+        let first = change("ring", links(sent), key).await;
+        shows_new_links(&first.body);
+        let again = change("ring", links(sent), key).await;
+        assert_eq!(again.headers["Idempotent-Replayed"], "true");
+        shows_new_links(&again.body);
+        let now = saved_ring(&document(&state.store).await);
+        assert_eq!(links(&now), links(&saved_ring(&saved)), "{key}");
+        assert_eq!(now["authors"], saved_ring(&saved)["authors"]);
+    }
+    // A really new link is saved as it was sent.
+    let fresh_logo = "/v1/apps/ring/media/4567cdef";
+    change("ring", json!({"logo":fresh_logo}), "new-logo").await;
+    let now = saved_ring(&document(&state.store).await);
+    assert_eq!(now["logo"], fresh_logo);
+    assert_eq!(now["carousel"], saved_ring(&saved)["carousel"]);
 }

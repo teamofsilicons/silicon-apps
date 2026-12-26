@@ -94,9 +94,18 @@ impl IntoResponse for ApiError {
         response
     }
 }
-impl From<rusqlite::Error> for ApiError {
-    fn from(e: rusqlite::Error) -> Self {
-        eprintln!("database failure: {e}");
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        // Postgres saves no text that contains a NUL character.
+        if e.as_database_error()
+            .is_some_and(|e| e.code().as_deref() == Some("22021"))
+        {
+            return Self::bad("Text cannot contain a NUL character.");
+        }
+        crate::log::error(
+            "database failure",
+            json!({"error":crate::log::database(&e)}),
+        );
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "database_error",

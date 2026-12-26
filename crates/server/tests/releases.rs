@@ -5,7 +5,7 @@ use axum::{Json, Router, body::Body, http::Request, routing::post};
 use common::*;
 use serde_json::{Value, json};
 use silicon_apps_server::{
-    AppState, Shared,
+    Shared,
     config::Config,
     router,
     signing::{self, Keyring, ReleaseFields},
@@ -30,11 +30,11 @@ fn public_of(id: &str, seed: &str) -> String {
         .unwrap()
         .active_public_key()
 }
-fn state_with(dir: &std::path::Path, keys: &str, revoked: &[&str]) -> Shared {
+async fn state_with(dir: &std::path::Path, keys: &str, revoked: &[&str]) -> Shared {
     let mut cfg: Config = config(dir);
     cfg.signing_keys = Some(keys.into());
     cfg.revoked_signing_keys = revoked.iter().map(|s| s.to_string()).collect();
-    AppState::new(cfg).unwrap()
+    open_state(cfg).await
 }
 async fn get(app: &Router, path: &str, token: Option<&str>) -> Response {
     send(app, "GET", path, token, None, None, &[]).await
@@ -76,8 +76,9 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
         public_of("k2", &s2),
         public_of("k3", &s3),
     );
-    let state = state_with(dir.path(), &format!("k1:{s1}"), &[]);
-    let (package_id, release_id) = seed_app(&state, "alice", "ring", &[], "linux-x86_64", true);
+    let state = state_with(dir.path(), &format!("k1:{s1}"), &[]).await;
+    let (package_id, release_id) =
+        seed_app(&state, "alice", "ring", &[], "linux-x86_64", true).await;
     let app = router(state.clone());
 
     // The development release was signed when it was created.
@@ -130,7 +131,7 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
     drop(state);
 
     // Rotate: k2 signs, k1 stays configured long enough to endorse it.
-    let state = state_with(dir.path(), &format!("k2:{s2},k1:{s1}"), &[]);
+    let state = state_with(dir.path(), &format!("k2:{s2},k1:{s1}"), &[]).await;
     let app = router(state.clone());
     let keys = get(&app, signing::KEYS_PATH, None).await.body;
     assert_eq!(keys["active_key_id"], "k2");
@@ -158,9 +159,9 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
 
     // Rotate again and revoke k1. Endorsements are kept after a key's
     // secret is removed, so the chain k1 -> k2 -> k3 stays checkable.
-    let state = state_with(dir.path(), &format!("k3:{s3},k2:{s2}"), &["k1"]);
+    let state = state_with(dir.path(), &format!("k3:{s3},k2:{s2}"), &["k1"]).await;
     drop(state);
-    let state = state_with(dir.path(), &format!("k3:{s3}"), &["k1"]);
+    let state = state_with(dir.path(), &format!("k3:{s3}"), &["k1"]).await;
     let app = router(state.clone());
     let keys = get(&app, signing::KEYS_PATH, None).await.body;
     assert_eq!(keys["active_key_id"], "k3");
@@ -190,7 +191,7 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
     // A key ID can never be reused with another key.
     let mut cfg = config(dir.path());
     cfg.signing_keys = Some(format!("k2:{}", seed()));
-    let error = AppState::new(cfg).err().unwrap();
+    let error = try_state(cfg).await.err().unwrap();
     assert_eq!(error.code, "signing_key_id_reused");
 }
 
@@ -201,21 +202,21 @@ async fn a_deployed_service_will_not_start_without_signing_keys() {
     cfg.dev_auth = false;
     cfg.public_url = "https://apps.example.test".into();
     assert_eq!(
-        AppState::new(cfg.clone()).err().unwrap().code,
+        try_state(cfg.clone()).await.err().unwrap().code,
         "signing_keys_required"
     );
     cfg.signing_keys = Some("bad".into());
     assert_eq!(
-        AppState::new(cfg).err().unwrap().code,
+        try_state(cfg).await.err().unwrap().code,
         "invalid_signing_keys"
     );
     // Local development generates and keeps one key.
     let local = tempfile::tempdir().unwrap();
-    let first = AppState::new(config(local.path())).unwrap();
+    let first = open_state(config(local.path())).await;
     let id = first.signer.active_id().to_owned();
     assert_eq!(first.signer.source, "generated");
     drop(first);
-    let again = AppState::new(config(local.path())).unwrap();
+    let again = open_state(config(local.path())).await;
     assert_eq!(again.signer.active_id(), id);
     #[cfg(unix)]
     {
@@ -230,9 +231,10 @@ async fn a_deployed_service_will_not_start_without_signing_keys() {
 
 #[tokio::test]
 async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
-    let (_dir, state, app) = fresh();
+    let (_dir, state, app) = fresh().await;
     let alice = "dev:alice:c:alice";
-    let (first_package, first_dev) = seed_app(&state, "alice", "ring", &[], "linux-x86_64", true);
+    let (first_package, first_dev) =
+        seed_app(&state, "alice", "ring", &[], "linux-x86_64", true).await;
     let promote = |release: String, version: &'static str, key: &'static str| {
         let app = app.clone();
         async move {
@@ -264,11 +266,7 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
         inspected: true,
         author_signature: None,
     };
-    std::fs::write(
-        state.config.data_dir.join("packages").join(&second.sha256),
-        bytes,
-    )
-    .unwrap();
+    save_package(&state, bytes.as_bytes()).await;
     mutate(
         &state,
         "alice",
@@ -280,7 +278,8 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
             package: Some(second),
             ..Default::default()
         },
-    );
+    )
+    .await;
     let second_dev = mutate(
         &state,
         "alice",
@@ -289,7 +288,7 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
         "second-release",
         json!({"version":"0.2.0","package_ids":["ring-second", "ring-windows-x86_64-pkg", "ring-macos-aarch64-pkg"]}),
         Prepared::default(),
-    )["id"]
+    ).await["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -555,9 +554,9 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
         .iter()
         .map(|t| t.to_string())
         .collect();
-    let state = AppState::new(cfg).unwrap();
+    let state = open_state(cfg).await;
     let app = router(state.clone());
-    seed_app(&state, "alice", "demo-app", &[], "linux-x86_64", true);
+    seed_app(&state, "alice", "demo-app", &[], "linux-x86_64", true).await;
     let alice = "dev:alice:c:alice";
     let bob = "dev:bob:c:bob";
 

@@ -1,14 +1,15 @@
 mod auth;
 pub mod catalog_presentation;
 pub mod config;
+mod database;
 pub mod discovery;
 pub mod error;
 pub mod events;
 pub mod friendliness;
 mod integrations;
+pub mod log;
 pub mod model;
 mod moved_links;
-mod objects;
 pub mod ratelimit;
 pub mod reports;
 pub mod routes;
@@ -16,6 +17,7 @@ pub mod signing;
 pub mod store;
 pub mod subscriptions;
 pub mod ting;
+pub mod updates;
 pub mod user_storage;
 
 use axum::{
@@ -32,20 +34,28 @@ use http_body_util::{BodyExt, Limited};
 use model::*;
 use serde_json::{Value, json};
 use silicon_accounts_client::AccountsClient;
+use silicon_apps_storage::files::{FileError, Files, OpenFile, media_key, package_key};
+use sqlx::{Connection, PgPool};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use store::{Mutation, Prepared, Store, hash, str_field};
+use tokio::{sync::watch, task::JoinHandle};
+
+/// Without news, workers look at the database this often at least.
+pub(crate) const QUIET: Duration = Duration::from_secs(30);
 
 pub struct AppState {
     pub config: Config,
-    pub store: Mutex<Store>,
+    pub store: Store,
+    /// Packages and pictures.
+    pub files: Files,
     pub accounts: AccountsClient,
     /// The Accounts sign-in configuration, and when it was read.
     pub accounts_provider: Mutex<Option<(std::time::Instant, Arc<auth::Provider>)>>,
     pub http: reqwest::Client,
-    pub mutation_gate: tokio::sync::Mutex<()>,
     pub identity_cache: Mutex<BTreeMap<String, (std::time::Instant, Identity)>>,
     pub limiter: ratelimit::Limiter,
     /// Signs every release package Apps serves.
@@ -53,69 +63,113 @@ pub struct AppState {
     /// Last isolated-runner reachability check: when, result, RFC 3339 time.
     pub runner_probe: Mutex<Option<(std::time::Instant, bool, String)>>,
     pub ting: Option<ting::Publisher>,
+    /// This copy is about to stop: it starts no new work by itself, and the
+    /// load balancer sends it no more requests.
+    pub stopping: watch::Sender<bool>,
+    /// Now it stops: open event streams end.
+    pub closing: watch::Sender<bool>,
+    /// Work that belongs to this copy alone and ends with it.
+    own: Vec<JoinHandle<()>>,
 }
 pub type Shared = Arc<AppState>;
+impl Drop for AppState {
+    fn drop(&mut self) {
+        self.own.iter().for_each(JoinHandle::abort);
+    }
+}
+async fn connect(config: &Config) -> Result<PgPool> {
+    silicon_apps_storage::database::connect(&config.database_url, config.database_connections)
+        .await
+        .map_err(|e| {
+            ApiError::unavailable(format!(
+                "The database does not answer ({}). Check DATABASE_URL.",
+                log::database(&e)
+            ))
+        })
+}
+async fn open_files(settings: &config::FileSettings) -> Files {
+    match settings {
+        config::FileSettings::Bucket { name, endpoint } => {
+            Files::s3(name, endpoint.as_deref()).await
+        }
+        config::FileSettings::Folder(folder) => Files::Folder(folder.clone()),
+    }
+}
+/// Create or update the tables, and prepare what is saved for this version:
+/// correct the platform's own app ID, publish the signing keys, and sign every
+/// release with the active key. Runs before an update, never when a copy
+/// starts, and can always run again.
+pub async fn migrate(config: &Config) -> Result<()> {
+    let pool = connect(config).await?;
+    silicon_apps_storage::database::migrate(&pool)
+        .await
+        .map_err(|e| ApiError::unavailable(format!("The tables could not be updated: {e}")))?;
+    let store = Store::new(pool);
+    if store.migrate_silicon_apps_id().await? {
+        log::info("corrected the app ID of Silicon Apps", json!({}));
+    }
+    let signer = signing::Keyring::load(config)?;
+    {
+        let mut gate = store.gate().await?;
+        let mut tx = gate.begin().await?;
+        signer.record(&mut tx).await?;
+        tx.commit().await?;
+    }
+    // Sign what was published before signing existed, and re-sign after a key
+    // rotation, so every served package is signed by the active key. Archives
+    // are read before the gate is taken, because that can take a while.
+    let files = open_files(&config.files).await;
+    let inspected = signing::inspect_packages(&*store.catalog().await?, &files).await?;
+    {
+        let mut gate = store.gate().await?;
+        let mut tx = gate.begin().await?;
+        let loaded = store.load_to_change(&mut tx).await?;
+        let mut c = (*loaded.catalog).clone();
+        let inspected = signing::save_inspected(&mut c, inspected);
+        let signed = signing::sign_catalog(&mut c, &signer);
+        if inspected + signed > 0 {
+            Store::save_document(&mut tx, &c, loaded.revision).await?;
+            tx.commit().await?;
+            log::info(
+                "signed releases",
+                json!({"install_scripts_read":inspected,"packages_signed":signed,"key_id":signer.active_id()}),
+            );
+        }
+    }
+    store.pool.close().await;
+    log::info("the database is ready", json!({}));
+    Ok(())
+}
 impl AppState {
-    pub fn new(config: Config) -> Result<Shared> {
+    /// One copy of the server. It changes no tables: `migrate` ran before.
+    pub async fn new(config: Config) -> Result<Shared> {
         config.validate_dev_boundary()?;
         let ting = ting::Publisher::configured(&config)?;
-        std::fs::create_dir_all(config.data_dir.join("packages"))
-            .map_err(|_| ApiError::unavailable("Cannot create Apps data directory."))?;
-        let mut store = Store::open(&config.data_dir.join("apps.sqlite"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&config.data_dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(|_| ApiError::unavailable("Cannot secure Apps data directory."))?;
-            std::fs::set_permissions(
-                config.data_dir.join("apps.sqlite"),
-                std::fs::Permissions::from_mode(0o600),
-            )
-            .map_err(|_| ApiError::unavailable("Cannot secure Apps database."))?;
-        }
-        store.connection.execute_batch("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,access_token TEXT NOT NULL,refresh_token TEXT,expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS oauth_pending(state TEXT PRIMARY KEY,verifier TEXT NOT NULL,return_to TEXT NOT NULL,expires_at INTEGER NOT NULL);")?;
-        {
-            let has_origin: bool = store.connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('oauth_pending') WHERE name='origin')", [], |r| r.get(0))?;
-            if !has_origin {
-                store.connection.execute_batch(
-                    "ALTER TABLE oauth_pending ADD COLUMN origin TEXT NOT NULL DEFAULT ''",
-                )?;
+        let pool = connect(&config).await?;
+        let current = match silicon_apps_storage::database::is_current(&pool).await {
+            Ok(current) => current,
+            // Nothing ever ran on this database.
+            Err(e)
+                if e.as_database_error()
+                    .is_some_and(|e| e.code().as_deref() == Some("42P01")) =>
+            {
+                false
             }
-        }
-        if !store.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='refresh_key')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
-            store
-                .connection
-                .execute_batch("ALTER TABLE sessions ADD COLUMN refresh_key TEXT")?;
-        }
-        store.migrate_silicon_apps_id()?;
-        let moved = moved_links::update(&mut store)?;
-        if moved > 0 {
-            eprintln!("Pointed {moved} saved links at the backends' own addresses.");
+            Err(e) => return Err(e.into()),
+        };
+        if !current {
+            return Err(ApiError::unavailable(
+                "The database tables are older than this server. Run `apps-server migrate` first.",
+            ));
         }
         let signer = Arc::new(signing::Keyring::load(&config)?);
-        signer.record(&store.connection)?;
-        {
-            // Sign what was published before signing existed, and re-sign
-            // after a key rotation, so every served package is signed by the
-            // active key.
-            let mut c = store.catalog()?;
-            let inspected = signing::inspect_packages(&mut c, &config.data_dir.join("packages"));
-            let signed = signing::sign_catalog(&mut c, &signer);
-            if inspected + signed > 0 {
-                store.connection.execute(
-                    "UPDATE catalog SET document=?1 WHERE id=1",
-                    [serde_json::to_string(&c).unwrap()],
-                )?;
-                eprintln!(
-                    "Release signing: read {inspected} package install scripts and signed {signed} release packages with {}.",
-                    signer.active_id()
-                );
-            }
+        if !signer.is_recorded(&mut *pool.acquire().await?).await? {
+            return Err(ApiError::unavailable(format!(
+                "The active signing key `{}` was never recorded. Run `apps-server migrate` first.",
+                signer.active_id()
+            )));
         }
+        let mut store = Store::new(pool.clone());
         store.signer = Some(signer.clone());
         store.reviewers = std::env::var("APPS_FRIENDLINESS_REVIEWERS")
             .unwrap_or_default()
@@ -127,29 +181,158 @@ impl AppState {
         let accounts =
             AccountsClient::new(&config.accounts_url).map_err(|e| ApiError::bad(e.to_string()))?;
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(180))
+            .timeout(Duration::from_secs(180))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| ApiError::bad(e.to_string()))?;
         let limiter = ratelimit::Limiter::new(
+            pool.clone(),
             config.rate_limit_reads_per_minute,
             config.rate_limit_writes_per_minute,
             config.rate_limit_streams,
         );
+        let own = vec![
+            tokio::spawn(database::listen(pool, store.events.clone())),
+            tokio::spawn(limiter.upkeep()),
+        ];
         Ok(Arc::new(Self {
             limiter,
             signer,
             runner_probe: Mutex::new(None),
             accounts_provider: Mutex::new(None),
             ting,
+            files: open_files(&config.files).await,
             config,
             identity_cache: Mutex::new(BTreeMap::new()),
-            store: Mutex::new(store),
+            store,
             accounts,
             http,
-            mutation_gate: tokio::sync::Mutex::new(()),
+            stopping: watch::channel(false).0,
+            closing: watch::channel(false).0,
+            own,
         }))
     }
+    /// Wait until there is news, but at most `pause`. False: this copy stops,
+    /// and the worker that asks must end.
+    pub(crate) async fn wait_for_work(
+        &self,
+        news: &mut watch::Receiver<u64>,
+        pause: Duration,
+    ) -> bool {
+        let mut stopping = self.stopping.subscribe();
+        if *stopping.borrow_and_update() {
+            return false;
+        }
+        tokio::select! {
+            _ = stopping.changed() => return false,
+            _ = news.changed() => {},
+            _ = tokio::time::sleep(pause) => {},
+        }
+        true
+    }
+}
+/// Answer requests and do the work on timers until `stop`. Then other copies
+/// take over: this one says at once that it is not ready, answers a little
+/// longer until the load balancer has noticed, ends its event streams, and
+/// finishes what it is doing.
+pub async fn serve(
+    state: Shared,
+    listener: tokio::net::TcpListener,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    /// Kubernetes stops waiting after 30 seconds.
+    const LONGEST_STOP: Duration = Duration::from_secs(25);
+    let workers = start_background(state.clone());
+    let mut stopping = state.stopping.subscribe();
+    let stopped = {
+        let state = state.clone();
+        async move {
+            stop.await;
+            log::info("stopping", json!({}));
+            state.stopping.send_replace(true);
+            tokio::time::sleep(state.config.stop_delay).await;
+            state.closing.send_replace(true);
+        }
+    };
+    let server = axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(stopped);
+    let finished = async {
+        server
+            .await
+            .map_err(|e| ApiError::unavailable(format!("HTTP server stopped: {e}")))?;
+        for worker in workers {
+            let _ = worker.await;
+        }
+        Ok(())
+    };
+    let too_long = async {
+        let _ = stopping.changed().await;
+        tokio::time::sleep(LONGEST_STOP).await;
+    };
+    tokio::select! {
+        result = finished => result,
+        _ = too_long => {
+            log::error("stopped with unfinished requests", json!({}));
+            Ok(())
+        }
+    }
+}
+/// Whether requests should come to this copy now.
+async fn ready(State(s): State<Shared>) -> Response {
+    let answers = async { sqlx::query("SELECT 1").execute(&s.store.pool).await };
+    let ready = !*s.stopping.borrow()
+        && matches!(
+            tokio::time::timeout(Duration::from_secs(2), answers).await,
+            Ok(Ok(_))
+        );
+    let (status, text) = if ready {
+        (axum::http::StatusCode::OK, "ready")
+    } else {
+        (axum::http::StatusCode::SERVICE_UNAVAILABLE, "not ready")
+    };
+    (status, Json(json!({"status":text}))).into_response()
+}
+fn storage_error(what: &str, error: &FileError) {
+    log::error(what, json!({"error":error.to_string()}));
+}
+/// A whole file, for the few places that need all of it.
+pub(crate) async fn read_file(files: &Files, key: &str) -> Result<Option<Bytes>> {
+    let failed = |error: String| {
+        log::error(
+            "a file could not be read",
+            json!({"file":key,"error":error}),
+        );
+        ApiError::unavailable("The file storage does not answer.")
+    };
+    let Some(file) = files.open(key).await.map_err(|e| failed(e.to_string()))? else {
+        return Ok(None);
+    };
+    let bytes = file.body.collect().await;
+    Ok(Some(bytes.map_err(|e| failed(e.to_string()))?.into_bytes()))
+}
+/// Send a file while it is read, so that no copy ever holds all of it.
+fn send_file<const N: usize>(headers: [(&'static str, String); N], file: OpenFile) -> Response {
+    let length = file.info.size.to_string();
+    let parts = futures_util::stream::unfold(Some(file.body), |body| async move {
+        let mut body = body?;
+        match body.next().await? {
+            Ok(part) => Some((Ok(part), Some(body))),
+            Err(error) => {
+                // The length is known, so the receiver sees that bytes are missing.
+                log::error("a file broke off", json!({"error":error.to_string()}));
+                Some((Err(std::io::Error::other("the file broke off")), None))
+            }
+        }
+    });
+    (
+        headers,
+        [("Content-Length", length)],
+        Body::from_stream(parts),
+    )
+        .into_response()
 }
 pub fn router(state: Shared) -> Router {
     Router::new()
@@ -181,6 +364,9 @@ pub fn router(state: Shared) -> Router {
             state.clone(),
             discovery::negotiate,
         ))
+        // For the machine that runs the copies, so without limits.
+        .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
+        .route("/readyz", get(ready))
         .with_state(state)
 }
 const MAX_MEDIA_BYTES: usize = 100 * 1024 * 1024;
@@ -264,7 +450,7 @@ async fn authorize_upload(
     idempotency_key(headers)?;
     let token = auth::bearer(s, headers).await?;
     let who = auth::authoring_identity(s, token.as_deref(), method, path).await?;
-    let app = s.store.lock().unwrap().app(p[1])?;
+    let app = s.store.app(p[1]).await?;
     store::authorize_retry(&app, who.as_ref(), method.as_str(), p)
 }
 async fn handle(
@@ -350,6 +536,9 @@ async fn dispatch(
         return Ok(Json(discovery::capabilities(&s, &q).await?).into_response());
     }
     let raw = read_body(&s, &method, path, &headers, body).await?;
+    if path == "updates" {
+        return Ok(Json(updates::handle(&s, &headers, &client, &raw).await?).into_response());
+    }
     if path.starts_with("auth/") {
         return auth::handle_auth(&s, path, &method, &q, &headers, &raw).await;
     }
@@ -358,9 +547,8 @@ async fn dispatch(
         let key = q.get("key").map(String::as_str).unwrap_or_default();
         let (content_type, name, bytes) = s
             .store
-            .lock()
-            .unwrap()
-            .report_screenshot(report_id, key)?
+            .report_screenshot(report_id, key)
+            .await?
             .ok_or_else(ApiError::missing)?;
         let file: String = name
             .chars()
@@ -417,7 +605,7 @@ async fn dispatch(
     if let Some(who) = &who
         && who.app_audience != model::CATALOG_AUDIENCE
     {
-        integrations::refresh_identity(&s, who)?;
+        integrations::refresh_identity(&s, who).await?;
     }
     if path == "session" && method == Method::GET {
         return Ok(Json(json!({"authenticated":who.is_some(),"account":who})).into_response());
@@ -432,7 +620,7 @@ async fn dispatch(
     let p: Vec<_> = path.trim_matches('/').split('/').collect();
     if p[0] == "friendliness" {
         // Even an idempotent retry requires a current team grant.
-        s.store.lock().unwrap().require_reviewer(who.as_ref())?;
+        s.store.require_reviewer(who.as_ref())?;
     }
     if p[0] == "keys" {
         return signing::handle(&s, &method, &p, &headers, &raw, who.as_ref()).await;
@@ -451,15 +639,15 @@ async fn dispatch(
         _ => None,
     };
     if let Some(feed) = feed {
-        let reader = events::authorize(&s, who.as_ref(), &feed)?;
+        let reader = events::authorize(&s, who.as_ref(), &feed).await?;
         if p.last() == Some(&"stream") {
-            let guard = s.limiter.open_stream(&client)?;
+            let guard = s.limiter.open_stream(&client).await?;
             return events::stream(&s, reader, feed, &q, &headers, guard).await;
         }
-        return Ok(Json(events::list(&s, &reader, feed, &q)?).into_response());
+        return Ok(Json(events::list(&s, &reader, feed, &q).await?).into_response());
     }
     if path == "targets" && method == Method::GET {
-        let c = s.store.lock().unwrap().catalog()?;
+        let c = s.store.catalog().await?;
         let selected: Vec<_> = q
             .get("targets")
             .map(|v| v.split(',').collect())
@@ -476,17 +664,18 @@ async fn dispatch(
         if id.contains('/') {
             return Err(ApiError::missing());
         }
-        let local = s.store.lock().unwrap().catalog()?;
+        let local = s.store.catalog().await?;
         // A historical Accounts ID is available only to its configured owner,
         // signed in; anyone else gets the answer for an invalid ID.
         let valid = valid_app_id(id) || s.config.historical_app_ids.allows(id, who.as_ref());
         let available = valid && !reserved_app_id(id) && !local.apps.contains_key(id);
+        let available = available && !Store::secret_reserved(&mut *s.store.db().await?, id).await?;
         let available = available && integrations::registry_available(&s, id).await?;
         return Ok(Json(json!({"available":available})).into_response());
     }
     if method == Method::GET {
         if p.len() == 5 && p[0] == "apps" && p[2] == "packages" && p[4] == "download" {
-            let app = s.store.lock().unwrap().app(p[1])?;
+            let app = s.store.app(p[1]).await?;
             if !app.visible(who.as_ref()) {
                 return Err(ApiError::missing());
             }
@@ -514,56 +703,62 @@ async fn dispatch(
                     ));
                 }
             }
-            let bytes = tokio::fs::read(s.config.data_dir.join("packages").join(&pkg.sha256))
+            let file = s
+                .files
+                .open(&package_key(&pkg.sha256))
                 .await
-                .map_err(|_| {
+                .unwrap_or_else(|error| {
+                    storage_error("a package could not be opened", &error);
+                    None
+                })
+                .ok_or_else(|| {
                     ApiError::unavailable("The package artifact is unavailable in storage.")
                 })?;
-            return Ok((
+            return Ok(send_file(
                 [
-                    ("Content-Type", "application/gzip"),
-                    ("Cache-Control", "private, no-store"),
+                    ("Content-Type", "application/gzip".into()),
+                    ("Cache-Control", "private, no-store".into()),
                 ],
-                bytes,
-            )
-                .into_response());
+                file,
+            ));
         }
         if p.len() == 4 && p[0] == "apps" && p[2] == "media" {
-            let app = s.store.lock().unwrap().app(p[1])?;
+            let app = s.store.app(p[1]).await?;
             if !app.visible(who.as_ref()) {
                 return Err(ApiError::missing());
             }
             if p[3].len() != 64 || !p[3].bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(ApiError::missing());
             }
-            let mut base = s.config.data_dir.join("media").join(p[1]);
-            if p[1] == APP_ID
-                && !base.join(p[3]).is_file()
+            let open = async |app: &str| {
+                s.files.open(&media_key(app, p[3])).await.map_err(|error| {
+                    storage_error("a picture could not be opened", &error);
+                    ApiError::unavailable("The media storage does not answer.")
+                })
+            };
+            let mut file = open(p[1]).await?;
+            // Pictures from before Silicon Apps had its own app ID.
+            if file.is_none()
+                && p[1] == APP_ID
                 && app
                     .history
                     .iter()
                     .any(|event| event.kind == "app.id_migrated")
             {
-                base = s.config.data_dir.join("media/apps");
+                file = open("apps").await?;
             }
-            let mime = tokio::fs::read_to_string(base.join(format!("{}.mime", p[3])))
-                .await
-                .map_err(|_| ApiError::missing())?;
-            let bytes = tokio::fs::read(base.join(p[3]))
-                .await
-                .map_err(|_| ApiError::missing())?;
-            return Ok((
+            let file = file.ok_or_else(ApiError::missing)?;
+            return Ok(send_file(
                 [
-                    ("Content-Type", mime),
+                    ("Content-Type", file.info.content_type.clone()),
                     ("X-Content-Type-Options", "nosniff".into()),
                     ("Cache-Control", "private, no-store".into()),
                 ],
-                bytes,
-            )
-                .into_response());
+                file,
+            ));
         }
         if p.len() == 3 && p[0] == "apps" && p[2] == "webhook" {
-            let app = s.store.lock().unwrap().app(p[1])?;
+            let app = s.store.app(p[1]).await?;
             if app.deleted_at.is_some() {
                 return Err(ApiError::missing());
             }
@@ -580,9 +775,9 @@ async fn dispatch(
                 .map_err(integrations::accounts_error)?;
             return Ok(Json(result).into_response());
         }
-        let result = s.store.lock().unwrap().read(path, &q, who.as_ref())?;
+        let result = s.store.read(path, &q, who.as_ref()).await?;
         let result = integrations::refresh_view_identities(&s, result).await?;
-        return Ok(Json(result).into_response());
+        return Ok(Json(moved_links::shown(result)).into_response());
     }
     if ![Method::POST, Method::PUT, Method::PATCH, Method::DELETE].contains(&method) {
         return Err(ApiError::missing());
@@ -592,7 +787,8 @@ async fn dispatch(
     }
     auth::check_csrf(&s, &headers)?;
     let key = idempotency_key(&headers)?;
-    let _guard = s.mutation_gate.lock().await;
+    // From here on every query uses the connection of the gate.
+    let mut gate = s.store.gate().await?;
     let actor_uuid = who
         .as_ref()
         .map(|i| i.uuid.clone())
@@ -627,11 +823,8 @@ async fn dispatch(
         mutation_digest.push_str(":platform-confirmed");
     }
     let fingerprint = format!("{}:{}:{}", method.as_str(), path, mutation_digest);
-    s.store.lock().unwrap().expire_secret_replays()?;
-    s.store
-        .lock()
-        .unwrap()
-        .pending_secret(actor, key, &fingerprint)?;
+    Store::expire_secret_replays(&mut gate).await?;
+    Store::pending_secret(&mut gate, actor, key, &fingerprint).await?;
     let media = p.len() == 3 && p[0] == "apps" && p[2] == "media";
     let mut body: Value = if upload || media || raw.is_empty() {
         json!({})
@@ -651,7 +844,7 @@ async fn dispatch(
     }
     // Receipts do not retain permissions after an organization or team change.
     if p.len() >= 2 && p[0] == "apps" && !matches!(p.get(2), Some(&"installs" | &"review")) {
-        let app = s.store.lock().unwrap().app(p[1])?;
+        let app = s.store.app_on(&mut gate, p[1]).await?;
         store::authorize_retry(&app, who.as_ref(), method.as_str(), &p)?;
         if app.uses_organization_permissions(who.as_ref()) {
             if let Some(error) = who.as_ref().and_then(|w| w.publishing_error.as_deref()) {
@@ -682,17 +875,15 @@ async fn dispatch(
         }
     }
     if p.len() == 3 && p[0] == "invites" {
-        s.store
-            .lock()
-            .unwrap()
-            .authorize_invitation(p[1], who.as_ref().ok_or_else(ApiError::auth)?)?;
+        let catalog = s.store.load_on(&mut gate).await?.catalog;
+        Store::authorize_invitation(&catalog, p[1], who.as_ref().ok_or_else(ApiError::auth)?)?;
     }
-    let replay = s.store.lock().unwrap().replay(actor, key, &fingerprint)?;
+    let replay = Store::replay(&mut gate, actor, key, &fingerprint).await?;
     if let Some(mut v) = replay {
         if p == ["apps"]
             && let Some(id) = v["app"]["app_id"].as_str()
         {
-            let app = s.store.lock().unwrap().app(id)?;
+            let app = s.store.app_on(&mut gate, id).await?;
             if app.deleted_at.is_some() {
                 return Err(ApiError::missing());
             }
@@ -705,10 +896,14 @@ async fn dispatch(
                 }
             }
         }
-        return Ok(([("Idempotent-Replayed", "true")], Json(v)).into_response());
+        return Ok((
+            [("Idempotent-Replayed", "true")],
+            Json(moved_links::shown(v)),
+        )
+            .into_response());
     }
     if p.len() == 3 && p[0] == "apps" && p[2] == "organization-access" {
-        let app = s.store.lock().unwrap().app(p[1])?;
+        let app = s.store.app_on(&mut gate, p[1]).await?;
         let org = app
             .organization_id
             .as_deref()
@@ -748,7 +943,7 @@ async fn dispatch(
     }
     // Check app authorization before contacting runners, Accounts or mail providers.
     if p.len() >= 3 && p[0] == "apps" && !matches!(p[2], "installs" | "review") {
-        let app = s.store.lock().unwrap().app(p[1])?;
+        let app = s.store.app_on(&mut gate, p[1]).await?;
         if !app.is_author(who.as_ref()) {
             return Err(ApiError::forbidden());
         }
@@ -757,7 +952,7 @@ async fn dispatch(
         }
     }
     if media {
-        return upload_media(&s, p[1], actor, key, &fingerprint, &headers, raw).await;
+        return upload_media(&s, &mut gate, p[1], actor, key, &fingerprint, &headers, raw).await;
     }
 
     let mut prepared = Prepared::default();
@@ -776,14 +971,11 @@ async fn dispatch(
             && body["app_id"]
                 .as_str()
                 .is_some_and(|id| s.config.historical_app_ids.allows(id, who.as_ref()));
-        let pending = s
-            .store
-            .lock()
-            .unwrap()
-            .pending_secret(actor, key, &fingerprint)?;
+        let pending = Store::pending_secret(&mut gate, actor, key, &fingerprint).await?;
         if pending.is_none()
             && p.len() == 1
-            && !integrations::registry_available(&s, str_field(&body, "app_id")?).await?
+            && (Store::secret_reserved(&mut gate, str_field(&body, "app_id")?).await?
+                || !integrations::registry_available(&s, str_field(&body, "app_id")?).await?)
         {
             return Err(ApiError::conflict(
                 "This app_id already exists in Silicon Accounts. Import existing apps instead of creating a duplicate.",
@@ -794,7 +986,7 @@ async fn dispatch(
                 format!("sa_app_{}", silicon_accounts_client::random_token(32))
             }));
         // Dry-run complete domain validation before an external app registration or secret change.
-        let mut c = s.store.lock().unwrap().catalog()?;
+        let mut c = (*s.store.load_on(&mut gate).await?.catalog).clone();
         let mut outbox = vec![];
         store::validate_mutation(
             &mut c,
@@ -820,13 +1012,15 @@ async fn dispatch(
         };
         let app = c.apps.get(id).unwrap();
         if pending.is_none() {
-            s.store.lock().unwrap().reserve_secret(
+            Store::reserve_secret(
+                &mut gate,
                 actor,
                 key,
                 &fingerprint,
                 id,
                 prepared.secret.as_deref().unwrap(),
-            )?;
+            )
+            .await?;
         }
         integrations::sync_app(&s, app, prepared.secret.as_deref()).await?;
     }
@@ -882,6 +1076,7 @@ async fn dispatch(
     if upload {
         match integrations::validate_package(
             &s,
+            &mut gate,
             p[1],
             p[3],
             actor,
@@ -895,18 +1090,14 @@ async fn dispatch(
             Ok(package) => prepared.package = Some(package),
             Err(error) => {
                 if error.status == axum::http::StatusCode::UNPROCESSABLE_ENTITY {
-                    s.store.lock().unwrap().validation_failure(
-                        p[1],
-                        actor,
-                        key,
-                        &fingerprint,
-                        &error,
-                    )?;
+                    s.store
+                        .validation_failure(&mut gate, p[1], actor, key, &fingerprint, &error)
+                        .await?;
                 }
                 return Err(error);
             }
         }
-        who = auth::authoring_identity(&s, token.as_deref(), &method, path).await?;
+        who = auth::authoring_identity_on(&s, &mut gate, token.as_deref(), &method, path).await?;
     }
     if p.len() >= 3 && p[0] == "apps" && p[2] == "webhook" {
         let t = token.as_deref().ok_or_else(ApiError::auth)?;
@@ -952,7 +1143,7 @@ async fn dispatch(
         || p.len() >= 3 && p[0] == "apps" && matches!(p[2], "authors" | "admin")
         || p.len() == 3 && p[0] == "invites" && p[2] == "accept";
     if sync_change {
-        let mut simulated = s.store.lock().unwrap().catalog()?;
+        let mut simulated = (*s.store.load_on(&mut gate).await?.catalog).clone();
         let mut jobs = vec![];
         store::validate_mutation(
             &mut simulated,
@@ -980,7 +1171,7 @@ async fn dispatch(
         };
         integrations::sync_app(&s, simulated.apps.get(&app_id).unwrap(), None).await?;
     }
-    let (response, replayed) = s.store.lock().unwrap().mutate(Mutation {
+    let mutation = Mutation {
         method: method.as_str(),
         path,
         key,
@@ -988,13 +1179,14 @@ async fn dispatch(
         body: &body,
         digest: &mutation_digest,
         prepared,
-    })?;
+    };
+    let (response, replayed) = s.store.mutate_on(&mut gate, mutation).await?;
     Ok((
         [(
             "Idempotent-Replayed",
             if replayed { "true" } else { "false" },
         )],
-        Json(response),
+        Json(moved_links::shown(response)),
     )
         .into_response())
 }
@@ -1028,8 +1220,10 @@ fn author_upload_signature(
         )),
     }
 }
+#[allow(clippy::too_many_arguments)]
 async fn upload_media(
     s: &Shared,
+    gate: &mut sqlx::PgConnection,
     app_id: &str,
     actor: &str,
     key: &str,
@@ -1076,27 +1270,25 @@ async fn upload_media(
         ));
     }
     let digest = hash(&raw);
-    let base = s.config.data_dir.join("media").join(app_id);
-    tokio::fs::create_dir_all(&base)
+    let size = raw.len();
+    // The type belongs to the file. Identical bytes can satisfy multiple media
+    // magic signatures; a retry must never change the type of an existing URL.
+    s.files
+        .save(&media_key(app_id, &digest), raw, mime)
         .await
-        .map_err(|_| ApiError::unavailable("Cannot create media storage."))?;
-    // Reserve the type first. Identical bytes can satisfy multiple media magic
-    // signatures; a retry must never change the type of an existing URL.
-    objects::publish(&base.join(format!("{digest}.mime")), mime.as_bytes())
-        .await
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
+        .map_err(|error| match error {
+            FileError::Different(_) => {
                 ApiError::conflict("These media bytes already have a different Content-Type.")
-            } else {
-                ApiError::unavailable("Cannot save media metadata.")
+            }
+            error => {
+                storage_error("a picture could not be saved", &error);
+                ApiError::unavailable("Cannot save media.")
             }
         })?;
-    objects::publish(&base.join(&digest), &raw)
-        .await
-        .map_err(|_| ApiError::unavailable("Cannot save media."))?;
-    let result = json!({"url":format!("/v1/apps/{app_id}/media/{digest}"),"id":digest,"kind":if mime.starts_with("image/"){"image"}else{"video"},"size":raw.len(),"content_type":mime});
-    let mut store = s.store.lock().unwrap();
-    let mut c = store.catalog()?;
+    let result = json!({"url":format!("/v1/apps/{app_id}/media/{digest}"),"id":digest,"kind":if mime.starts_with("image/"){"image"}else{"video"},"size":size,"content_type":mime});
+    let mut tx = gate.begin().await?;
+    let loaded = s.store.load_to_change(&mut tx).await?;
+    let mut c = (*loaded.catalog).clone();
     let marks = events::marks(&c);
     c.apps.get_mut(app_id).ok_or_else(ApiError::missing)?.event(
         actor,
@@ -1110,14 +1302,10 @@ async fn upload_media(
         .last_mut()
         .unwrap()
         .idempotency_key = Some(key.into());
-    let tx = store.connection.transaction()?;
-    Store::save_catalog(&tx, &c, &marks)?;
-    tx.execute(
-        "INSERT INTO idempotency(actor,key,fingerprint,response,created_at) VALUES(?1,?2,?3,?4,?5)",
-        rusqlite::params![actor, key, fingerprint, result.to_string(), now()],
-    )?;
-    tx.commit()?;
-    store.notify_events();
+    Store::save_catalog(&mut tx, &c, loaded.revision, &marks).await?;
+    Store::remember_answer(&mut tx, actor, key, fingerprint, &result).await?;
+    tx.commit().await?;
+    s.store.notify_events();
     Ok(Json(result).into_response())
 }
 pub use integrations::start_background;

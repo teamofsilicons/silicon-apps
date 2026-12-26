@@ -7,11 +7,11 @@ use axum::{body::Body, http::Request};
 use common::*;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, Shared, config::HistoricalAppIds, router, store::hash};
+use silicon_apps_server::{Shared, config::HistoricalAppIds, router, store::hash};
 use tower::ServiceExt;
 
 /// `dm` belongs to alice (`dev:alice:c:alice`, UUID `alice`).
-fn historical_state(dir: &std::path::Path, runner: Option<&str>) -> Shared {
+async fn historical_state(dir: &std::path::Path, runner: Option<&str>) -> Shared {
     let mut cfg = config(dir);
     cfg.historical_app_ids = HistoricalAppIds::parse("dm:alice").unwrap();
     if let Some(url) = runner {
@@ -22,7 +22,7 @@ fn historical_state(dir: &std::path::Path, runner: Option<&str>) -> Shared {
             .map(|t| t.to_string())
             .collect();
     }
-    AppState::new(cfg).unwrap()
+    open_state(cfg).await
 }
 async fn get(app: &axum::Router, path: &str, token: Option<&str>) -> Response {
     send(app, "GET", path, token, None, None, &[]).await
@@ -44,14 +44,8 @@ async fn create(app: &axum::Router, token: &str, id: &str, key: &str) -> Respons
     )
     .await
 }
-fn pending_secrets(state: &Shared) -> i64 {
-    state
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .query_row("SELECT COUNT(*) FROM pending_secrets", [], |r| r.get(0))
-        .unwrap()
+async fn pending_secrets(state: &Shared) -> i64 {
+    one(&state.store, "SELECT COUNT(*) FROM pending_secrets").await
 }
 async fn upload(app: &axum::Router, path: &str, mime: &str, bytes: Vec<u8>, key: &str) -> Response {
     let response = app
@@ -82,7 +76,7 @@ async fn upload(app: &axum::Router, path: &str, mime: &str, bytes: Vec<u8>, key:
 #[tokio::test]
 async fn a_historical_id_is_available_only_to_its_signed_in_owner() {
     let dir = tempfile::tempdir().unwrap();
-    let app = router(historical_state(dir.path(), None));
+    let app = router(historical_state(dir.path(), None).await);
     let invalid = (200, json!({"available":false}));
     // An unconfigured two-character ID is invalid for everyone, alice included.
     assert_eq!(availability(&app, "wf", None).await, invalid);
@@ -112,7 +106,7 @@ async fn a_historical_id_is_available_only_to_its_signed_in_owner() {
 #[tokio::test]
 async fn only_the_configured_owner_can_create_a_historical_id() {
     let dir = tempfile::tempdir().unwrap();
-    let state = historical_state(dir.path(), None);
+    let state = historical_state(dir.path(), None).await;
     let app = router(state.clone());
     // An unconfigured two-character ID is refused as invalid.
     let invalid = create(&app, ALICE, "wf", "create-wf").await;
@@ -142,17 +136,8 @@ async fn only_the_configured_owner_can_create_a_historical_id() {
     )
     .await;
     assert_eq!(anonymous.status, 401, "{}", anonymous.body);
-    assert!(
-        state
-            .store
-            .lock()
-            .unwrap()
-            .catalog()
-            .unwrap()
-            .apps
-            .is_empty()
-    );
-    assert_eq!(pending_secrets(&state), 0);
+    assert!(state.store.catalog().await.unwrap().apps.is_empty());
+    assert_eq!(pending_secrets(&state).await, 0);
 
     // Its owner creates it like any app: the secret shown once, the owner as
     // first author and admin, an unpublished draft.
@@ -170,7 +155,7 @@ async fn only_the_configured_owner_can_create_a_historical_id() {
     let secret = created.body["app_secret"].as_str().unwrap();
     assert!(secret.starts_with("sa_app_"), "{secret}");
     assert_eq!(
-        state.store.lock().unwrap().app("dm").unwrap().secret_hash,
+        state.store.app("dm").await.unwrap().secret_hash,
         hash(secret.as_bytes())
     );
     // Retrying replays the same answer and secret; a new request conflicts.
@@ -182,7 +167,7 @@ async fn only_the_configured_owner_can_create_a_historical_id() {
     assert_eq!(again.status, 409, "{}", again.body);
     let later = create(&app, BOB, "dm", "create-dm-bob-later").await;
     assert_eq!((later.status, &later.body), (invalid.status, &invalid.body));
-    assert_eq!(pending_secrets(&state), 0);
+    assert_eq!(pending_secrets(&state).await, 0);
 
     // Creating an ordinary ID is unchanged.
     let ring = create(&app, ALICE, "ring", "create-ring").await;
@@ -252,7 +237,7 @@ async fn the_owner_registers_a_historical_id_with_accounts_unless_accounts_holds
     cfg.accounts_url = accounts_url;
     cfg.accounts_service_token = Some("server-test-token".into());
     cfg.historical_app_ids = HistoricalAppIds::parse("dm:alice,wf:alice").unwrap();
-    let state = AppState::new(cfg).unwrap();
+    let state = open_state(cfg).await;
     let app = router(state.clone());
 
     // dm is free in Apps and in Accounts: its owner creates it, and Accounts
@@ -284,14 +269,14 @@ async fn the_owner_registers_a_historical_id_with_accounts_unless_accounts_holds
         "This app_id already exists in Silicon Accounts. Import existing apps instead of creating a duplicate."
     );
     assert_eq!(synced.lock().unwrap().len(), 1);
-    assert!(state.store.lock().unwrap().app("wf").is_err());
-    assert_eq!(pending_secrets(&state), 0);
+    assert!(state.store.app("wf").await.is_err());
+    assert_eq!(pending_secrets(&state).await, 0);
     task.abort();
 }
 
 #[tokio::test]
 async fn without_the_setting_a_two_character_id_cannot_be_created() {
-    let (_dir, state, app) = fresh();
+    let (_dir, state, app) = fresh().await;
     assert!(state.config.historical_app_ids.is_empty());
     assert_eq!(
         availability(&app, "dm", Some(ALICE)).await,
@@ -303,23 +288,14 @@ async fn without_the_setting_a_two_character_id_cannot_be_created() {
         refused.body["error"]["message"],
         "app_id must be 3–30 lowercase letters, digits, hyphens or underscores."
     );
-    assert!(
-        state
-            .store
-            .lock()
-            .unwrap()
-            .catalog()
-            .unwrap()
-            .apps
-            .is_empty()
-    );
+    assert!(state.store.catalog().await.unwrap().apps.is_empty());
 }
 
 #[tokio::test]
 async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other() {
     let (runner, task) = fake_runner("dm").await;
     let dir = tempfile::tempdir().unwrap();
-    let state = historical_state(dir.path(), Some(&runner));
+    let state = historical_state(dir.path(), Some(&runner)).await;
     let app = router(state.clone());
     assert_eq!(create(&app, ALICE, "dm", "create-dm").await.status, 200);
     let as_alice = |method: &'static str, path: String, body: Value, key: &'static str| {
@@ -476,6 +452,8 @@ fn the_api_refuses_to_start_with_an_invalid_historical_app_id() {
     let dir = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_apps-server"))
         .env_clear()
+        .env("DATABASE_URL", "postgres://127.0.0.1:1/nothing")
+        .env("APPS_FILES_DIR", dir.path().join("files"))
         .env("APPS_DATA_DIR", dir.path())
         .env("APPS_HISTORICAL_APP_IDS", "dm:zQo,abc:zQo")
         .output()
@@ -487,5 +465,5 @@ fn the_api_refuses_to_start_with_an_invalid_historical_app_id() {
         "invalid_historical_app_ids: APPS_HISTORICAL_APP_IDS: `abc` has 3 or more characters, so it is an ordinary new app ID; list only historical app IDs of 1 or 2 characters.",
         "{stderr}"
     );
-    assert!(!dir.path().join("apps.sqlite").exists());
+    assert!(!dir.path().join("files").exists());
 }

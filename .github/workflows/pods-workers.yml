@@ -17,7 +17,7 @@ jobs:
   check:
     name: ${{ github.ref_name }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -47,6 +47,21 @@ jobs:
           docker run --rm --read-only --user 65532:65532 silicon-apps-move-data --version
           docker build -t silicon-apps .
           docker images | grep silicon-apps
-      - name: Updater
+      # Every part runs, whatever happened before, so that one run shows all faults.
+      - name: Everything joined
         if: github.ref_name == 'pods/updater'
-        run: cargo test -p silicon-apps-client --locked --no-fail-fast
+        run: |
+          failed=0
+          part() { echo "== $*"; "$@" || { echo "FAIL $*"; failed=1; }; }
+          docker build -q -t silicon-apps . > image.log 2>&1 & image=$!
+          part scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked --no-fail-fast
+          part scripts/with-postgres.sh cargo test -p silicon-apps-server --locked --no-fail-fast
+          part scripts/with-postgres.sh cargo test -p silicon-apps-client --locked --no-fail-fast
+          part scripts/with-postgres.sh cargo test -p silicon-apps-cli --locked --no-fail-fast
+          part cargo test -p silicon-apps-package --locked --no-fail-fast
+          part wait "$image"; tail -40 image.log
+          part docker build -q -t silicon-apps-move-data --target move-data .
+          part docker run --rm --read-only --user 65532:65532 silicon-apps-move-data --version
+          docker images | grep silicon-apps
+          part bash deploy/pods/two-copies.sh silicon-apps
+          exit $failed

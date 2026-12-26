@@ -299,6 +299,11 @@ op("POST","/v1/apps/{app_id}/packages/{target}","uploadPackage","Upload a packag
                 {"name":"X-Apps-Author-Signature","in":"header","required":False,"description":"Base64 Ed25519 signature over the author package message.","schema":{"type":"string"}}],
    body={"required":True,"content":{"application/gzip":{"schema":{"type":"string","format":"binary"}}}},
    errors=("BadRequest","Unauthorized","Forbidden","NotFound","Conflict","Unprocessable","RateLimited","Unavailable"),mutation=True)
+INSTALLED_APP = {"app_id":S,"channel":{"type":"string","enum":["production","development"]},"target":{"type":"string","enum":TARGETS}}
+op("POST","/v1/updates","findUpdates","Ask which installed apps have an update","Releases","One question for up to 100 installed apps. The answer names only the apps that need something, so nothing new is `{\"changed\":[],\"unavailable\":[]}`. `changed` names the release that `resolve` would now install; `unavailable` holds the error that `resolve` would answer with, and a private app you cannot see looks like a missing one. It changes nothing and needs no `Idempotency-Key`. Public apps need no sign-in. Each app counts as one read towards the rate limit.",{"200":ok(obj({
+    "changed":arr(obj({**INSTALLED_APP,"release_id":S,"version":S},["app_id","channel","target","release_id","version"])),
+    "unavailable":arr(obj({**INSTALLED_APP,"error":obj({"status":I,"code":S,"message":S,"hint":S,"details":{"description":"Extra structured data, or null."}},["status","code","message","hint","details"])},["app_id","channel","target","error"]))},["changed","unavailable"]))},
+   body=json_body(obj({"items":{**arr(obj({**INSTALLED_APP,"release_id":{"type":"string","description":"The release that is installed now."}},["app_id","channel","target","release_id"])),"maxItems":100}},["items"])),errors=("BadRequest","RateLimited"))
 op("GET","/v1/apps/{app_id}/packages/{package_id}/download","downloadPackage","Download a package","Releases","The package bytes. Visibility is checked on every download; check the SHA-256 and the signature from `resolve` before you run anything. Packages that belong only to withdrawn releases return 410 to everyone but the app's authors.",
    {"200":{"description":"The package archive.","content":{"application/gzip":{"schema":{"type":"string","format":"binary"}}}}},
    parameters_=[param("AppId"),{"name":"package_id","in":"path","required":True,"description":"The package's ID.","schema":{"type":"string"}}],errors=("Unauthorized","NotFound","Gone","RateLimited","Unavailable"))
@@ -445,7 +450,7 @@ doc = {
    "description": (
      "Silicon Apps is the app store and developer platform for Carbons and Silicons.\n\n"
      "Public catalog reads need no token. Runtime user storage uses scoped Accounts proofs as documented on its operations. Authoring and other account operations take `Authorization: Bearer <Silicon Accounts access token for the silicon-apps audience>`; a Silicon gets one without a browser by exchanging a single-use token at `POST /v1/auth/exchange`.\n\n"
-     "Every POST, PUT, PATCH and DELETE outside `/v1/auth` needs an `Idempotency-Key`. Retry with the same key and body after an unknown outcome; the response then carries `Idempotent-Replayed: true`.\n\n"
+     "Every POST, PUT, PATCH and DELETE outside `/v1/auth` and `/v1/updates` needs an `Idempotency-Key`. Retry with the same key and body after an unknown outcome; the response then carries `Idempotent-Replayed: true`.\n\n"
      "Choose an API version with the `Apps-Version` request header (current: `2026-10-09`). Each response names the version it used. Unknown versions return 400 `unsupported_api_version`.\n\n"
      "Each client gets 600 reads and 120 writes per minute by default and 10 open event streams. Responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a 429 carries `Retry-After`.\n\n"
      "Errors are always `{\"error\":{\"code\",\"message\",\"hint\",\"details\"}}`.\n\n"

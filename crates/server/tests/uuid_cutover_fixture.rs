@@ -1,5 +1,10 @@
-//! Opt-in local cutover fixture. Accounts authentication is real; package bytes are
-//! deliberately seeded after inspection, so this is retention proof, not runner proof.
+//! Left out of the build: this prepared a local SQLite file for the change of
+//! account UUIDs in November 2026, and that change is done. It never ran by
+//! itself; the script it fed, scripts/migrate_account_uuids.py, still works on
+//! SQLite only and has its own tests.
+#![cfg(any())]
+// Opt-in local cutover fixture. Accounts authentication is real; package bytes are
+// deliberately seeded after inspection, so this is retention proof, not runner proof.
 mod common;
 
 use axum::http::StatusCode;

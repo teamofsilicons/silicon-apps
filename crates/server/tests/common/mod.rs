@@ -10,21 +10,167 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use silicon_apps_server::{
     AppState, Shared,
-    config::Config,
+    config::{Config, FileSettings},
     model::*,
     router,
-    store::{Mutation, Prepared, hash},
+    store::{Mutation, Prepared, Store, hash},
 };
-use std::{net::SocketAddr, time::Duration};
+use silicon_apps_storage::files::{PACKAGE_TYPE, package_key};
+use std::{net::SocketAddr, path::Path, time::Duration};
 use tower::ServiceExt;
 
 pub const ALICE: &str = "dev:alice:c:alice";
 pub const BOB: &str = "dev:bob:c:bob";
 pub const CAROL: &str = "dev:carol:si:carol";
 
-pub fn config(dir: &std::path::Path) -> Config {
+/// The empty Postgres that the tests may use, without a database name.
+fn server_url() -> url::Url {
+    let url = std::env::var("TEST_DATABASE_URL").expect(
+        "TEST_DATABASE_URL is not set. Run the tests with scripts/with-postgres.sh cargo test ...",
+    );
+    url.parse().unwrap()
+}
+/// Every test folder has its own database: locks and news belong to a database,
+/// so tests never see each other. The same folder is the same database again.
+fn database_of(dir: &Path) -> String {
+    format!("test_{}", &hash(dir.to_str().unwrap().as_bytes())[..32])
+}
+pub async fn create_database(config: &Config) {
+    let url: url::Url = config.database_url.parse().unwrap();
+    let name = url.path().trim_start_matches('/');
+    use sqlx::Connection;
+    let mut server = sqlx::PgConnection::connect(server_url().as_str())
+        .await
+        .unwrap();
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname=$1)")
+            .bind(name)
+            .fetch_one(&mut server)
+            .await
+            .unwrap();
+    if !exists {
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&mut server)
+            .await
+            .unwrap();
+    }
+}
+/// What a deployment does: `migrate`, then one copy of the server.
+pub async fn try_state(config: Config) -> silicon_apps_server::error::Result<Shared> {
+    create_database(&config).await;
+    silicon_apps_server::migrate(&config).await?;
+    AppState::new(config).await
+}
+pub async fn open_state(config: Config) -> Shared {
+    try_state(config).await.unwrap()
+}
+/// Only the records, without a server around them.
+pub async fn open_store(dir: &Path) -> Store {
+    let config = config(dir);
+    create_database(&config).await;
+    let pool = silicon_apps_storage::database::connect(&config.database_url, 3)
+        .await
+        .unwrap();
+    silicon_apps_storage::database::migrate(&pool)
+        .await
+        .unwrap();
+    Store::new(pool)
+}
+pub async fn new_store() -> Store {
+    open_store(tempfile::tempdir().unwrap().path()).await
+}
+/// Run one statement; returns how many rows it changed.
+pub async fn run(store: &Store, sql: &'static str) -> u64 {
+    sqlx::query(sql)
+        .execute(&store.pool)
+        .await
+        .unwrap()
+        .rows_affected()
+}
+/// The only value that a query returns.
+pub async fn one<T>(store: &Store, sql: &'static str) -> T
+where
+    T: Send + Unpin,
+    (T,): for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
+{
+    sqlx::query_scalar(sql)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+/// The saved catalog, byte for byte.
+pub async fn document(store: &Store) -> String {
+    one(store, "SELECT document FROM catalog").await
+}
+/// Replace the saved catalog without any check, as an operator could.
+pub async fn put_catalog(store: &Store, document: impl AsRef<str>) {
+    sqlx::query("UPDATE catalog SET document=$1,revision=revision+1 WHERE id=1")
+        .bind(document.as_ref())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+}
+pub async fn save_package(state: &Shared, bytes: &[u8]) {
+    state
+        .files
+        .save(
+            &package_key(&hash(bytes)),
+            bytes.to_vec().into(),
+            PACKAGE_TYPE,
+        )
+        .await
+        .unwrap();
+}
+/// What scripts/migrate_account_uuids.py did once to the SQLite records, for
+/// the few places these tests have: new account UUIDs everywhere, and no old
+/// event is ever sent again. The script itself has its own tests.
+pub async fn renumber_accounts(store: &Store, accounts: &[(&str, &str)]) {
+    fn rename(value: Value, accounts: &[(&str, &str)]) -> Value {
+        let new = |text: String| {
+            let found = accounts.iter().find(|(old, _)| *old == text);
+            found.map_or(text, |(_, new)| (*new).to_owned())
+        };
+        match value {
+            Value::String(text) => json!(new(text)),
+            Value::Array(items) => items.into_iter().map(|v| rename(v, accounts)).collect(),
+            Value::Object(fields) => fields
+                .into_iter()
+                .map(|(k, v)| (k, rename(v, accounts)))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            other => other,
+        }
+    }
+    let catalog = serde_json::from_str(&document(store).await).unwrap();
+    put_catalog(store, rename(catalog, accounts).to_string()).await;
+    for (old, new) in accounts {
+        for sql in [
+            "UPDATE subscriptions SET owner_uuid=$2 WHERE owner_uuid=$1",
+            "UPDATE idempotency SET actor=$2 WHERE actor=$1",
+            "UPDATE author_keys SET owner_uuid=$2 WHERE owner_uuid=$1",
+            "INSERT INTO account_uuid_migrations VALUES($1,$2,'carbon','2026-11-20T00:00:00Z')",
+        ] {
+            sqlx::query(sql)
+                .bind(old)
+                .bind(new)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
+    }
+    run(store, "INSERT INTO event_identity_retirements SELECT seq,'2026-11-20T00:00:00Z','account_uuid_migrated' FROM events").await;
+    run(store, "UPDATE subscription_deliveries SET status='failed',last_error='account_uuid_migrated: refresh the current app catalog' WHERE status='pending'").await;
+}
+
+pub fn config(dir: &Path) -> Config {
+    let mut database = server_url();
+    database.set_path(&database_of(dir));
     Config {
         bind: "127.0.0.1:0".parse().unwrap(),
+        database_url: database.into(),
+        database_connections: 5,
+        files: FileSettings::Folder(dir.join("files")),
+        stop_delay: Duration::from_millis(200),
         data_dir: dir.to_owned(),
         dev_auth: true,
         organizations_url: None,
@@ -46,6 +192,7 @@ pub fn config(dir: &std::path::Path) -> Config {
         rate_limit_reads_per_minute: 600,
         rate_limit_writes_per_minute: 120,
         rate_limit_streams: 10,
+        trusted_proxy_networks: Default::default(),
         signing_keys: None,
         revoked_signing_keys: vec![],
     }
@@ -130,7 +277,7 @@ pub async fn call(
 }
 
 /// Apply a catalog mutation directly, as the HTTP layer does after its checks.
-pub fn mutate(
+pub async fn mutate(
     state: &Shared,
     who: &str,
     method: &str,
@@ -152,8 +299,6 @@ pub fn mutate(
     let digest = hash(body.to_string().as_bytes());
     state
         .store
-        .lock()
-        .unwrap()
         .mutate(Mutation {
             method,
             path,
@@ -163,13 +308,14 @@ pub fn mutate(
             digest: &digest,
             prepared,
         })
+        .await
         .unwrap()
         .0
 }
 
 /// A published app by `author` with the required validated packages and a development
 /// release, without a runner. Returns (package_id, development release id).
-pub fn seed_app(
+pub async fn seed_app(
     state: &Shared,
     author: &str,
     app_id: &str,
@@ -188,7 +334,7 @@ pub fn seed_app(
             secret: Some("secret".into()),
             ..Default::default()
         },
-    );
+    ).await;
     mutate(
         state,
         author,
@@ -197,7 +343,8 @@ pub fn seed_app(
         &format!("{app_id}-tags"),
         json!({"tags":tags,"interface_api_documentation_url":"https://example.com/interface-api"}),
         Prepared::default(),
-    );
+    )
+    .await;
     let package_id = format!("{app_id}-{target}-pkg");
     let mut package_ids = vec![];
     let mut targets = vec![target];
@@ -220,11 +367,7 @@ pub fn seed_app(
             inspected: true,
             author_signature: None,
         };
-        std::fs::write(
-            state.config.data_dir.join("packages").join(&package.sha256),
-            bytes,
-        )
-        .unwrap();
+        save_package(state, bytes.as_bytes()).await;
         package_ids.push(package.id.clone());
         mutate(
             state,
@@ -237,7 +380,8 @@ pub fn seed_app(
                 package: Some(package),
                 ..Default::default()
             },
-        );
+        )
+        .await;
     }
     let release = mutate(
         state,
@@ -247,7 +391,8 @@ pub fn seed_app(
         &format!("{app_id}-release"),
         json!({"version":"0.1.0","package_ids":package_ids}),
         Prepared::default(),
-    );
+    )
+    .await;
     if publish {
         mutate(
             state,
@@ -257,7 +402,8 @@ pub fn seed_app(
             &format!("{app_id}-publish"),
             json!({}),
             Prepared::default(),
-        );
+        )
+        .await;
     }
     (package_id, release["id"].as_str().unwrap().to_owned())
 }
@@ -270,9 +416,9 @@ pub async fn serve(state: Shared) -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (base, task)
 }
-pub fn fresh() -> (tempfile::TempDir, Shared, Router) {
+pub async fn fresh() -> (tempfile::TempDir, Shared, Router) {
     let dir = tempfile::tempdir().unwrap();
-    let state = AppState::new(config(dir.path())).unwrap();
+    let state = open_state(config(dir.path())).await;
     let app = router(state.clone());
     (dir, state, app)
 }
@@ -392,4 +538,15 @@ pub async fn wait_until<F: FnMut() -> bool>(mut check: F, seconds: u64) -> bool 
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     check()
+}
+/// The same for a check that asks the database.
+pub async fn wait_for(mut check: impl AsyncFnMut() -> bool, seconds: u64) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    while tokio::time::Instant::now() < deadline {
+        if check().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    check().await
 }

@@ -121,12 +121,18 @@ pub async fn negotiate(State(s): State<Shared>, mut request: Request, next: Next
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
-    let key = ClientKey::from_request(request.headers(), peer, s.config.pages_key.as_deref());
+    let key = ClientKey::from_request(
+        request.headers(),
+        peer,
+        s.config.pages_key.as_deref(),
+        &s.config.trusted_proxy_networks,
+    );
     let decision = if request.uri().path() == "/health" {
         None
     } else {
-        let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
-        s.limiter.check(&key, write)
+        let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS")
+            && request.uri().path() != "/v1/updates";
+        s.limiter.check(&key, write, 1).await
     };
     if let Some(d) = decision.as_ref().filter(|d| !d.allowed) {
         let mut response = d.error().into_response();
@@ -283,22 +289,17 @@ pub async fn agent_card(State(s): State<Shared>) -> Response {
 }
 
 /// `/.well-known/silicon-apps-keys.json`: the public keys that sign releases.
-pub async fn signing_keys(State(s): State<Shared>) -> Response {
-    let document = {
-        let store = s.store.lock().unwrap();
-        s.signer.document(&store.connection, &s.config.public_url)
-    };
-    match document {
-        Ok(document) => (
-            [
-                ("Cache-Control", "public, max-age=300"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            Json(document),
-        )
-            .into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn signing_keys(State(s): State<Shared>) -> Result<Response> {
+    let mut db = s.store.db().await?;
+    let document = s.signer.document(&mut db, &s.config.public_url).await?;
+    Ok((
+        [
+            ("Cache-Control", "public, max-age=300"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+        Json(document),
+    )
+        .into_response())
 }
 
 /// The isolated runner answers any HTTP request when it is up. Cached briefly.
@@ -417,7 +418,7 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
             "effect":"A withdrawn release is never served. Installs resolve to the latest good release on its channel, and the updater moves installed copies off it on the next check.",
             "event":"release.withdrawn"
         },
-        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /v1/auth/*","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
+        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /v1/auth/* and /v1/updates","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
         "rate_limits":{
             "window_seconds":WINDOW_SECONDS,
             "reads_per_window":s.limiter.reads_per_minute,
