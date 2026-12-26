@@ -43,17 +43,20 @@ settings=(
   -e APPS_FILES_BUCKET=apps -e APPS_FILES_ENDPOINT=http://127.0.0.1:9090
   -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test -e AWS_REGION=us-east-1 -e AWS_EC2_METADATA_DISABLED=true
   -e "APPS_SIGNING_KEYS=$key"
+  -e SILICON_ACCOUNTS_BACKEND_URL=http://127.0.0.1:8090 -e SILICON_ORGANIZATIONS_BACKEND_URL=http://127.0.0.1:8090  # never the real ones
   -e APPS_RATE_LIMIT_READS_PER_MINUTE=0 -e APPS_RATE_LIMIT_WRITES_PER_MINUTE=0
 )
 development=(
-  -e APPS_DEV_AUTH=1 -e APPS_ACCOUNTS_APP_SECRET=test -e SILICON_ACCOUNTS_BACKEND_URL=http://127.0.0.1:8090
+  -e APPS_DEV_AUTH=1 -e APPS_ACCOUNTS_APP_SECRET=test
   -e SILICON_APPS_BACKEND_URL=http://127.0.0.1:8081 -e SILICON_APPS_URL=http://127.0.0.1:8081
 )
 box=(--network "$network" --read-only --tmpfs /tmp:size=64m --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --memory 1g)
 copy() { # copy NUMBER
   must docker run -d --name "$run-$1" "${box[@]}" "${settings[@]}" "${development[@]}" -e "APPS_BIND=127.0.0.1:808$1" "$image" serve >/dev/null
 }
-must docker run --rm "${box[@]}" "${settings[@]}" "${development[@]}" "$image" migrate
+migrate() { docker run --rm "${box[@]}" "${settings[@]}" "${development[@]}" "$image" migrate; }
+migrate && migrate || { echo "FAIL 0. migrate prepares an empty database, and a second run is harmless"; exit 1; }
+echo "PASS 0. migrate prepares an empty database, and a second run is harmless"
 copy 1
 copy 2
 must client ready 8081 8082
@@ -85,12 +88,12 @@ point 1 "What copy 1 saves, copy 2 reads at once, sign-in too" client share
 point 2 "A live stream on one copy gets what happens on the other" client live
 point 3 "Every webhook arrives once" client once
 idle="$(docker stats --no-stream --format '{{.MemUsage}}' "$run-1" | cut -d/ -f1)"
-point 4 "Copy 1 stops in the middle of requests and none is lost" stop_in_the_middle
+point 4 "Copy 1 stops in the middle of work: nothing is lost, nothing happens twice" stop_in_the_middle
 point 5 "Both start again with nothing kept, and everything is there" start_again
 
 # The settings of a real pod: port 8080 on every address, no development sign-in.
 must docker run -d --name "$run-open" "${box[@]}" "${settings[@]}" -e APPS_BIND=0.0.0.0:8080 -e APPS_IMPORT_ACCOUNTS=0 \
-  -e SILICON_ACCOUNTS_BACKEND_URL=http://127.0.0.1:8090 -e SILICON_APPS_BACKEND_URL=https://backend.example.com -e SILICON_APPS_URL=https://example.com \
+  -e SILICON_APPS_BACKEND_URL=https://backend.example.com -e SILICON_APPS_URL=https://example.com \
   -e APPS_ACCOUNTS_APP_SECRET=test "$image" serve >/dev/null
 point 6 "It is ready with the settings of a real pod" client ready 8080
 [ "$failed" = 0 ] || docker logs --tail 20 "$run-open"

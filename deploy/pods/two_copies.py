@@ -249,29 +249,38 @@ def hooks():
         return []
 
 
+def delivered(want, seconds=40):
+    """Every version in `want` reaches the webhook, and no event comes twice."""
+    prefix = want[0].rsplit('.', 1)[0] + '.'
+    def versions():
+        return sorted((e['data']['version'] for e in hooks() if e['type'] == 'release.created' and e['data']['version'].startswith(prefix)),
+                      key=lambda version: int(version.rsplit('.', 1)[1]))
+    end = time.time() + seconds
+    while time.time() < end and versions() != want:
+        time.sleep(0.5)
+    time.sleep(6)  # time for a second delivery that must not come
+    check(versions() == want, f'the webhook got {versions()} and not {want}')
+    ids = [e['event_id'] for e in hooks()]
+    check(len(ids) == len(set(ids)), 'an event was delivered twice')
+    return len(ids)
+
+
 def once():
     ok(8081, 'POST', '/v1/apps', {'app_id': 'hooked', 'name': 'Hooked'})
     ok(8082, 'POST', '/v1/subscriptions', {'app_id': 'hooked', 'types': ['*'], 'delivery': {'mode': 'webhook', 'url': 'http://127.0.0.1:8090/hook'}})
     data = package('hooked', 1000)
-    ids = [ok(8081, 'POST', '/v1/apps/hooked/packages/macos-aarch64', data, UPLOAD)['id']]
-    for n in range(12):
-        release(8081 + n % 2, 'hooked', ids[0], f'1.0.{n}')
+    package_id = ok(8081, 'POST', '/v1/apps/hooked/packages/macos-aarch64', data, UPLOAD)['id']
     want = [f'1.0.{n}' for n in range(12)]
-    def versions():
-        return sorted((e['data']['version'] for e in hooks() if e.get('type') == 'release.created'), key=lambda v: int(v.split('.')[2]))
-    end = time.time() + 40
-    while time.time() < end and versions() != want:
-        time.sleep(0.5)
-    time.sleep(6)  # time for a second delivery that must not come
-    check(versions() == want, f'the webhook got {versions()}')
-    ids = [e['id'] for e in hooks()]
-    check(len(ids) == len(set(ids)), 'an event was delivered twice')
-    print(f'  {len(ids)} deliveries, each once')
+    for n, version in enumerate(want):
+        release(8081 + n % 2, 'hooked', package_id, version)
+    print(f'  {delivered(want)} deliveries, each once')
 
 
 def stopping():
-    """Slow uploads and many small requests run on copy 1 while it is stopped."""
+    """Slow uploads, many small requests and webhooks run on copy 1 while it is stopped."""
     ok(8082, 'POST', '/v1/apps', {'app_id': 'stopping', 'name': 'Stopping'})
+    hooked = ok(8082, 'POST', '/v1/apps/hooked/packages/macos-aarch64', package('hooked', 1000), UPLOAD)['id']
+    released = []
     stream = Stream(8081)
     uploads, problems, counts, moved = [], [], {8081: 0, 8082: 0}, []
     started = threading.Barrier(5)
@@ -319,9 +328,22 @@ def stopping():
                 problems.append(f'a request to port {port} got {status!r}, {time.time() - began:.2f} s after it began')
             counts[port] += 1
 
+    def webhooks():
+        # Both copies deliver these, also in the moment when copy 1 stops.
+        while not done.is_set():
+            version = f'2.0.{len(released)}'
+            try:
+                release(8082, 'hooked', hooked, version)
+            except (OSError, http.client.HTTPException, SystemExit) as error:
+                problems.append(f'release {version} failed: {error!r}')
+                return
+            released.append(version)
+            time.sleep(0.05)
+
     done = threading.Event()
     threads = [threading.Thread(target=slow_upload) for _ in range(4)]
     threads += [threading.Thread(target=small, args=(port, n)) for port in (8081, 8082) for n in range(3)]
+    threads += [threading.Thread(target=webhooks)]
     for thread in threads:
         thread.start()
     started.wait()
@@ -344,6 +366,8 @@ def stopping():
     os.remove('/tmp/stopping')
     print(f'  {len(uploads)} of 4 slow uploads finished, {counts[8081]} small requests on copy 1, {counts[8082]} on copy 2, {len(moved)} sent again to copy 2 {sorted(set(moved))}')
     check(len(uploads) == 4 and counts[8081] > 0 and counts[8082] > 0 and not problems, '\n  '.join(problems[:5]) or 'too few requests ran')
+    delivered(released)
+    print(f'  {len(released)} webhooks from the time of the stop, each once')
 
 
 def again():
