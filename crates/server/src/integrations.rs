@@ -815,7 +815,7 @@ pub async fn refresh_identity(s: &Shared, who: &Identity) -> Result<()> {
         cache.insert(who.uuid.clone(), (std::time::Instant::now(), who.clone()));
     }
     // Almost always there is nothing to correct, and nothing has to wait.
-    if !correct_identity(&mut (*s.store.catalog().await?).clone(), who) {
+    if !needs_correction(&*s.store.catalog().await?, who) {
         return Ok(());
     }
     // Not under the gate: a request that only reads never waits for an upload.
@@ -830,59 +830,81 @@ pub async fn refresh_identity(s: &Shared, who: &Identity) -> Result<()> {
     }
     Ok(())
 }
+/// Whether [`correct_identity`] would change something, found out on a copy of
+/// only what names this account: this runs for every request with a sign-in.
+fn needs_correction(c: &Catalog, who: &Identity) -> bool {
+    c.apps.values().any(|app| {
+        let named = app.authors.iter().any(|author| author.uuid == who.uuid)
+            || app.reviews.iter().any(|review| review.uuid == who.uuid)
+            || app.access_uuids.contains(&who.uuid);
+        named && correct_app(&mut app.clone(), who)
+    }) || c.invites.iter().any(|invite| {
+        invite.account_uuid.as_deref() == Some(&who.uuid)
+            && correct_invite(&mut invite.clone(), who)
+    })
+}
 fn correct_identity(c: &mut Catalog, who: &Identity) -> bool {
     let mut changed = false;
     for app in c.apps.values_mut() {
-        for author in &mut app.authors {
-            if author.uuid == who.uuid {
-                if !who.id.is_empty() && author.id != who.id {
-                    author.id = who.id.clone();
-                    changed = true;
-                }
-                if let Some(url) = &who.pfp_url {
-                    let photo = (!url.trim().is_empty()).then(|| url.clone());
-                    // The address may have moved since, but the picture is the same.
-                    let same = match (&author.pfp_url, &photo) {
-                        (Some(saved), Some(photo)) => moved_links::same(saved, photo),
-                        (saved, photo) => saved == photo,
-                    };
-                    if !same {
-                        author.pfp_url = photo;
-                        changed = true;
-                    }
-                }
-                // Accounts identity lookups may omit profile fields. Omission must not
-                // erase a display name previously obtained from a granted profile.
-                if !who.display_name.trim().is_empty() && author.display_name != who.display_name {
-                    author.display_name = who.display_name.clone();
-                    changed = true;
-                }
-            }
-        }
-        for review in &mut app.reviews {
-            if review.uuid == who.uuid && !who.id.is_empty() && review.id != who.id {
-                review.id = who.id.clone();
+        changed |= correct_app(app, who);
+    }
+    for invite in &mut c.invites {
+        changed |= correct_invite(invite, who);
+    }
+    changed
+}
+fn correct_app(app: &mut App, who: &Identity) -> bool {
+    let mut changed = false;
+    for author in &mut app.authors {
+        if author.uuid == who.uuid {
+            if !who.id.is_empty() && author.id != who.id {
+                author.id = who.id.clone();
                 changed = true;
             }
-        }
-        for (uuid, id) in app.access_uuids.iter().zip(app.account_ids.iter_mut()) {
-            if uuid == &who.uuid && !who.id.is_empty() && id != &who.id {
-                *id = who.id.clone();
+            if let Some(url) = &who.pfp_url {
+                let photo = (!url.trim().is_empty()).then(|| url.clone());
+                // The address may have moved since, but the picture is the same.
+                let same = match (&author.pfp_url, &photo) {
+                    (Some(saved), Some(photo)) => moved_links::same(saved, photo),
+                    (saved, photo) => saved == photo,
+                };
+                if !same {
+                    author.pfp_url = photo;
+                    changed = true;
+                }
+            }
+            // Accounts identity lookups may omit profile fields. Omission must not
+            // erase a display name previously obtained from a granted profile.
+            if !who.display_name.trim().is_empty() && author.display_name != who.display_name {
+                author.display_name = who.display_name.clone();
                 changed = true;
             }
         }
     }
-    for invite in &mut c.invites {
-        if invite.account_uuid.as_deref() == Some(&who.uuid)
-            && (invite.to.starts_with("c:") || invite.to.starts_with("si:"))
-            && !who.id.is_empty()
-            && invite.to != who.id
-        {
-            invite.to = who.id.clone();
+    for review in &mut app.reviews {
+        if review.uuid == who.uuid && !who.id.is_empty() && review.id != who.id {
+            review.id = who.id.clone();
+            changed = true;
+        }
+    }
+    for (uuid, id) in app.access_uuids.iter().zip(app.account_ids.iter_mut()) {
+        if uuid == &who.uuid && !who.id.is_empty() && id != &who.id {
+            *id = who.id.clone();
             changed = true;
         }
     }
     changed
+}
+fn correct_invite(invite: &mut Invite, who: &Identity) -> bool {
+    if invite.account_uuid.as_deref() == Some(&who.uuid)
+        && (invite.to.starts_with("c:") || invite.to.starts_with("si:"))
+        && !who.id.is_empty()
+        && invite.to != who.id
+    {
+        invite.to = who.id.clone();
+        return true;
+    }
+    false
 }
 pub async fn refresh_view_identities(s: &Shared, mut value: Value) -> Result<Value> {
     let mut ids = std::collections::BTreeSet::new();
@@ -1026,4 +1048,113 @@ pub async fn refresh_view_identities(s: &Shared, mut value: Value) -> Result<Val
     }
     apply(&mut value, &cache);
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn who(uuid: &str, id: &str, name: &str, photo: Option<&str>) -> Identity {
+        Identity {
+            publishing: Default::default(),
+            publishing_error: None,
+            app_audience: String::new(),
+            uuid: uuid.into(),
+            id: id.into(),
+            display_name: name.into(),
+            pfp_url: photo.map(str::to_owned),
+            verified_emails: vec![],
+        }
+    }
+    fn app(id: &str, authors: Value, reviews: Value, access: Value, accounts: Value) -> Value {
+        json!({
+            "app_id":id,"name":id,"description":"","logo":"","banner":"","tags":[],
+            "visibility":"private","domains":[],"account_ids":accounts,"access_uuids":access,
+            "links":{},"carousel":[],"published":true,"setup_step":1,"created_at":"","updated_at":"",
+            "authors":authors,"admin_uuid":"ann","packages":[],"releases":[],"reviews":reviews,
+            "installs":0,"history":[],"secret_hash":""
+        })
+    }
+    fn author(uuid: &str, photo: Option<&str>) -> Value {
+        json!({"uuid":uuid,"id":format!("c:{uuid}"),"display_name":uuid,"pfp_url":photo,"joined_at":""})
+    }
+    fn catalog() -> Value {
+        let old_photo = "https://accounts.teamofsilicons.com/v1/photos/a?v=2";
+        let review = json!([{"uuid":"rob","id":"c:rob","rating":5,"text":"","updated_at":""}]);
+        let invite = |uuid: &str, to: &str| json!({"id":uuid,"app_id":"one","to":to,"account_uuid":uuid,"status":"pending","created_at":""});
+        json!({
+            "apps":{
+                "one":app("one", json!([author("ann", Some(old_photo))]), review, json!([]), json!([])),
+                "two":app("two", json!([author("ann", Some(old_photo)), author("bea", None)]), json!([]), json!(["guy"]), json!(["c:guy"])),
+            },
+            "invites":[invite("ivy", "c:ivy"), invite("mia", "mia@example.com")],
+            "reports":[]
+        })
+    }
+
+    #[test]
+    fn a_request_finds_out_from_its_own_apps_whether_a_name_changed() {
+        let saved: Catalog = serde_json::from_value(catalog()).unwrap();
+        let same_photo = "https://backend.accounts.teamofsilicons.com/v1/photos/a?v=2";
+        let one = "/apps/one/authors/0";
+        let two = "/apps/two/authors/0";
+        // Who asks, and every place of the saved catalog that this changes.
+        let cases: Vec<(Identity, Vec<(String, Value)>)> = vec![
+            (
+                who(
+                    "nobody",
+                    "c:nobody",
+                    "Nobody",
+                    Some("https://example.com/x"),
+                ),
+                vec![],
+            ),
+            (who("ann", "c:ann", "ann", None), vec![]),
+            // Fields that Accounts left out, and the new address of the same picture.
+            (who("ann", "", " ", Some(same_photo)), vec![]),
+            (
+                who("ann", "c:ann", "Ann Lee", None),
+                vec![
+                    (format!("{one}/display_name"), json!("Ann Lee")),
+                    (format!("{two}/display_name"), json!("Ann Lee")),
+                ],
+            ),
+            (
+                who("ann", "c:lee", "ann", Some("")),
+                vec![
+                    (format!("{one}/id"), json!("c:lee")),
+                    (format!("{one}/pfp_url"), Value::Null),
+                    (format!("{two}/id"), json!("c:lee")),
+                    (format!("{two}/pfp_url"), Value::Null),
+                ],
+            ),
+            (
+                who("rob", "c:robert", "Robert", Some("https://example.com/rob")),
+                vec![("/apps/one/reviews/0/id".into(), json!("c:robert"))],
+            ),
+            (
+                who("guy", "c:guido", "Guido", None),
+                vec![("/apps/two/account_ids/0".into(), json!("c:guido"))],
+            ),
+            (
+                who("ivy", "c:ivy-new", "Ivy", None),
+                vec![("/invites/0/to".into(), json!("c:ivy-new"))],
+            ),
+            // An invitation by mail keeps the address it was sent to.
+            (who("mia", "c:mia", "Mia", None), vec![]),
+        ];
+        for (who, changes) in cases {
+            let found = needs_correction(&saved, &who);
+            let mut corrected = saved.clone();
+            assert_eq!(correct_identity(&mut corrected, &who), !changes.is_empty());
+            assert_eq!(found, !changes.is_empty(), "{} {}", who.uuid, who.id);
+            let mut expected = serde_json::to_value(&saved).unwrap();
+            for (place, value) in changes {
+                *expected.pointer_mut(&place).unwrap() = value;
+            }
+            assert_eq!(serde_json::to_value(&corrected).unwrap(), expected);
+            // Once corrected, the next request has nothing to do.
+            assert!(!needs_correction(&corrected, &who));
+        }
+    }
 }
