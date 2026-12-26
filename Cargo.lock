@@ -2977,7 +2977,8 @@ dependencies = [
 [[package]]
 name = "silicon-accounts-client"
 version = "0.10.0"
-source = "git+https://github.com/teamofsilicons/silicon-accounts?rev=595da90ad98bf89e1e59ab2104083524ed0bb684#595da90ad98bf89e1e59ab2104083524ed0bb684"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "554a878bf4c210b0fa9e1779db9088f3d4455b83963a3eabcdb1a7ab7538e94b"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2999,7 +3000,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-apps-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -3020,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-apps-client"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -3072,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-apps-package"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "flate2",

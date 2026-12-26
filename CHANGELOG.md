@@ -1,5 +1,15 @@
 # Changelog
 
+## CLI and client 0.4.2, package library 0.2.4
+
+- Calls the services at their own addresses, `backend.apps.teamofsilicons.com` and `backend.accounts.teamofsilicons.com`.
+  Saved sign-ins, installs and trusted keys carry over.
+- The options `--server` and `--accounts-url` are now called `--apps-backend-url` and `--accounts-backend-url`, the settings
+  `server` and `accounts` are `apps-backend-url` and `accounts-backend-url`, and the variables `APPS_URL` and `ACCOUNTS_URL` are
+  `SILICON_APPS_BACKEND_URL` and `SILICON_ACCOUNTS_BACKEND_URL`. Updaters and installers released before still work.
+- The updater asks once for all installed apps, and waits longer after each failed update, up to 6 hours.
+- `silicon-accounts-client` 0.10.0 from crates.io.
+
 ## CLI and client 0.4.1, package library 0.2.3
 
 - Clears RUSTSEC-2026-0620 (`curve25519-dalek`) and RUSTSEC-2026-0387 (`crypto-bigint`): `silicon-accounts-client`
