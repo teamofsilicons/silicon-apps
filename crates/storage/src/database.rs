@@ -36,6 +36,13 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 /// Whether every table change this program needs has run.
 pub async fn is_current(pool: &PgPool) -> sqlx::Result<bool> {
     let newest = MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
+    // Without this question, a completely empty database would be an error.
+    let started: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    if !started {
+        return Ok(false);
+    }
     let done: Option<i64> =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(pool)

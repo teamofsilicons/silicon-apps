@@ -183,6 +183,12 @@ CREATE TABLE oauth_pending (
     origin TEXT NOT NULL DEFAULT ''
 );
 
+-- Which one-time changes to app pages were made, so that none is made again.
+CREATE TABLE catalog_presentation_updates (
+    revision TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL
+);
+
 -- New here: what one copy used to count in its own memory. Losing these rows
 -- only gives everybody a fresh limit, so they skip the write-ahead log.
 CREATE UNLOGGED TABLE rate_limits (

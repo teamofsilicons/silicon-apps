@@ -2994,6 +2994,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "silicon-apps-move-data"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "ed25519-dalek",
+ "futures-util",
+ "hex",
+ "rand 0.9.5",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "silicon-apps-storage",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "silicon-apps-package"
 version = "0.2.3"
 dependencies = [
