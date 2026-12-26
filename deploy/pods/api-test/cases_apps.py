@@ -7,7 +7,7 @@ APP = '/v1/apps/{app}'
 @group
 def life_of_an_app():
     ada, bob = Person('ada'), Person('bob')
-    public, hidden = 'ada-public', 'ada-hidden'
+    public, hidden = 'ada-in-the-store', 'ada-hidden'
 
     route = 'GET /v1/apps/availability/{app_id}'
     with case(route, NORMAL, 'says which names are free, and knows a name that was just taken'):
@@ -19,8 +19,10 @@ def life_of_an_app():
     with case(route, SIGNED_OUT, 'gives the same answer without a sign-in'):
         same([get('/v1/apps/availability/' + app)['available'] for app in (public, 'nobody-has-this')], [False, True], 'the answers')
     no_sense(route, SOMEONE_ELSE, OPEN)
+    with also('an old short name is free only for the person it belongs to'):
+        same([get('/v1/apps/availability/dm', who)['available'] for who in (Person('dm-owner'), ada, None)], [True, False, False], 'whether the name is free')
     with case(route, WRONG, 'says no for reserved names and names that no app can have'):
-        for app in 'developer', 'Big', 'a', '-x-y', 'dm':
+        for app in 'developer', 'Big', 'a', 'x.y':
             same(get('/v1/apps/availability/' + app, ada)['available'], False, 'whether ' + app + ' is free')
         call('GET', '/v1/apps/availability/a/b', who=ada, expect=404, code='not_found')
 
@@ -53,11 +55,11 @@ def life_of_an_app():
 
     route = 'GET /v1/apps'
     with case(route, NORMAL, 'finds an app by its name, in pages, and my own apps only for me'):
-        found = get('/v1/apps?q=ada-public', ada)
+        found = get('/v1/apps?q=' + public, ada)
         same((found['items'][0]['app_id'], found['total'], found['sort']), (public, 1, 'relevance'), 'the search')
         mine = get('/v1/apps?mine=true&sort=name&limit=2', ada)
-        same(([a['app_id'] for a in mine['items']], mine['total'], mine['next_offset']), ([hidden, 'ada-new'], 3, 2), 'the first page of my apps')
-        same([a['app_id'] for a in get('/v1/apps?mine=true&sort=name&limit=2&offset=2', ada)['items']], [public], 'the second page')
+        same(([a['app_id'] for a in mine['items']], mine['total'], mine['next_offset']), ([hidden, public], 3, 2), 'the first page of my apps')
+        same([a['app_id'] for a in get('/v1/apps?mine=true&sort=name&limit=2&offset=2', ada)['items']], ['ada-new'], 'the second page')
     with case(route, SIGNED_OUT, 'shows published apps only, and says 401 for "mine"'):
         same([a['app_id'] for a in get('/v1/apps?q=ada-')['items']], [public], 'the apps')
         for query in 'mine=true', 'visibility=private':
@@ -78,7 +80,7 @@ def life_of_an_app():
         check('domains' in view and 'organization_access' in view, 'the author does not see who has access')
     with case(route, SIGNED_OUT, 'shows a published app without the notes for authors, and a hidden one looks missing'):
         view = get(f'/v1/apps/{public}')
-        same((view['published'], view['is_author'], view['name']), (True, False, 'Ada Public'), 'the app')
+        same((view['published'], view['is_author'], view['name']), (True, False, 'Ada In The Store'), 'the app')
         same([k for k in ('domains', 'account_ids', 'user_storage', 'organization_access', 'friendliness_request') if k in view], [], 'the fields only for authors')
         refused_alike('GET', APP, None, None, hidden)
     with case(route, SOMEONE_ELSE, 'a hidden app looks like a missing one'):
@@ -358,7 +360,7 @@ def organizations():
             call('PUT', '/v1/apps/team-app/organization-access', more, who, expect=(403, 404))
         same(len(get('/v1/apps/team-app/organization-access', olga)['grants']), 1, 'the number of people with rights')
     with case(route, WRONG, 'refuses unknown fields, unknown rights, people outside the organization and an app of a person'):
-        for body in {}, {**policy, 'x': 1}, {**policy, 'audience': {'mode': 'everybody', 'include': [], 'exclude': []}}, {**policy, 'grants': [{'subject': {'type': 'account', 'id': omar.uuid}, 'permissions': ['read']}]}:
+        for body in {'grants': 'all'}, {**policy, 'x': 1}, {**policy, 'audience': {'mode': 'everybody', 'include': [], 'exclude': []}}, {**policy, 'grants': [{'subject': {'type': 'account', 'id': omar.uuid}, 'permissions': ['read']}]}:
             call('PUT', '/v1/apps/team-app/organization-access', body, olga, expect=400, code='invalid_input')
         call('PUT', '/v1/apps/omar-public/organization-access', policy, omar, expect=400, code='invalid_input')
 

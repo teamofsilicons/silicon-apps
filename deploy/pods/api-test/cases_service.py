@@ -71,8 +71,13 @@ def public_pages():
         same((found['streaming']['ting']['configured'], found['subscriptions']['https_only'], found['signing']['active_key_id']), (True, True, 'test-new'), 'the settings')
         targets = {t['target']: t['validation'] for t in found['targets']}
         same((targets['linux-x86_64'], targets['linux-aarch64'], targets['macos-aarch64']), ('live', 'not_configured', 'uploader_confirmation'), 'the targets')
+    def stable(who=None):
+        # Each copy asks the package checker by itself, so the time of that differs.
+        found = get('/v1/capabilities', who)
+        found['validation_runner'].pop('checked_at')
+        return found
     with case(route, SIGNED_OUT, 'gives the same answer without a sign-in'):
-        same(get('/v1/capabilities'), get('/v1/capabilities', amir), 'the answer without a sign-in')
+        same(stable(), stable(amir), 'the answer without a sign-in')
     no_sense(route, SOMEONE_ELSE, OPEN)
     with case(route, WRONG, 'says 422 and names what it cannot do'):
         refused = call('GET', '/v1/capabilities?require=webhooks,flying', expect=422, code='capabilities_missing')

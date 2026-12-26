@@ -175,11 +175,14 @@ def subscriptions():
         """The refusals that all routes of one subscription share."""
         with case(route, SIGNED_OUT, 'says 401'):
             call(method, f'/v1/subscriptions/{id}{more}', body, expect=401, code='authentication_required')
+        def settings():
+            # The numbers of webhooks change while one is on its way.
+            return {k: v for k, v in get(f'/v1/subscriptions/{id}', enzo).items() if k != 'deliveries'}
         with case(route, SOMEONE_ELSE, 'the subscription of another person looks like a missing one and stays as it is'):
-            before = get(f'/v1/subscriptions/{id}', enzo)
+            before = settings()
             answers = [call(method, f'/v1/subscriptions/{one}{more}', body, flor, expect=404, code='subscription_not_found').json for one in (id, 'sub_none')]
             same(answers[0], answers[1], 'the answer')
-            same(get(f'/v1/subscriptions/{id}', enzo), before, 'the subscription')
+            same(settings(), before, 'the subscription')
 
     route = 'POST /v1/subscriptions'
     with case(route, NORMAL, 'keeps the wish and gives the secret once'):
