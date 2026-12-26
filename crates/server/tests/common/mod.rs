@@ -192,6 +192,7 @@ pub fn config(dir: &Path) -> Config {
         rate_limit_reads_per_minute: 600,
         rate_limit_writes_per_minute: 120,
         rate_limit_streams: 10,
+        trusted_proxy_networks: Default::default(),
         signing_keys: None,
         revoked_signing_keys: vec![],
     }

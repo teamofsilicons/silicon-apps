@@ -1,6 +1,7 @@
 use crate::{
     error::{ApiError, Result},
     model::{Identity, reserved_app_id, valid_app_id},
+    ratelimit::ProxyNetworks,
 };
 use silicon_apps_package::endpoints;
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
@@ -204,6 +205,9 @@ pub struct Config {
     pub rate_limit_writes_per_minute: u32,
     /// Event streams one client may hold open at once; 0 disables the limit.
     pub rate_limit_streams: u32,
+    /// `TRUSTED_PROXY_NETWORKS`: the load balancers whose `X-Forwarded-For`
+    /// names the client that is counted.
+    pub trusted_proxy_networks: ProxyNetworks,
     /// `APPS_SIGNING_KEYS`: `key_id:base64-seed` Ed25519 keys, newest first.
     /// Required outside local development; locally a key is generated.
     pub signing_keys: Option<String>,
@@ -409,6 +413,9 @@ impl Config {
             rate_limit_reads_per_minute: limit("APPS_RATE_LIMIT_READS_PER_MINUTE", 600)?,
             rate_limit_writes_per_minute: limit("APPS_RATE_LIMIT_WRITES_PER_MINUTE", 120)?,
             rate_limit_streams: limit("APPS_RATE_LIMIT_STREAMS", 10)?,
+            trusted_proxy_networks: ProxyNetworks::parse(
+                &get("TRUSTED_PROXY_NETWORKS").unwrap_or_default(),
+            )?,
             signing_keys: get("APPS_SIGNING_KEYS"),
             revoked_signing_keys: get("APPS_REVOKED_SIGNING_KEYS")
                 .unwrap_or_default()

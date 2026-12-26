@@ -21,6 +21,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
 hmac = "0.12"
 http-body-util = "0.1"
+ipnet = "2"
 rand = "0.9"
 reqwest.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
