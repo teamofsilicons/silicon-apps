@@ -35,7 +35,9 @@ fn server_url() -> url::Url {
 fn database_of(dir: &Path) -> String {
     format!("test_{}", &hash(dir.to_str().unwrap().as_bytes())[..32])
 }
-async fn create_database(name: &str) {
+pub async fn create_database(config: &Config) {
+    let url: url::Url = config.database_url.parse().unwrap();
+    let name = url.path().trim_start_matches('/');
     use sqlx::Connection;
     let mut server = sqlx::PgConnection::connect(server_url().as_str())
         .await
@@ -55,8 +57,7 @@ async fn create_database(name: &str) {
 }
 /// What a deployment does: `migrate`, then one copy of the server.
 pub async fn try_state(config: Config) -> silicon_apps_server::error::Result<Shared> {
-    let url: url::Url = config.database_url.parse().unwrap();
-    create_database(url.path().trim_start_matches('/')).await;
+    create_database(&config).await;
     silicon_apps_server::migrate(&config).await?;
     AppState::new(config).await
 }
@@ -66,7 +67,7 @@ pub async fn open_state(config: Config) -> Shared {
 /// Only the records, without a server around them.
 pub async fn open_store(dir: &Path) -> Store {
     let config = config(dir);
-    create_database(&database_of(dir)).await;
+    create_database(&config).await;
     let pool = silicon_apps_storage::database::connect(&config.database_url, 3)
         .await
         .unwrap();

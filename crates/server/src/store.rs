@@ -1198,7 +1198,7 @@ pub async fn queue(tx: &mut PgConnection, kind: &str, body: &Value) -> Result<()
         .execute(&mut *tx)
         .await?;
     // The worker that sends it may be asleep, or on another copy.
-    events::announce(tx).await
+    crate::events::announce(tx).await
 }
 fn page(q: &BTreeMap<String, String>, key: &str, default: usize) -> usize {
     q.get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
