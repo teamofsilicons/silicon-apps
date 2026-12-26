@@ -946,6 +946,11 @@ mod tests {
                 }),
             );
         }
+        // The server's answer to a call that it does not know.
+        let app = app.fallback(|| async {
+            let error = json!({"code":"not_found","message":"The requested app or resource is unavailable."});
+            (axum::http::StatusCode::NOT_FOUND, Json(json!({"error":error})))
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
