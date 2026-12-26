@@ -775,17 +775,18 @@ class WorkerMainTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, code, out, err)
         return subprocess.CompletedProcess(command, 0, '', '')
 
-    def install(self):
+    def install(self, *source, answer=None):
         record = lambda name: (lambda *args, **kwargs: self.events.append(name + ' ' + ' '.join(str(a) for a in args)))
-        argv = ['install.py', '--archive', 'release.tar.gz', '--sha256', '0' * 64, '--revision', REVISION,
-                '--role', 'worker', '--secret', 'arn:aws:secretsmanager:us-east-2:1:secret:worker', '--bucket', 'apps-artifacts']
+        argv = ['install.py', '--archive', 'release.tar.gz', '--sha256', '0' * 64, '--revision', REVISION, '--role', 'worker',
+                *(source or ('--secret', 'arn:aws:secretsmanager:us-east-2:1:secret:worker', '--bucket', 'apps-artifacts'))]
+        self.capture = unittest.mock.Mock(return_value=json.dumps(answer or {'SecretString': json.dumps(self.secret)}))
         output = io.StringIO()
         self.prepare_release = unittest.mock.Mock(return_value=self.release)
         with patch.multiple(installer, ROOT=self.root, ETC=self.etc, STATE=self.state, BINFMT_MISC=self.binfmt,
                             account=record('account'), directory=record('directory'),
                             wait_ready=lambda service, role, timeout=60: self.events.append('ready ' + service),
                             prepare_release=self.prepare_release,
-                            capture=unittest.mock.Mock(return_value=json.dumps({'SecretString': json.dumps(self.secret)}))), \
+                            capture=self.capture), \
                 patch.object(installer.os, 'geteuid', return_value=0), patch.object(installer.os, 'chown'), \
                 patch.object(installer.subprocess, 'run', side_effect=self.fake_run), \
                 patch.object(installer.time, 'sleep'), patch('sys.argv', argv), redirect_stdout(output):
@@ -845,6 +846,30 @@ class WorkerMainTests(unittest.TestCase):
         self.assertFalse((self.etc / 'systemd/system/silicon-apps-binfmt.service').exists())
         self.assertFalse((self.etc / 'silicon-apps/worker-image.json').exists())
         self.assertFalse((self.root / 'deployment.json').exists())
+
+    def test_token_from_parameter_store_without_a_bucket(self):
+        self.install('--parameter', '/apps/APPS_RUNNER_TOKEN', '--region', 'ap-south-1', answer={'Parameter': {'Value': 'p' * 40}})
+        self.assertEqual(self.capture.call_args.args[0], [
+            'aws', '--region', 'ap-south-1', 'ssm', 'get-parameter', '--name', '/apps/APPS_RUNNER_TOKEN', '--with-decryption', '--output', 'json'])
+        environment = read_environment(self.env_path)
+        self.assertEqual(environment['APPS_RUNNER_TOKEN'], 'p' * 40)
+        self.assertNotIn('APPS_RUNNER_WORKERS', environment)
+        self.assertFalse([e for e in self.events if 'p' * 40 in e])
+
+    def test_wrong_token_sources_change_nothing(self):
+        for source, answer, message in [
+            (('--parameter', '/a', '--secret', 's'), None, 'either --secret or --parameter'),
+            (('--bucket', 'apps-artifacts'), None, 'either --secret or --parameter'),
+            (('--parameter', 'no-slash'), None, 'Invalid Parameter Store name'),
+            (('--parameter', '/a', '--secret-version-id', 'v' * 36), None, 'belongs to --secret'),
+            (('--parameter', '/a'), {'Parameter': {'Value': 'short'}}, 'at least 32'),
+            (('--parameter', '/a'), {'Parameter': {'Value': 'p' * 40 + '\n'}}, 'single-line'),
+        ]:
+            with self.subTest(source=source, answer=answer), self.assertRaisesRegex(ValueError, message):
+                self.install(*source, answer=answer)
+            self.prepare_release.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.assert_unchanged()
 
     def test_gateway_routes_survive_worker_install_with_four_linux_images(self):
         routes = {

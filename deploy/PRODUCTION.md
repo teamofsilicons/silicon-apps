@@ -59,6 +59,9 @@ publish a catalog app.
    secret values in SSM command text.
    `deploy/ssm.py INSTANCE SCRIPT` executes a reviewed, secret-free command file.
 
+The package checker alone needs neither the API's build nor a bucket: `deploy/package.py --worker` makes a small
+archive, and `install.py --role worker --parameter NAME --region REGION` reads the runner token from Parameter Store.
+
 The installer reads runtime values with the instance's own role and writes
 root-readable environment files. Complete releases live at
 `/opt/silicon-apps/releases/<revision>`; an atomic `current` link chooses the live
