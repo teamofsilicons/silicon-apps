@@ -1,21 +1,60 @@
 name: Check the pod
 
-# Compiles, tests the new storage and the move, builds the images and runs all backend tests.
-# Nothing is uploaded and no secret is used.
+# Tests the backend, builds its image once, and runs all backend tests against exactly this image.
+# Anybody can open a pull request here, so this never gets a secret or a right to write.
 on:
+  # Both lists are the same: only what changes the backend. The server does not use crates/client or crates/cli.
+  pull_request:
+    paths:
+      - "crates/server/**"
+      - "crates/storage/**"
+      - "crates/move-data/**"
+      - "crates/package/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "migrations/**"
+      - "vendor/**"
+      - "scripts/install.sh"
+      - "scripts/install.ps1"
+      - "scripts/with-*.sh"
+      - "deploy/pod.yaml"
+      - "deploy/pods/**"
+      - ".github/workflows/pod.yml"
+      - "!**/*.md"
   push:
-    branches: [next/pods]
+    branches: [main]
+    paths:
+      - "crates/server/**"
+      - "crates/storage/**"
+      - "crates/move-data/**"
+      - "crates/package/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "migrations/**"
+      - "vendor/**"
+      - "scripts/install.sh"
+      - "scripts/install.ps1"
+      - "scripts/with-*.sh"
+      - "deploy/pod.yaml"
+      - "deploy/pods/**"
+      - ".github/workflows/pod.yml"
+      - "!**/*.md"
 
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older check. On main a check that runs is never stopped.
 concurrency:
-  group: apps-pods-move
-  cancel-in-progress: true
+  group: apps-pod-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pod:
-    name: Two copies on ARM Linux
+    name: Backend on ARM Linux
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -36,6 +75,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: docker build -t silicon-apps-move-data --target move-data .
       - if: ${{ !cancelled() }}
+        name: Build the server image
         run: docker build -t silicon-apps .
       - if: ${{ !cancelled() }}
         run: bash deploy/pods/test.sh silicon-apps
