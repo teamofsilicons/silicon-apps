@@ -13,7 +13,7 @@ test("Sign in goes through the Apps API to Silicon Accounts and comes back to th
 
   const start = await request.get(`/sign-in?return_to=${encodeURIComponent("/apps/briefcase#reviews")}`, { maxRedirects: 0 });
   expect(start.status()).toBe(303);
-  expect(start.headers().location).toBe(`/v1/auth/login?return_to=${encodeURIComponent("/apps/briefcase#reviews")}`);
+  expect(start.headers().location).toBe(`/api/v1/auth/login?return_to=${encodeURIComponent("/apps/briefcase#reviews")}`);
 
   // The API owns PKCE, state and the session cookie, and signs in as the app silicon-apps.
   const login = await request.get(start.headers().location, { maxRedirects: 0 });
@@ -27,7 +27,7 @@ test("Sign in goes through the Apps API to Silicon Accounts and comes back to th
 
   // Only local paths come back: anything else returns to the home page.
   const outside = await request.get(`/sign-in?return_to=${encodeURIComponent("https://example.com/")}`, { maxRedirects: 0 });
-  expect(outside.headers().location).toBe(`/v1/auth/login?return_to=${encodeURIComponent("/")}`);
+  expect(outside.headers().location).toBe(`/api/v1/auth/login?return_to=${encodeURIComponent("/")}`);
 });
 
 test("signed in, the sidebar's account menu shows the account; Sign Out ends the session", async ({ browser, baseURL }) => {

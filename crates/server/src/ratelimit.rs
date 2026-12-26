@@ -2,7 +2,9 @@
 //! open event streams. Clients are identified by a hash of their bearer token
 //! or session cookie, otherwise by their address. Requests that arrive from a
 //! loopback peer without `X-Forwarded-For` come from a trusted local caller,
-//! such as the store's own server, and are not limited.
+//! such as the store's own server, and are not limited. A website server on
+//! another host proves itself with the key it shares with this service, and
+//! then names the visitor it is asking for, or none for its own reads.
 
 use crate::error::ApiError;
 use axum::http::{HeaderMap, StatusCode};
@@ -16,11 +18,18 @@ use std::{
 };
 
 pub const WINDOW_SECONDS: u64 = 60;
+/// Sent only by the store website's own server.
+pub const PAGES_KEY_HEADER: &str = "X-Apps-Pages-Key";
+pub const VISITOR_HEADER: &str = "X-Apps-Visitor";
 
 #[derive(Clone, Debug)]
 pub struct ClientKey(pub Option<String>);
 impl ClientKey {
-    pub fn from_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> Self {
+    pub fn from_request(
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        pages_key: Option<&str>,
+    ) -> Self {
         let digest = |kind: &str, value: &str| {
             Some(format!(
                 "{kind}:{}",
@@ -46,6 +55,20 @@ impl ClientKey {
             })
         {
             return Self(digest("session", &session));
+        }
+        // Compared as digests, so the time taken says nothing about the key.
+        if let Some(key) = pages_key
+            && let Some(sent) = headers.get(PAGES_KEY_HEADER)
+            && Sha256::digest(sent.as_bytes()) == Sha256::digest(key.as_bytes())
+        {
+            return Self(
+                headers
+                    .get(VISITOR_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|ip| !ip.is_empty())
+                    .map(|ip| format!("ip:{ip}")),
+            );
         }
         let forwarded = headers
             .get("X-Forwarded-For")

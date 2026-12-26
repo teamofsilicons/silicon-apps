@@ -26,7 +26,7 @@ pub struct Screenshot {
     pub bytes: Vec<u8>,
     /// The secret half of the maintainers' link. Stored only as a hash.
     pub key: String,
-    /// `APPS_PUBLIC_URL`, the base of the maintainers' link.
+    /// `SILICON_APPS_BACKEND_URL`, the base of the maintainers' link.
     pub base_url: String,
 }
 

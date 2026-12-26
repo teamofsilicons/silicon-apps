@@ -16,12 +16,13 @@
  *   E2E_API_BIN      the apps-server binary                           [../target/integration/debug/apps-server]
  *   E2E_DATA_DIR     the fixture data directory (wiped on start)      [../.dev/store-e2e-fixture]
  *
- * The API runs with APPS_DEV_AUTH=1 (fixture accounts, loopback only) and a stand-in Accounts address, so
- * /v1/auth/login answers with a redirect to Accounts without any real Accounts deployment. Never point this at a
+ * The API runs with APPS_DEV_AUTH=1 (fixture accounts, loopback only) and a stand-in Accounts (on the port two above
+ * its own) that answers only its configuration document, so /v1/auth/login redirects to Accounts without a real one. Never point this at a
  * real data directory: the directory is deleted and re-created.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,16 +42,26 @@ if (!existsSync(bin)) {
   process.exit(2);
 }
 
+/** Accounts names its own sign-in page, on its website, in this document. */
+const accounts = `http://127.0.0.1:${port + 2}`;
+const pages = "https://accounts.example.test";
+const standIn = createServer((request, response) => {
+  const found = request.url === "/.well-known/openid-configuration";
+  response.writeHead(found ? 200 : 404, { "Content-Type": "application/json" });
+  response.end(JSON.stringify(found ? { issuer: pages, authorization_endpoint: `${pages}/authorize`, token_endpoint: `${pages}/v1/oauth/token`, jwks_uri: `${pages}/.well-known/jwks.json` } : {}));
+});
+standIn.listen(port + 2, "127.0.0.1");
+standIn.unref();
+
 const env = {
   ...process.env,
   APPS_DEV_AUTH: "1",
   APPS_BIND: `127.0.0.1:${port}`,
-  APPS_PUBLIC_URL: storeUrl,
-  APPS_ALLOWED_ORIGINS: storeUrl,
+  SILICON_APPS_BACKEND_URL: `http://127.0.0.1:${port}`,
+  SILICON_APPS_URL: storeUrl,
   APPS_IMPORT_ACCOUNTS: "0",
   APPS_DATA_DIR: dataDir,
-  // A stand-in: sign-in only needs to build the authorize redirect, never to reach Accounts.
-  APPS_ACCOUNTS_URL: "http://127.0.0.1:4599",
+  SILICON_ACCOUNTS_BACKEND_URL: accounts,
   APPS_ACCOUNTS_APP_SECRET: "e2e-stand-in-secret",
   APPS_RATE_LIMIT_READS_PER_MINUTE: "100000",
   APPS_RATE_LIMIT_WRITES_PER_MINUTE: "10000",

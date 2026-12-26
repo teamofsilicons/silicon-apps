@@ -3,8 +3,10 @@
  * the session cookie and goes back. A plain form post, so it works without JavaScript.
  */
 import type { NextRequest } from "next/server";
-import { appsApiUrl, secureCookies, siteOrigin } from "@/lib/config";
+import { secureCookies } from "@/lib/config";
+import { appsBackendUrl, appsUrl } from "@/lib/endpoints";
 import { forbidden, localPath, sameOrigin, seeOther } from "@/lib/forms";
+import { visitorHeaders } from "@/lib/visitor";
 
 const CLEAR = "apps_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
 
@@ -14,9 +16,9 @@ export async function POST(request: NextRequest) {
   const back = localPath(form?.get("return_to"), "/");
   const session = request.cookies.get("apps_session")?.value;
   if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) {
-    await fetch(`${appsApiUrl()}/v1/auth/logout`, {
+    await fetch(`${appsBackendUrl()}/v1/auth/logout`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: `apps_session=${session}`, Origin: siteOrigin() },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: `apps_session=${session}`, Origin: appsUrl(), ...visitorHeaders(request.headers) },
       body: "{}",
       cache: "no-store",
       signal: AbortSignal.timeout(10_000),

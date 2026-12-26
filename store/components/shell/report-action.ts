@@ -10,9 +10,9 @@ import { redirect } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { localPath } from "@/lib/forms";
 
-/** A screenshot (report-screenshot.tsx): PNG, JPEG or WebP, 5 MB at most, sent to the API as base64 with its type. */
+/** A screenshot (report-screenshot.tsx): PNG, JPEG or WebP, 3.5 MB at most (Vercel takes 4 MB in one request), sent to the API as base64 with its type. */
 const SCREENSHOT_TYPES = ["image/png", "image/jpeg", "image/webp"];
-const SCREENSHOT_MAX = 5 * 1024 * 1024;
+const SCREENSHOT_MAX = 3.5 * 1024 * 1024;
 
 /** The page it came from, with ?report= set (any earlier one replaced). */
 function back(rawPath: string, outcome: string): string {

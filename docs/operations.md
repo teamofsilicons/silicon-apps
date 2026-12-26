@@ -7,7 +7,7 @@ The repository provides application code and local development tooling. A deploy
 1. Build the workspace with Rust 1.98 or newer and a C compiler: `cargo build --workspace --locked`. The official Accounts client comes from crates.io (`silicon-accounts-client`).
 2. Run Silicon Accounts using that service’s own deployment instructions, database migrations, and mail configuration. Its server must include the registry export/sync, accepted-author authorization, private Apps mail bridge, and webhook configuration methods used by this Apps version.
 3. Register the `apps` application and callbacks in Accounts, then copy `deploy/local.env.example` to `.env` and set the Accounts URL, app secret, and internal service token. Use a separate local Accounts environment when developing locally.
-4. Set `APPS_PUBLIC_URL=http://127.0.0.1:4311` and allow that same origin. The browser enters through Vite on 4311; the Rust API listens on 4310. For browser sign-in, register `http://127.0.0.1:4311/v1/auth/callback` in the local Accounts app.
+4. Set `SILICON_APPS_URL=http://127.0.0.1:4311`, the store's address. The browser enters through Vite on 4311; the Rust API listens on 4310. For browser sign-in, register `http://127.0.0.1:4311/v1/auth/callback` in the local Accounts app.
 5. Configure an isolated runner and a random runner token if Linux package uploads are needed. Windows and macOS uploads require explicit uploader confirmation of the three discovery commands, via `--confirm-platform-checks` or `X-Apps-Platform-Confirmed: true`; Apps inspects these archives without executing them. Set `APPS_RUNNER_TARGETS` only to targets this worker or gateway can execute. On an Apple Silicon Mac, the bundled native target is `macos-aarch64`; an Intel Mac has `macos-x86_64`.
 6. Run `bash scripts/dev.sh`. It builds the workspace, installs frontend dependencies if needed, starts the API and frontend, and starts the Python runner when a runner token exists. Logs go to `.dev/logs/`. It stops its child processes when interrupted.
 7. Open `/store` on port 4311. Run the common frontend in `silicon-accounts/developer` for authoring, setting its `APPS_API_URL` to this API and the store's `VITE_DEVELOPERS_URL` to that frontend. Sign in through Accounts, create a draft, upload a real package, create a development release, promote it, and publish. Empty catalog data is expected before authors publish.
@@ -52,9 +52,9 @@ https://apps.teamofsilicons.com/v1/auth/callback
 
 The shared developer frontend retains the first-party `developer` application and uses `https://developers.teamofsilicons.com/auth/callback`. It keeps its session sealed on the server and forwards the verified developer bearer token through its Apps proxy. The Apps API accepts that exact audience only on authoring routes, checks live token-family/account state and still enforces app author/admin UUIDs. Store reviews, install accounting and reports require Apps-scoped authorization.
 
-Configure `APPS_ALLOWED_ORIGINS` with the store and plural developer origins, and have the store reverse proxy overwrite `X-Forwarded-Host` with the incoming host. Store OAuth attempts bind the selected allowed origin to their browser state. Unlisted origins cannot perform cookie-authenticated mutations.
+The store's own origin (`SILICON_APPS_URL`) is always allowed. Add any other website that calls the API from a browser to `APPS_ALLOWED_ORIGINS`. Store OAuth attempts bind the selected allowed origin to their browser state. Unlisted origins cannot perform cookie-authenticated mutations.
 
-Cookies are HttpOnly, SameSite=Lax and Secure when `APPS_PUBLIC_URL` is HTTPS. They are host-specific: the two websites may each need their own Accounts sign-in redirect. Uploaded media uses relative `/v1/apps/.../media/...` URLs, so private and draft images use the session of the current website. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
+Cookies are HttpOnly, SameSite=Lax and Secure when `SILICON_APPS_URL` is HTTPS. They belong to the store's address and are never set for the backend's. They are host-specific: the two websites may each need their own Accounts sign-in redirect. The API names uploaded media `/v1/apps/.../media/...`; the store reads it for its pages at `/api/v1/apps/.../media/...`, so private and draft images use the session of the current website. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
 
 OAuth codes, SLTs and rotating refresh tokens are one-use credentials. Catalog idempotency does not make an already consumed auth credential reusable. If an auth exchange has an unknown outcome, use the appropriate new sign-in/refresh flow rather than repeatedly submitting the consumed credential.
 
@@ -93,16 +93,20 @@ The setting imports nothing, does not create the app by itself and changes no ex
 
 ## Configure the API
 
-Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Empty variables are treated as unset.
+Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Empty variables are treated as unset. Addresses must be `https://`, or `http://` on this computer. The API refuses to start while a name from before December 2026 is set (`APPS_PUBLIC_URL`, `APPS_ACCOUNTS_URL`, `APPS_ORGANIZATIONS_URL`, `APPS_TING_URL`) and says which one replaces it.
 
 | Variable                      | Default                               | Meaning                                                                                                 |
 | ----------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `APPS_BIND`                   | `127.0.0.1:4310`                      | Rust HTTP listener. Use a reverse proxy for public TLS.                                                 |
 | `APPS_DATA_DIR`               | `.data`                               | Persistent SQLite, package and media files. Use an absolute path in supervised deployments.             |
-| `APPS_PUBLIC_URL`             | `http://<bind>`                       | Canonical Apps URL and secure-cookie policy. Set to the actual HTTPS store origin for deployment.       |
-| `APPS_ALLOWED_ORIGINS`        | Canonical public origin               | Additional comma-separated HTTP(S) origins, with no path/query/fragment. Include both website origins.  |
+| `SILICON_APPS_BACKEND_URL`         | `http://<bind>`                       | This API's own public address. |
+| `SILICON_APPS_URL`                 | The official store, or this API's address | The store's address: links, sign-in's return address, secure cookies, and the browser origin that may write. |
+| `SILICON_APPS_PAGES_KEY`           | Unset                                 | At least 32 random characters, the same on the store's server, so each visitor keeps their own request limit. |
+| `APPS_ALLOWED_ORIGINS`             | Empty                                 | More comma-separated HTTP(S) origins that may call from a browser, with no path/query/fragment. |
 | `APPS_DEV_AUTH`               | Off                                   | `1` enables explicit loopback fixture bearer identities. Never expose this mode through a public proxy. |
-| `APPS_ACCOUNTS_URL`           | `https://accounts.teamofsilicons.com` | Accounts API/issuer URL.                                                                                |
+| `SILICON_ACCOUNTS_BACKEND_URL`     | `https://backend.accounts.teamofsilicons.com` | Accounts' backend; its sign-in page, token issuer and keys are read from there. |
+| `SILICON_ORGANIZATIONS_BACKEND_URL` | `https://backend.organizations.teamofsilicons.com` | Organizations' backend. |
+| `SILICON_TING_BACKEND_URL`         | Unset                                 | Ting's backend; turns on [Ting sessions](ting-sessions.md). |
 | `APPS_ACCOUNTS_APP_SECRET`    | Unset                                 | Apps app credential held only by the backend.                                                           |
 | `APPS_ACCOUNTS_SERVICE_TOKEN` | Unset                                 | Private registry and mail bridge credential.                                                            |
 | `APPS_IMPORT_ACCOUNTS`        | On with real auth + service token     | `1` imports existing registry entries on startup; `0` skips import.                                     |
@@ -125,8 +129,8 @@ Fixture authentication is useful for testing catalog and CLI behavior without re
 ```sh
 APPS_DEV_AUTH=1 \
 APPS_BIND=127.0.0.1:4310 \
-APPS_PUBLIC_URL=http://127.0.0.1:4311 \
-APPS_ALLOWED_ORIGINS=http://127.0.0.1:4311 \
+SILICON_APPS_BACKEND_URL=http://127.0.0.1:4310 \
+SILICON_APPS_URL=http://127.0.0.1:4311 \
 APPS_IMPORT_ACCOUNTS=0 \
 APPS_DATA_DIR=.dev/fixture-data \
 cargo run -p silicon-apps-server --bin apps-server
@@ -137,7 +141,7 @@ In another terminal, use an isolated existing home and explicit fixture token:
 ```sh
 mkdir -p .dev/fixture-home
 APPS_TOKEN='dev:alice:c:alice' target/debug/apps \
-  --home .dev/fixture-home --server http://127.0.0.1:4310 \
+  --home .dev/fixture-home --apps-backend-url http://127.0.0.1:4310 \
   create fixture-app --name 'Fixture app'
 ```
 
@@ -224,7 +228,7 @@ Email and `c:id` author invitations use a durable outbox. The preferred transpor
 
 Accounts must have its real mail provider configured and its delivery worker running. An Apps outbox acknowledgement or Accounts `queued` response is not proof of inbox delivery. Check the destination delivery state for an invitation and a test bug report before declaring mail operational. Bug reports go to `saketdev12@gmail.com`, `shubhastro2@gmail.com`, and `bugs@teamofsilicons.com`.
 
-Set `ACCOUNTS_SILICON_APPS_URL` in the **Accounts service's** environment to the store users can reach: `http://127.0.0.1:4311` locally or `https://apps.teamofsilicons.com` in production. Set `ACCOUNTS_DEVELOPER_URL` to the common developer frontend, `https://developers.teamofsilicons.com` in production. App invitation links use its `/invitations` page.
+Set `SILICON_APPS_URL` in the **Accounts service's** environment to the store people open: `http://127.0.0.1:4311` locally or `https://apps.teamofsilicons.com` in production. Set `SILICON_DEVELOPERS_URL` to the common developer frontend, `https://developers.teamofsilicons.com` in production. App invitation links use its `/invitations` page.
 
 An optional `APPS_MAIL_URL` adapter receives `{id,kind,data}` with `Idempotency-Key: <outbox-id>` and the optional mail bearer token. It must implement idempotent processing for `mail.invite`, `mail.report` and `mail.friendliness`, including private Carbon contact resolution where needed. A `mail.report` with a screenshot carries `data.screenshot` `{name,content_type,size,url}` and already ends its `message` with that link; the image itself is kept in the `report_screenshots` table, served only to holders of the mailed key, and is never put in the outbox. The durable worker retries undelivered records every ten seconds. Inspect `outbox.attempts`, `last_error` and `delivered_at`; do not delete pending records to hide a delivery failure.
 
@@ -253,7 +257,7 @@ The selected registry needs a signed, public `silicon-mcp` production build for 
 
 Build the store with `npm --prefix web ci` and `npm --prefix web run build`. Install `web/dist` as static files, with history fallback to `index.html`. Its root opens `/store`; `/docs` and `/settings` remain store routes. Creation and management links go to the common developer frontend, and legacy `/developer` routes redirect there. Build and deploy the existing Next.js frontend in `silicon-accounts/developer` with the Accounts deployment tooling; it owns authoring and Accounts configuration in one workspace.
 
-[deploy/Caddyfile](../deploy/Caddyfile) serves the store at `apps.teamofsilicons.com`, proxies `/v1/*` and `/health` to the API, and overwrites the forwarded host. The common Apps and Accounts developer frontend runs with Accounts at `developers.teamofsilicons.com`; the singular hostname and old store management paths redirect there. Configure both services' TLS and their distinct Accounts callbacks, and use the allowed origins from [the API environment example](../deploy/api.env.example). Keep backend and runner listeners private. The API systemd unit is distinct from the per-user CLI updater service.
+The live store is the Next.js project in [store/](../store/README.md), hosted on Vercel at `apps.teamofsilicons.com`. It is no API: its server calls `backend.apps.teamofsilicons.com`, and passes on only what its pages read in the browser (pictures, live events and signing in). [deploy/Caddyfile](../deploy/Caddyfile) serves only the API, there. The common Apps and Accounts developer frontend is at `developers.teamofsilicons.com`; the store redirects the singular hostname and its old management paths there. Configure both websites' distinct Accounts callbacks and use the values in [the API environment example](../deploy/api.env.example). Keep backend and runner listeners private. The API systemd unit is distinct from the per-user CLI updater service.
 
 Use one API instance per persistent SQLite data directory. The catalog and mutation gate are process-local around one SQLite store; these examples do not establish a multi-replica write architecture. A reverse proxy and restart supervisor are included as examples, not a claim of high availability.
 
@@ -270,14 +274,14 @@ The selected directory must already exist and be a directory. State is then unde
 
 The primary Rust HTTP client does not discover a home or write state on construction. Its installation/authentication/updater adapters accept an explicit `LocalState`. CLI configuration is persisted in `config.json`; installed records in `installed.json`; commands in `bin/`; package trees in `installed/`; sessions, locks and delivery receipts remain under the same `.apps` root. Unix session/state files use owner-only permissions.
 
-Since 0.1.1, a saved login session is scoped to the exact Apps and Accounts service URLs, including a tenant path. Changing either endpoint requires a matching session or a new login; credentials are not sent to a newly selected service. Installed app records are also bound to their registry source. The updater refuses to resolve an existing install against a different registry merely because `silicon-apps config server` changed.
+Since 0.1.1, a saved login session is scoped to the exact Apps and Accounts service URLs, including a tenant path. Changing either endpoint requires a matching session or a new login; credentials are not sent to a newly selected service. Installed app records are also bound to their registry source. The updater refuses to resolve an existing install against a different registry merely because `silicon-apps config apps-backend-url` changed. The official services moved from `apps.` and `accounts.teamofsilicons.com` to `backend.apps.` and `backend.accounts.teamofsilicons.com` in December 2026; the CLI treats each pair as the same service, so sessions and installed apps from before the move keep working.
 
 For a 0.1.0 home, run `silicon-apps login` again after upgrading because the old session has no trusted service binding. For an old installed record without a registry source, select the intended server and explicitly reinstall that app with `silicon-apps install APP --yes` to bind it. Review the registry and channel before confirming. Keep a backup of the original state until fresh login, installation and an update check succeed.
 
 A successful CLI install attempts to start the updater. For persistence across login/restart, review and install its native service:
 
 ```sh
-silicon-apps --home /existing/home config server https://apps.teamofsilicons.com
+silicon-apps --home /existing/home config apps-backend-url https://backend.apps.teamofsilicons.com
 silicon-apps --home /existing/home daemon definition
 silicon-apps --home /existing/home daemon install
 silicon-apps --home /existing/home daemon status --json
@@ -316,13 +320,13 @@ bash scripts/install.sh \
   --archive ./dist/apps-0.1.4-macos-aarch64.tar.gz \
   --sha256 TRUSTED_64_HEX_SHA256_DIGEST \
   --home /existing/test-home \
-  --server http://127.0.0.1:4310 \
+  --apps-backend-url http://127.0.0.1:4310 \
   --no-startup --no-path
 ```
 
-Use the artifact for the current host and its trusted checksum. Windows uses `scripts/install.ps1 -Archive PATH -Sha256 DIGEST -HomeDirectory PATH -Server URL -NoStartup -NoPath`. The home must already exist. `--no-startup` / `-NoStartup -NoPath` suppresses native startup registration; a successful installation may still start its updater process, which can be stopped with `silicon-apps --home PATH daemon stop`. Without this option, the installers also register the native updater service. A temporary `--home` does not isolate that service registration from the real operating-system user.
+Use the artifact for the current host and its trusted checksum. Windows uses `scripts/install.ps1 -Archive PATH -Sha256 DIGEST -HomeDirectory PATH -AppsBackendUrl URL -NoStartup -NoPath`. The home must already exist. `--no-startup` / `-NoStartup -NoPath` suppresses native startup registration; a successful installation may still start its updater process, which can be stopped with `silicon-apps --home PATH daemon stop`. Without this option, the installers also register the native updater service. A temporary `--home` does not isolate that service registration from the real operating-system user.
 
-Network bootstrap mode selects a release by `--version` (PowerShell `-Version`) or the latest GitHub release and uses the published archive and `.sha256` sidecar. The POSIX installer accepts `APPS_RELEASES_URL` to override the HTTPS releases base; the PowerShell installer uses the project's GitHub releases. Do not use a checksum from an untrusted source to authorize executable bootstrap.
+The website and the backend both serve the two installers, at `/install.sh` and `/install.ps1`. Network bootstrap mode selects a release by `--version` (PowerShell `-Version`) or the latest GitHub release and uses the published archive and `.sha256` sidecar. The POSIX installer accepts `APPS_RELEASES_URL` to override the HTTPS releases base; the PowerShell installer uses the project's GitHub releases. Do not use a checksum from an untrusted source to authorize executable bootstrap.
 
 For crates.io distribution, publish dependency crates in order: a compatible official `silicon-accounts-client`, `silicon-apps-package`, `silicon-apps-client`, then `silicon-apps-cli`. Run `cargo package`/publish validation against the registry-resolvable versions first. A workspace path dependency or successful local build does not make its unpublished matching version available on crates.io. No registry publication is performed by the checked-in workflows.
 

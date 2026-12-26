@@ -223,7 +223,7 @@ pub async fn verify_package(
                 "{} {} came without a signature, so it is not installed.",
                 resolution.app_id, resolution.release.version
             ),
-            "Every package Apps serves is signed. Check that --server points at a Silicon Apps service.",
+            "Every package Apps serves is signed. Check that --apps-backend-url points at a Silicon Apps service.",
             json!({"server":client.base_url()}),
         ));
     };
@@ -373,10 +373,38 @@ struct Endorsement {
 pub fn trust_path(state: &LocalState) -> PathBuf {
     state.root.join("trusted-keys.json")
 }
+/// The saved trust, with keys and revocations kept under an earlier official
+/// address joined to the service's current one.
+fn trust_store(state: &LocalState) -> Result<TrustStore> {
+    let saved: TrustStore = state::read_json(&trust_path(state))?;
+    let mut store = TrustStore::default();
+    for (server, trust) in saved.servers {
+        let entry = store
+            .servers
+            .entry(crate::endpoints::from_saved(&server))
+            .or_default();
+        for id in trust.revoked {
+            if !entry.revoked.contains(&id) {
+                entry.revoked.push(id);
+            }
+        }
+        for key in trust.keys {
+            if !entry.keys.iter().any(|k| k.key_id == key.key_id) {
+                entry.keys.push(key);
+            }
+        }
+        entry.checked_at = entry.checked_at.clone().max(trust.checked_at);
+    }
+    for entry in store.servers.values_mut() {
+        let revoked = entry.revoked.clone();
+        entry.keys.retain(|k| !revoked.contains(&k.key_id));
+    }
+    Ok(store)
+}
 /// The keys this home trusts for a service: pinned ones first.
 pub fn trusted_keys(state: &LocalState, server: &str) -> Result<Vec<TrustedKey>> {
     let scope = crate::auth::service_scope(server)?;
-    let store: TrustStore = state::read_json(&trust_path(state))?;
+    let store = trust_store(state)?;
     let entry = store.servers.get(&scope);
     let revoked = |id: &str| entry.is_some_and(|e| e.revoked.iter().any(|r| r == id));
     let mut keys: Vec<TrustedKey> = PINNED_KEYS
@@ -410,7 +438,7 @@ pub async fn trusted_key(client: &Client, state: &LocalState, key_id: &str) -> R
     let local = trusted_keys(state, &scope)?
         .into_iter()
         .find(|k| k.key_id == key_id);
-    let store: TrustStore = state::read_json(&trust_path(state))?;
+    let store = trust_store(state)?;
     let fresh = store
         .servers
         .get(&scope)
@@ -431,7 +459,7 @@ pub async fn trusted_key(client: &Client, state: &LocalState, key_id: &str) -> R
         };
     }
     let path = trust_path(state);
-    let store: TrustStore = state::read_json(&path)?;
+    let store = trust_store(state)?;
     let entry = store.servers.get(&scope);
     if entry.is_some_and(|e| e.revoked.iter().any(|r| r == key_id)) {
         return Err(refuse(
@@ -489,7 +517,7 @@ pub async fn refresh_keys(client: &Client, state: &LocalState) -> Result<()> {
     state.initialize()?;
     let _lock = state.lock("trust")?;
     let path = trust_path(state);
-    let mut store: TrustStore = state::read_json(&path)?;
+    let mut store = trust_store(state)?;
     let pinned = PINNED_KEYS.iter().any(|p| p.server == scope);
     let entry = store.servers.entry(scope.clone()).or_default();
     // Revocations only ever remove trust, so they are applied as published.

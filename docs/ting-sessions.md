@@ -80,7 +80,7 @@ developer-audience token permissions.
 ## Enable on a deployment
 
 Use the API service's existing protected environment and app credentials.
-Set `APPS_TING_URL=https://backend.ting.teamofsilicons.com`, then run the new
+Set `SILICON_TING_BACKEND_URL=https://backend.ting.teamofsilicons.com`, then run the new
 release's executable with that environment:
 
 ```sh
@@ -97,7 +97,7 @@ operation prints credentials. Accounts must permit those scopes for the
 Restart the API and deploy the matching store/CLI builds. Verify an authenticated
 `--follow --transport ting` stream, trigger a test-owned catalog mutation, confirm
 the corresponding event, and reconnect from its cursor. Only then treat the
-deployment as verified. Removing `APPS_TING_URL` restores direct delivery; no
+deployment as verified. Removing `SILICON_TING_BACKEND_URL` restores direct delivery; no
 database migration, notification history deletion or credential rotation is
 needed. An unset URL leaves Ting disabled. Invalid origins and a configured URL
 without the Apps secret are rejected at startup.

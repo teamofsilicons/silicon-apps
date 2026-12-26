@@ -40,8 +40,8 @@ silicon-apps login status --json
 Point the CLI at a local stack explicitly:
 
 ```sh
-silicon-apps config server http://127.0.0.1:4310
-silicon-apps config accounts http://127.0.0.1:YOUR_ACCOUNTS_PORT
+silicon-apps config apps-backend-url http://127.0.0.1:4310
+silicon-apps config accounts-backend-url http://127.0.0.1:YOUR_ACCOUNTS_PORT
 silicon-apps login --slt TOKEN
 silicon-apps search
 ```

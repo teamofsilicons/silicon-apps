@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Bootstrap ONLY the checksum-verified Apps binary, then delegate validation/install to Rust.
 set -eu
-ARCHIVE=""; DIGEST=""; VERSION=""; NO_STARTUP=0; NO_PATH=0; APPS_HOME="${SILICON_HOME:-$HOME}"; SERVER="${APPS_URL:-https://apps.teamofsilicons.com}"
+ARCHIVE=""; DIGEST=""; VERSION=""; NO_STARTUP=0; NO_PATH=0; APPS_HOME="${SILICON_HOME:-$HOME}"; BACKEND="${SILICON_APPS_BACKEND_URL:-}"; SERVER=""
 RELEASES="${APPS_RELEASES_URL:-https://github.com/teamofsilicons/silicon-apps/releases}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -9,10 +9,12 @@ while [ "$#" -gt 0 ]; do
     --sha256) DIGEST="${2:?--sha256 requires a trusted checksum}"; shift 2 ;;
     --version) VERSION="${2:?--version requires x.y.z}"; shift 2 ;;
     --home) APPS_HOME="${2:?--home requires an existing directory}"; shift 2 ;;
+    --apps-backend-url) BACKEND="${2:?--apps-backend-url requires a URL}"; shift 2 ;;
+    # Released Silicon installers name the earlier address this way. The CLI knows where it moved.
     --server) SERVER="${2:?--server requires a URL}"; shift 2 ;;
     --no-startup) NO_STARTUP=1; shift ;;
     --no-path) NO_PATH=1; shift ;;
-    --help|-h) echo "Usage: install.sh [--version x.y.z] [--home DIRECTORY] [--server URL] [--archive FILE --sha256 TRUSTED_DIGEST] [--no-startup] [--no-path]"; exit 0 ;;
+    --help|-h) echo "Usage: install.sh [--version x.y.z] [--home DIRECTORY] [--apps-backend-url URL] [--archive FILE --sha256 TRUSTED_DIGEST] [--no-startup] [--no-path]"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -60,7 +62,8 @@ chmod 700 "$TEMP/apps"
 # Query the verified binary so pinned releases keep their original manifest identity.
 APP_ID="$("$TEMP/apps" --json accounts | sed -n 's/.*"app_id"[[:space:]]*:[[:space:]]*"\([a-z-]*\)".*/\1/p')"
 case "$APP_ID" in apps|silicon-apps) ;; *) echo "Unexpected bootstrap app ID" >&2; exit 1 ;; esac
-"$TEMP/apps" --home "$APPS_HOME" --server "$SERVER" install "$APP_ID" --archive "$ARCHIVE" --sha256 "$EXPECTED"
+# Every release knows the official backend, so name one only when asked to.
+"$TEMP/apps" --home "$APPS_HOME" ${BACKEND:+--apps-backend-url "$BACKEND"} ${SERVER:+--server "$SERVER"} install "$APP_ID" --archive "$ARCHIVE" --sha256 "$EXPECTED"
 CLI="$APPS_HOME/.apps/bin/$COMMAND"
 BIN_DIR="$(cd "$APPS_HOME/.apps/bin" && pwd)"
 # Quote as shell data, including homes containing spaces or apostrophes.

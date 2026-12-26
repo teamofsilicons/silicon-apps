@@ -31,7 +31,7 @@ pub async fn update(
         };
         let result=async {
             ensure!(!item.server.is_empty(),"{} has an unscoped legacy installation. Explicitly reinstall from the intended server with --yes before automatic updates can resume.",item.app_id);
-            ensure!(item.server==auth::service_scope(client.base_url())?,"{} is installed from {}; selected registry {} cannot update it. Use --server {} update {} or explicitly reinstall from another registry with --yes.",item.app_id,item.server,client.base_url(),item.server,item.app_id);
+            ensure!(item.server==auth::service_scope(client.base_url())?,"{} is installed from {}; selected registry {} cannot update it. Use --apps-backend-url {} update {} or explicitly reinstall from another registry with --yes.",item.app_id,item.server,client.base_url(),item.server,item.app_id);
             if let Some(binding)=&item.mcp {
                 // Preserve the selected variant even if a CLI appeared later.
                 // Never send credentials to an endpoint that changed in the catalog.
@@ -144,9 +144,9 @@ pub async fn run_with_overrides(
                 let error = std::process::Command::new(executable)
                     .arg("--home")
                     .arg(&state.home)
-                    .arg("--server")
+                    .arg("--apps-backend-url")
                     .arg(&config.server)
-                    .arg("--accounts-url")
+                    .arg("--accounts-backend-url")
                     .arg(&config.accounts_url)
                     .args(["daemon", "run"])
                     .exec();
@@ -630,9 +630,9 @@ pub fn defer_self_install_archive(
         command
             .arg("--home")
             .arg(&state.home)
-            .arg("--server")
+            .arg("--apps-backend-url")
             .arg(&config.server)
-            .arg("--accounts-url")
+            .arg("--accounts-backend-url")
             .arg(&config.accounts_url)
             .arg("install")
             .arg(spec.to_string());
@@ -693,9 +693,9 @@ pub fn defer_self_uninstall(state: &LocalState, config: &Config) -> Result<Optio
         command
             .arg("--home")
             .arg(&state.home)
-            .arg("--server")
+            .arg("--apps-backend-url")
             .arg(&config.server)
-            .arg("--accounts-url")
+            .arg("--accounts-backend-url")
             .arg(&config.accounts_url)
             .args(["uninstall", crate::APP_ID])
             .stdin(Stdio::null())

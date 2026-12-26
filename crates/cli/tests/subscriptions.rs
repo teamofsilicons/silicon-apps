@@ -22,6 +22,8 @@ fn config(dir: &std::path::Path) -> Config {
         accounts_service_token: None,
         ting_url: None,
         public_url: "http://127.0.0.1:4311".into(),
+        pages_url: "http://127.0.0.1:4311".into(),
+        pages_key: None,
         allowed_origins: vec!["http://127.0.0.1:4311".into()],
         runner_url: None,
         runner_token: None,
@@ -42,8 +44,12 @@ fn cli(home: &std::path::Path, server: &str, token: &str) -> Command {
     command
         .args(["--json", "--home"])
         .arg(home)
-        .args(["--server", server]);
-    for name in ["APPS_URL", "ACCOUNTS_URL", "SILICON_HOME"] {
+        .args(["--apps-backend-url", server]);
+    for name in [
+        "SILICON_APPS_BACKEND_URL",
+        "SILICON_ACCOUNTS_BACKEND_URL",
+        "SILICON_HOME",
+    ] {
         command.env_remove(name);
     }
     command.env("APPS_TOKEN", token);

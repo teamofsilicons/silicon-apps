@@ -16,6 +16,24 @@ use silicon_apps_server::{
     store::{Mutation, Prepared, hash},
 };
 use tower::ServiceExt;
+/// The document Silicon Accounts publishes about itself, with this stand-in's
+/// own address as its issuer name and sign-in page.
+async fn openid(headers: axum::http::HeaderMap) -> Json<Value> {
+    let base = format!("http://{}", headers["host"].to_str().unwrap());
+    Json(json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/v1/oauth/token"),
+        "jwks_uri": format!("{base}/.well-known/jwks.json"),
+    }))
+}
+async fn openid_only() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route("/.well-known/openid-configuration", get(openid));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
 fn config(dir: &std::path::Path) -> Config {
     Config {
         bind: "127.0.0.1:0".parse().unwrap(),
@@ -27,6 +45,8 @@ fn config(dir: &std::path::Path) -> Config {
         accounts_service_token: None,
         ting_url: None,
         public_url: "http://127.0.0.1:4311".into(),
+        pages_url: "http://127.0.0.1:4311".into(),
+        pages_key: None,
         allowed_origins: vec!["http://127.0.0.1:4311".into()],
         runner_url: None,
         runner_token: None,
@@ -119,7 +139,7 @@ async fn built_in_account_service_ids_are_unavailable_and_cannot_be_created() {
 async fn production_auth_verifies_signature_issuer_audience_expiry_and_active_account() {
     let key = SigningKey::from_bytes(&[7u8; 32]);
     let x = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
-    let provider=Router::new().route("/.well-known/jwks.json",get(move||{let x=x.clone();async move{Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}})).route("/v1/userinfo",get(||async{Json(json!({"uuid":"alice","kind":"carbon","id":"c:renamed","display_name":"Alice","pfp_url":"https://accounts.example/v1/photos/alice","email":"alice@example.com","email_verified":true,"verified_emails":["alice@example.com","alice@secondary.example"]}))}));
+    let provider=Router::new().route("/.well-known/openid-configuration",get(openid)).route("/.well-known/jwks.json",get(move||{let x=x.clone();async move{Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}})).route("/v1/userinfo",get(||async{Json(json!({"uuid":"alice","kind":"carbon","id":"c:renamed","display_name":"Alice","pfp_url":"https://accounts.example/v1/photos/alice","email":"alice@example.com","email_verified":true,"verified_emails":["alice@example.com","alice@secondary.example"]}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
@@ -175,6 +195,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let key = SigningKey::from_bytes(&[9u8; 32]);
     let x = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
     let provider = Router::new()
+        .route("/.well-known/openid-configuration", get(openid))
         .route("/.well-known/jwks.json", get(move || {let x=x.clone();async move {Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}}))
         .route("/v1/userinfo", get(move || {let active=current.clone();async move {
             if !active.load(Ordering::SeqCst) {
@@ -899,7 +920,9 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
     cfg.dev_auth = false;
-    cfg.public_url = "https://apps.example.test".into();
+    cfg.accounts_url = openid_only().await;
+    cfg.public_url = "https://backend.apps.example.test".into();
+    cfg.pages_url = "https://apps.example.test".into();
     cfg.allowed_origins = vec![
         "https://apps.example.test".into(),
         "https://developer.example.test".into(),
@@ -915,6 +938,10 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
         ),
         (
             "attacker.example.test",
+            "https://apps.example.test/v1/auth/callback",
+        ),
+        (
+            "backend.apps.example.test",
             "https://apps.example.test/v1/auth/callback",
         ),
     ] {
@@ -1203,6 +1230,7 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
     let key = SigningKey::from_bytes(&[42u8; 32]);
     let x = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
     let provider = Router::new()
+        .route("/.well-known/openid-configuration", get(openid))
         .route("/.well-known/jwks.json", get(move || {let x=x.clone();async move {Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}}))
         .route("/v1/userinfo", get(|headers: axum::http::HeaderMap| async move {
             let token=headers["authorization"].to_str().unwrap().trim_start_matches("Bearer ");

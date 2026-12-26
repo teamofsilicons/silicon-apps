@@ -331,7 +331,7 @@ impl Keyring {
                 "endorsement":format!("{ENDORSEMENT_CONTEXT}\nkey_id={{key_id}}\npublic_key={{public_key}}\n"),
                 "encoding":"UTF-8 text; signatures and public keys are standard base64."
             },
-            "docs":"https://developers.teamofsilicons.com/docs/apps/learn/signed-releases"
+            "docs":format!("{}/learn/signed-releases", silicon_apps_package::endpoints::DOCS)
         }))
     }
 }

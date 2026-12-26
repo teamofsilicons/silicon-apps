@@ -10,6 +10,8 @@ use std::{
     path::{Component, Path},
 };
 
+pub mod endpoints;
+
 /// Every new release must include these targets. Other targets are optional.
 pub const REQUIRED_RELEASE_TARGETS: [&str; 3] = ["linux-x86_64", "windows-x86_64", "macos-aarch64"];
 

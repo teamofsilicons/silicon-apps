@@ -6,7 +6,14 @@ use tokio::process::Command;
 fn apps(home: &std::path::Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_silicon-apps"));
     command.args(["--json", "--home"]).arg(home);
-    for name in ["APPS_TOKEN", "APPS_URL", "ACCOUNTS_URL", "SILICON_HOME"] {
+    for name in [
+        "APPS_TOKEN",
+        "SILICON_APPS_BACKEND_URL",
+        "APPS_URL",
+        "SILICON_ACCOUNTS_BACKEND_URL",
+        "ACCOUNTS_URL",
+        "SILICON_HOME",
+    ] {
         command.env_remove(name);
     }
     command
@@ -173,7 +180,7 @@ async fn daemon_once_exits_unsuccessfully_when_an_app_cannot_be_updated() {
         .save_installed(&BTreeMap::from([("fixture".into(), item)]))
         .unwrap();
     let output = apps(home.path())
-        .args(["--server", &server, "daemon", "run", "--once"])
+        .args(["--apps-backend-url", &server, "daemon", "run", "--once"])
         .output()
         .await
         .unwrap();
@@ -227,6 +234,18 @@ async fn validation_returns_all_schema_and_semantic_errors_together() {
     assert_ne!(report, json!({"valid": true}));
 }
 
+/// A `silicon-apps` package for this computer whose command is `script`.
+#[cfg(unix)]
+fn archive(version: &str, script: &str) -> Vec<u8> {
+    use silicon_apps_client::package;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("apps.yaml"), format!("app_id: silicon-apps\nversion: {version}\ncommand: apps\ntargets:\n  {}:\n    binary: apps\n", package::current_target().unwrap())).unwrap();
+    fs::write(dir.path().join("apps"), script).unwrap();
+    fs::set_permissions(dir.path().join("apps"), fs::Permissions::from_mode(0o755)).unwrap();
+    package::pack_directory(dir.path()).unwrap()
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_daemon_self_update_executes_new_binary_with_same_supervised_pid() {
@@ -235,15 +254,8 @@ async fn unix_daemon_self_update_executes_new_binary_with_same_supervised_pid() 
         routing::{get, post},
     };
     use silicon_apps_client::{Config, install, package};
-    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    use std::{fs, time::Duration};
 
-    fn archive(version: &str, script: &str) -> Vec<u8> {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("apps.yaml"), format!("app_id: silicon-apps\nversion: {version}\ncommand: apps\ntargets:\n  {}:\n    binary: apps\n", package::current_target().unwrap())).unwrap();
-        fs::write(dir.path().join("apps"), script).unwrap();
-        fs::set_permissions(dir.path().join("apps"), fs::Permissions::from_mode(0o755)).unwrap();
-        package::pack_directory(dir.path()).unwrap()
-    }
     let updated = archive(
         "2.0.0",
         "#!/bin/sh\nprintf '%s\\n%s\\n' \"$$\" \"$*\" > \"$APPS_HANDOFF_MARKER\"\n",
@@ -341,7 +353,7 @@ async fn unix_daemon_self_update_executes_new_binary_with_same_supervised_pid() 
     let mut lines = receipt.lines();
     assert_eq!(lines.next().unwrap().parse::<u32>().unwrap(), original_pid);
     let arguments = lines.next().unwrap();
-    assert!(arguments.contains(&format!("--server {server_url}")));
+    assert!(arguments.contains(&format!("--apps-backend-url {server_url}")));
     assert!(arguments.ends_with("daemon run"));
     assert_eq!(state.installed().unwrap()["silicon-apps"].version, "2.0.0");
     assert_eq!(
@@ -379,4 +391,156 @@ async fn complete_help_tree_fits_the_windows_default_process_stack() {
             .unwrap()
             .contains("silicon-apps authors invite")
     );
+}
+
+/// Flag, then environment, then the saved setting, then the
+/// built-in address. Earlier names are not read.
+#[tokio::test]
+async fn backend_addresses_can_be_changed_without_a_new_build() {
+    let home = tempfile::tempdir().unwrap();
+    let show = async |env: &[(&str, &str)], flags: &[&str]| -> (String, String) {
+        let mut command = apps(home.path());
+        let output = command
+            .envs(env.iter().copied())
+            .args(flags)
+            .args(["config", "show", "--json"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (
+            value["config"]["server"].as_str().unwrap().to_owned(),
+            value["config"]["accounts_url"].as_str().unwrap().to_owned(),
+        )
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let official = pair(
+        "https://backend.apps.teamofsilicons.com",
+        "https://backend.accounts.teamofsilicons.com",
+    );
+    assert_eq!(show(&[], &[]).await, official);
+    // The names from before 2026-12 change nothing.
+    let old = [
+        ("APPS_URL", "https://old.example.com"),
+        ("ACCOUNTS_URL", "https://accounts.old.example.com"),
+    ];
+    assert_eq!(show(&old, &[]).await, official);
+    for (name, address) in [
+        ("apps-backend-url", "https://saved.example.com"),
+        ("accounts-backend-url", "https://accounts.saved.example.com"),
+    ] {
+        let output = apps(home.path())
+            .args(["config", name, address])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        show(&[], &[]).await,
+        pair(
+            "https://saved.example.com",
+            "https://accounts.saved.example.com"
+        )
+    );
+    let environment = [
+        ("SILICON_APPS_BACKEND_URL", "https://env.example.com"),
+        (
+            "SILICON_ACCOUNTS_BACKEND_URL",
+            "https://accounts.env.example.com",
+        ),
+    ];
+    assert_eq!(
+        show(&environment, &[]).await,
+        pair(
+            "https://env.example.com",
+            "https://accounts.env.example.com"
+        )
+    );
+    assert_eq!(
+        show(
+            &environment,
+            &[
+                "--apps-backend-url",
+                "https://flag.example.com",
+                "--accounts-backend-url",
+                "https://accounts.flag.example.com"
+            ]
+        )
+        .await,
+        pair(
+            "https://flag.example.com",
+            "https://accounts.flag.example.com"
+        )
+    );
+}
+
+/// The updater up to 0.4.0 starts the release it installed with these exact
+/// arguments. Released installers pass `--server` to `install`.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_earlier_updater_and_installer_can_start_this_release() {
+    use silicon_apps_client::package;
+    // Nothing is installed yet, so the updater's one pass calls nobody.
+    let server_url = "http://127.0.0.1:1";
+    let home = tempfile::tempdir().unwrap();
+    let output = apps(home.path())
+        .args([
+            "--server",
+            server_url,
+            "--accounts-url",
+            "https://accounts.teamofsilicons.com",
+            "daemon",
+            "run",
+            "--once",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bytes = archive("1.0.0", "#!/bin/sh\nexit 0\n");
+    let file = home.path().join("apps.tar.gz");
+    std::fs::write(&file, &bytes).unwrap();
+    let output = apps(home.path())
+        .env("SILICON_APPS_NO_DAEMON", "1")
+        .args(["--server", "https://apps.teamofsilicons.com"])
+        .args(["install", "silicon-apps", "--archive"])
+        .arg(&file)
+        .args(["--sha256", &package::sha256(&bytes)])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state = LocalState::new(home.path()).unwrap();
+    assert_eq!(
+        state.installed().unwrap()["silicon-apps"].server,
+        "https://backend.apps.teamofsilicons.com"
+    );
+
+    // Nobody else can use them.
+    let output = apps(home.path())
+        .args(["--server", server_url, "installed"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--apps-backend-url"));
 }

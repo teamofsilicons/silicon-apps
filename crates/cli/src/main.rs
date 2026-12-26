@@ -1,7 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
-use silicon_apps_client::{self as apps, Client, LocalState, auth, install, package, updater};
+use silicon_apps_client::{
+    self as apps, Client, LocalState, auth, endpoints, install, package, updater,
+};
 use std::{
     io::{self, IsTerminal, Read, Write},
     path::PathBuf,
@@ -22,12 +24,28 @@ struct Cli {
     /// Existing directory to use instead of SILICON_HOME or saved home.
     #[arg(long, global = true)]
     home: Option<PathBuf>,
-    /// Silicon Apps server (HTTPS, or loopback HTTP for development).
-    #[arg(long, global = true, env = "APPS_URL")]
+    /// Silicon Apps backend (HTTPS, or loopback HTTP for development).
+    #[arg(
+        long = "apps-backend-url",
+        global = true,
+        env = "SILICON_APPS_BACKEND_URL",
+        value_name = "URL"
+    )]
     server: Option<String>,
-    /// Silicon Accounts server for the official authentication client.
-    #[arg(long, global = true, env = "ACCOUNTS_URL")]
+    /// Silicon Accounts backend that signs you in.
+    #[arg(
+        long = "accounts-backend-url",
+        global = true,
+        env = "SILICON_ACCOUNTS_BACKEND_URL",
+        value_name = "URL"
+    )]
     accounts_url: Option<String>,
+    /// Not options for people: released programs start this one with them, see
+    /// `take_over`.
+    #[arg(long = "server", hide = true, value_name = "URL")]
+    earlier_server: Option<String>,
+    #[arg(long = "accounts-url", hide = true, value_name = "URL")]
+    earlier_accounts_url: Option<String>,
     /// Retry a mutation with the same key to avoid duplicate effects.
     #[arg(long, global = true)]
     idempotency_key: Option<String>,
@@ -659,10 +677,12 @@ enum ConfigAction {
     Home {
         location: PathBuf,
     },
-    Server {
+    /// Save the Silicon Apps backend address.
+    AppsBackendUrl {
         url: String,
     },
-    Accounts {
+    /// Save the Silicon Accounts backend address.
+    AccountsBackendUrl {
         url: String,
     },
     /// Retired: Silicon Apps records no telemetry. Accepted with any
@@ -729,9 +749,37 @@ fn main() {
         }
     }
 }
+/// Programs from before 2026-12 start this release with `--server` and
+/// `--accounts-url`: the updater up to 0.4.0 (`daemon run`), and the Silicon and
+/// Silicon Apps installers (`install`). The official addresses they name have
+/// moved since, so these are read as saved data are.
+fn take_over(cli: &mut Cli) -> Result<()> {
+    let handed_over = matches!(
+        &cli.command,
+        Command::Daemon {
+            action: Daemon::Run { .. }
+        } | Command::Install { .. }
+    );
+    for (earlier, name, now) in [
+        (&mut cli.earlier_server, "apps-backend-url", &mut cli.server),
+        (
+            &mut cli.earlier_accounts_url,
+            "accounts-backend-url",
+            &mut cli.accounts_url,
+        ),
+    ] {
+        let Some(url) = earlier.take() else { continue };
+        ensure!(
+            handed_over,
+            "This option is now --{name}. Leave it out to use the official service."
+        );
+        now.get_or_insert(endpoints::from_saved(&url));
+    }
+    Ok(())
+}
 async fn run() {
     let arguments: Vec<_> = std::env::args_os().collect();
-    let cli = match Cli::try_parse_from(&arguments) {
+    let mut cli = match Cli::try_parse_from(&arguments) {
         Ok(cli) => cli,
         Err(error) => {
             if error.use_stderr() && arguments.iter().any(|arg| arg == "--json") {
@@ -745,6 +793,18 @@ async fn run() {
         }
     };
     let json_output = cli.json;
+    if !json_output {
+        // Silence here could send a command to another service than the one meant.
+        for (old, new) in [
+            ("APPS_URL", "SILICON_APPS_BACKEND_URL"),
+            ("ACCOUNTS_URL", "SILICON_ACCOUNTS_BACKEND_URL"),
+        ] {
+            if std::env::var_os(old).is_some() && std::env::var_os(new).is_none() {
+                eprintln!("{old} is no longer read. Set {new} to use another backend.");
+            }
+        }
+    }
+    let taken_over = take_over(&mut cli);
     // The command future contains every operation's state; keep it off Windows' 1 MiB
     // main stack so rendering a nested help tree has enough stack in debug builds too.
     let listing = matches!(
@@ -753,7 +813,11 @@ async fn run() {
             action: Subscriptions::Deliveries { .. }
         } | Command::Events { .. }
     );
-    match Box::pin(execute(&cli)).await {
+    let result = match taken_over {
+        Ok(()) => Box::pin(execute(&cli)).await,
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(value) => {
             let failed = !listing && failed_result(&value);
             if !value.is_null() {
@@ -799,8 +863,17 @@ async fn execute(cli: &Cli) -> Result<Value> {
         return Ok(json!({"telemetry":"removed","message":TELEMETRY_REMOVED}));
     }
     if let Command::Accounts = &cli.command {
+        let accounts_backend = cli
+            .accounts_url
+            .as_deref()
+            .unwrap_or(endpoints::ACCOUNTS_BACKEND);
+        // Where a person opens Accounts. A self-hosted one has one known address.
+        let accounts_pages = match accounts_backend {
+            endpoints::ACCOUNTS_BACKEND => endpoints::ACCOUNTS_PAGES,
+            own => own,
+        };
         return Ok(
-            json!({"app_id":apps::APP_ID,"version":CLI_VERSION,"accounts_url":cli.accounts_url.as_deref().unwrap_or("https://accounts.teamofsilicons.com"),"client":"silicon-accounts-client"}),
+            json!({"app_id":apps::APP_ID,"version":CLI_VERSION,"accounts_url":accounts_pages,"accounts_backend_url":accounts_backend,"client":"silicon-accounts-client"}),
         );
     }
     let state = LocalState::discover(cli.home.as_deref())?;
@@ -1680,11 +1753,11 @@ async fn execute(cli: &Cli) -> Result<Value> {
                         json!({"home":new.home,"message":format!("Configured home {}. SILICON_HOME and --home still override this setting.",new.home.display())}),
                     );
                 }
-                ConfigAction::Server { url } => {
+                ConfigAction::AppsBackendUrl { url } => {
                     Client::new(url, None)?;
                     config.server = url.clone();
                 }
-                ConfigAction::Accounts { url } => {
+                ConfigAction::AccountsBackendUrl { url } => {
                     let mut candidate = config.clone();
                     candidate.accounts_url = url.clone();
                     auth::accounts(&candidate)?;
@@ -1977,4 +2050,40 @@ fn failed_result(value: &Value) -> bool {
                     .any(|item| item["status"] == "failed" || failed_result(item))
             })
         || value.get("result").is_some_and(failed_result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn released_programs_can_still_install_and_run_the_updater() {
+        let start = |arguments: &str| {
+            let mut cli = Cli::try_parse_from(arguments.split(' ')).unwrap();
+            cli.server = None;
+            cli.accounts_url = None;
+            take_over(&mut cli).map(|()| (cli.server, cli.accounts_url))
+        };
+        let apps = Some(endpoints::APPS_BACKEND.to_owned());
+        let accounts = Some(endpoints::ACCOUNTS_BACKEND.to_owned());
+        // The updater up to 0.4.0, then Silicon's installers up to 8.0.8.
+        assert_eq!(
+            start(
+                "silicon-apps --home h --server https://apps.teamofsilicons.com --accounts-url https://accounts.teamofsilicons.com daemon run"
+            )
+            .unwrap(),
+            (apps.clone(), accounts)
+        );
+        assert_eq!(
+            start(
+                "silicon-apps --home h --server https://apps.teamofsilicons.com install silicon --yes"
+            )
+            .unwrap(),
+            (apps, None)
+        );
+        let error = start("silicon-apps --server https://apps.teamofsilicons.com search x")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--apps-backend-url"), "{error}");
+    }
 }

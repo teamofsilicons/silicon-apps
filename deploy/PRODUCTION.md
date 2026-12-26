@@ -1,26 +1,27 @@
 # Native production deployment
 
-The production topology is one ARM64 API/store host and one separate x86_64
-validation host in AWS `us-east-2`. `stack.json` provisions the hosts, a stable
+The API runs on one ARM64 host at `backend.apps.teamofsilicons.com`, beside one
+separate x86_64 validation host, both in AWS `us-east-2`. The store's pages run
+on Vercel at `apps.teamofsilicons.com` and are not part of this deployment; see
+[store/README.md](../store/README.md). `stack.json` provisions the hosts, a stable
 public address, private versioned artifact storage, scoped instance roles and
 SSM administration. There are no inbound SSH rules. Only the API host can reach
 the worker port. The worker cannot read the API's Accounts credentials.
 
-The API host runs three services behind Caddy at `apps.teamofsilicons.com`:
+The API host runs two services:
 
 | service | listens on | runs |
 |---|---|---|
 | `silicon-apps-api` | `127.0.0.1:4310` | `bin/apps-server` as `silicon-apps`, data in `/var/lib/silicon-apps` |
-| `silicon-apps-store` | `127.0.0.1:4320` | the server-rendered store, `node/bin/node store/server.js` as `silicon-apps-store` |
 | `caddy` | `:80`, `:443` | `bin/caddy` with `deploy/Caddyfile` as `caddy` |
 
-Caddy sends the event streams (`/v1/events/stream`, `/v1/apps/{app_id}/events/stream`)
-to the API unbuffered, then `/v1/*`, `/health`, `/openapi.json` and the
-`/.well-known/agent.json`, `agent-card.json` and `silicon-apps-keys.json`
-documents to the API, serves `/install.sh` and `/install.ps1` from `web/` and
-the store's hashed `/_next/static/*` files from disk, and sends every other
-path to the store. The store sets its own Content-Security-Policy with a nonce
-per response; API and installer responses get a strict policy from Caddy.
+Caddy answers only for `backend.apps.teamofsilicons.com` and sends every path to
+the API: the event streams (`/v1/events/stream`,
+`/v1/apps/{app_id}/events/stream`) unbuffered, everything else compressed and
+with request bodies of at most 180 MB. A path the API does not know is its JSON
+404. No page or redirect is served here. `/install.sh` and `/install.ps1` are,
+for programs that install the CLI. Caddy leaves the store's key
+(`X-Apps-Pages-Key`) out of its logs.
 
 The common Apps and Accounts developer frontend remains in
 `silicon-accounts/developer` and runs on the Accounts host at
@@ -34,32 +35,19 @@ publish a catalog app.
 
 ## Build and stage
 
-1. Run the repository checks (Rust workspace, `pnpm --dir store typecheck`,
-   `pnpm --dir store lint`, and `python3 -m unittest discover -s deploy -p 'test_*.py'`).
+1. Run the repository checks (the Rust workspace and `python3 -m unittest discover -s deploy -p 'test_*.py'`).
    Build the API for `aarch64-unknown-linux-gnu.2.34` with `cargo zigbuild --release --locked
    --target aarch64-unknown-linux-gnu.2.34 -p silicon-apps-server --bin apps-server`.
-2. Commit reviewed changes, including everything under `store/`. Run
+2. Commit reviewed changes. Run
    `python3 deploy/package.py --caddy /path/to/caddy_2.11.7_linux_arm64.tar.gz`.
-   The packager refuses a dirty tree or untracked files under `store/`,
-   `deploy/`, `runner/` and `scripts/`, then:
-   - runs `pnpm install --frozen-lockfile` and `pnpm run build` in `store/`
-     (`--prebuilt-store` packages an existing `store/.next` build instead and
-     records that in the manifest);
-   - copies the Next.js standalone server with its pnpm links preserved, plus
-     `.next/static` and `public/`, and refuses broken, absolute or escaping
-     links and any `.env` file in the build;
-   - takes Node.js 24.21.0 for Linux ARM64 from the official archive, reusing
-     `.dev/production/node-v24.21.0-linux-arm64.tar.xz` or the copy under
-     `silicon-accounts/.dev/production`, or downloading it, and always checks its
-     pinned SHA-256 (only `bin/node` and its licence are bundled);
-   - checks Caddy's pinned checksum and puts the installers from `scripts/` at
-     `web/install.sh` and `web/install.ps1`.
+   The packager refuses a dirty tree or untracked files under `deploy/` and
+   `runner/`, checks Caddy's pinned checksum, and bundles the API, Caddy, the
+   worker and these tools.
 
    It writes an immutable archive and a receipt in `.dev/production`. The
    archive's `build.json` lists every file's hash and every symlink's target. It
    contains no runtime credentials or development databases. Pass `--api` when
-   the executable was built into another target directory, and `--node` to use a
-   specific Node.js archive.
+   the executable was built into another target directory.
 3. Upload that archive under `releases/<revision>.tar.gz` in the stack's private
    artifact bucket. Retain its receipt, full source revision and checksum.
 4. Through SSM, download the archive on the intended host, verify its checksum
@@ -83,25 +71,22 @@ On the API host the installer, in order:
 1. validates the runtime secret, including `APPS_SIGNING_KEYS` (below), and
    stops with a clear message before anything is installed if it is unusable;
 2. extracts the archive and verifies every file hash and symlink target;
-3. creates the `silicon-apps-store` system user, validates the candidate
-   Caddyfile, and runs the candidate store from its release directory on
-   `127.0.0.1:4321` with the store unit's user and sandbox against the running
-   API. `GET /` must answer 200 with the server-rendered page, or nothing live
-   changes;
+3. validates the candidate Caddyfile;
 4. stops and disables the backup timer, refuses if its backup service is still
-   running, then stops and disables public Caddy, the store and API. It uploads
+   running, then stops and disables public Caddy and the API (and the store that
+   releases before the move to Vercel ran here). It uploads
    a catalog/package backup before writing units or switching `current`;
 5. writes a durable `cutover-recovery.json` phase before starting the candidate,
    starts the API and waits up to five minutes for `/health`, checks its signing
-   key, starts the store and waits for `GET /`, then records the new deployment;
-6. clears the durable Caddy start fence only after the API and store are ready,
+   key, then records the new deployment;
+6. clears the durable Caddy start fence only after the API is ready,
    and starts Caddy and the backup timer. The generated Caddy unit refuses to
    start while `/opt/silicon-apps/cutover-recovery.json` exists.
 
 An error before the candidate may have started restores the old pointer, units
 and prior service states. Once candidate startup is attempted, its startup may
 already have written the catalog. On any subsequent error, the installer stops
-and disables the API, store, Caddy and backup timer and leaves the recovery
+and disables the API, Caddy and backup timer and leaves the recovery
 receipt, previous release and backup in place. It **does not** automatically
 restart the old binary or restore database bytes. The receipt is root-only and
 contains public release metadata, not secret or catalog values. An interrupted
@@ -118,19 +103,27 @@ it or restore a backup blindly. Keep public writes stopped while deciding how to
 preserve or recover all post-backup data. A stale recovery receipt blocks another
 install and must not be removed merely to retry.
 
-The store unit is `deploy/silicon-apps-store.service`: no
-secrets, no writable paths, `ProtectSystem=strict`, `NoNewPrivileges`, an empty
-capability set, and only `APPS_API_URL=http://127.0.0.1:4310` and
-`STORE_PUBLIC_URL=https://apps.teamofsilicons.com` as settings.
+Upgrading a host that ran the store stops and disables `silicon-apps-store`
+with the other public services and removes its unit once the new release is
+live. Its system user stays. A failure before the candidate starts brings it
+back with the rest.
 
 ## Required runtime configuration
 
 The API secret requires `APPS_ACCOUNTS_APP_SECRET`,
 `APPS_ACCOUNTS_SERVICE_TOKEN`, `APPS_RUNNER_URL`, `APPS_RUNNER_TOKEN`,
-`APPS_DEV_AUTH=0`, the production Accounts URL, the public Apps URL, both
-allowed origins (`APPS_ALLOWED_ORIGINS` must include
-`https://apps.teamofsilicons.com`, the Origin the store sends with every visitor
-write) and `APPS_SIGNING_KEYS`. Its data directory is `/var/lib/silicon-apps`.
+`APPS_DEV_AUTH=0`, `APPS_SIGNING_KEYS`, and the addresses:
+`SILICON_APPS_BACKEND_URL=https://backend.apps.teamofsilicons.com`,
+`SILICON_APPS_URL=https://apps.teamofsilicons.com` and
+`SILICON_ACCOUNTS_BACKEND_URL=https://backend.accounts.teamofsilicons.com`.
+Remove `APPS_PUBLIC_URL`, `APPS_ACCOUNTS_URL`, `APPS_ORGANIZATIONS_URL` and
+`APPS_TING_URL`: the installer refuses a secret that still has one, and the API
+does not start with it. Going back to a release from before December 2026 needs
+the secret version from before too. It also requires
+`SILICON_APPS_PAGES_KEY`, at least 32 random characters and the same value as on
+Vercel: the store's server calls the API for every visitor from Vercel's
+addresses, and only with this key does the API count each visitor separately.
+The installer refuses a secret without it. Its data directory is `/var/lib/silicon-apps`.
 The worker secret requires `APPS_RUNNER_TOKEN`. A Linux worker that also acts as
 a gateway may include `APPS_RUNNER_WORKERS`, a single-line JSON object mapping
 supported targets to exactly `url` and `token` fields. Each downstream token must
@@ -158,7 +151,7 @@ native worker ingress limited to the gateway and use separate downstream bearer
 tokens. The CA certificate is public trust material; private keys stay on their
 respective worker hosts.
 
-Mail defaults to the official Accounts integration. The store needs no secret.
+Mail defaults to the official Accounts integration.
 
 Silicon Apps records no telemetry. The API ignores the retired `APPS_TELEMETRY`,
 `APPS_TELEMETRY_*`, `SPACE_STATION_URL` and `SPACE_STATION_HOME` keys and names
@@ -319,30 +312,34 @@ must list `apps-2026-10` as active with the pinned public key, and a fresh
 
 ## DNS and verification
 
-Point `apps.teamofsilicons.com` to the Apps API host and
-`developers.teamofsilicons.com` to the Accounts host serving the common developer
-frontend. Preserve all unrelated DNS records, including mail records. The
-singular `developer.teamofsilicons.com` and old store `/developer` and `/docs`
-paths redirect to the shared portal. Old store addresses (`/store`,
-`/store/{app_id}`) are redirected by the store itself. Caddy obtains and renews
-the certificates.
+Point `backend.apps.teamofsilicons.com` to the API host, where Caddy obtains and
+renews its certificate, and `apps.teamofsilicons.com` and the old
+`developer.teamofsilicons.com` to the store's Vercel project.
+`developers.teamofsilicons.com` is the common developer frontend. Preserve all
+unrelated DNS records, including mail records. The store redirects
+`developer.teamofsilicons.com`, its old `/developer` and `/docs` paths and the
+old `/store` addresses.
 
 Before accepting traffic:
 
-- Verify the deployed executable hash, revision receipt, the three systemd
-  services, local API health, the store's `GET /` on `127.0.0.1:4320` and public
-  HTTPS responses for both domains.
+- Verify the deployed executable hash, revision receipt, the two systemd
+  services, local API health and public HTTPS responses for both addresses.
 - Run `deploy/verify-worker.py` on the worker with a checksum-verified release
   archive, once per enabled Linux target (`--target`). It runs all three
   discovery commands inside the sandbox, retains their exact output and
   verifies unauthenticated requests return 401.
-- Check the public routes: pages and agent files are served by the store with
-  a nonce CSP, `/_next/static/*` is immutable and a missing file is a 404, the
-  installers are byte-identical to `scripts/` as `text/plain` with `no-cache`,
-  `/health`, `/openapi.json`, `/.well-known/agent.json` and
-  `/.well-known/silicon-apps-keys.json` come from the API with a strict CSP, and
-  `/developer` and `/docs` answer 308. `deploy/test_caddy.py` runs the same
-  routing against a local Caddy (`APPS_TEST_CADDY=/path/to/caddy`).
+- Check the backend: `/health`, `/openapi.json`, `/.well-known/agent.json` and
+  `/.well-known/silicon-apps-keys.json` answer with a strict CSP, `/install.sh`
+  and `/install.ps1` are byte-identical to `scripts/`, and `/` and `/apps` are
+  JSON 404s. Upload and download a package over 10 MB with an installed CLI, and
+  check that app pictures and author photos in the catalog open. The first start
+  points saved links at the backends' own addresses and logs how many it changed.
+  `deploy/test_caddy.py` runs the routing
+  against a local Caddy (`APPS_TEST_CADDY=/path/to/caddy`).
+- Check the store: pages have a nonce CSP, the installers are byte-identical to
+  `scripts/` as `text/plain` with `no-cache`, `/developer` and `/docs` answer
+  308, signing in and out works, app pictures load, and `/v1/apps` is a JSON 404
+  that names the backend.
 - Check the common developer frontend and a real Accounts login.
 - Publish via the authenticated author API/CLI, check anonymous public discovery
   and private access denial, and install from a fresh isolated client home.
@@ -399,5 +396,4 @@ Retain the prior release until live verification is complete. Code rollback
 cannot undo a database migration by itself; restore a compatible backup when a
 schema change is not backward compatible. The first signed release adds
 signatures, event and subscription data to the catalog: to go back to a release
-before it, restore the pre-deploy backup together with that release. A store
-problem alone never needs a data restore.
+before it, restore the pre-deploy backup together with that release.

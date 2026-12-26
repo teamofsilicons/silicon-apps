@@ -5,10 +5,11 @@
  * llms-full.txt.
  */
 import { LLMS_TXT, LLMS_TXT_MODIFIED } from "@/lib/agent/generated/llms";
+import { developersUrl } from "@/lib/endpoints";
 import { errorResponse, preflight, publicResponse } from "@/lib/server/public-response";
 
 export function GET(request: Request) {
-  if (LLMS_TXT === null) return errorResponse(404, { code: "not_found", message: "This build has no llms-full.txt.", hint: "Read https://developers.teamofsilicons.com/llms-full.txt instead." });
+  if (LLMS_TXT === null) return errorResponse(404, { code: "not_found", message: "This build has no llms-full.txt.", hint: `Read ${developersUrl()}/llms-full.txt instead.` });
   return publicResponse(request, LLMS_TXT, { type: "text/plain; charset=utf-8", maxAge: 3600, modified: LLMS_TXT_MODIFIED });
 }
 

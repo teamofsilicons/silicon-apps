@@ -11,6 +11,7 @@ pub mod state;
 pub mod storage;
 pub mod updater;
 pub use silicon_apps_package as package;
+pub use silicon_apps_package::endpoints;
 pub use state::{Config, LocalState};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -21,7 +22,8 @@ use std::time::Duration;
 use url::Url;
 
 pub const APP_ID: &str = "silicon-apps";
-pub const DEFAULT_URL: &str = "https://apps.teamofsilicons.com";
+/// The official Silicon Apps backend.
+pub const DEFAULT_URL: &str = endpoints::APPS_BACKEND;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Silicon Apps records no telemetry. Every request still says
 /// `X-Apps-Telemetry: off`, so a server from before the removal records

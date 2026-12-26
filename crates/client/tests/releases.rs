@@ -22,6 +22,8 @@ fn server_config(dir: &std::path::Path) -> ServerConfig {
         accounts_service_token: None,
         ting_url: None,
         public_url: "http://127.0.0.1:4311".into(),
+        pages_url: "http://127.0.0.1:4311".into(),
+        pages_key: None,
         allowed_origins: vec!["http://127.0.0.1:4311".into()],
         runner_url: None,
         runner_token: None,

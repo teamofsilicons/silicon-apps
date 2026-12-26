@@ -1,5 +1,5 @@
 /**
- * The agent files (robots.txt, sitemap.xml, llms.txt, llms-full.txt, security.txt, manifest), the API paths, that
+ * The agent files (robots.txt, sitemap.xml, llms.txt, llms-full.txt, security.txt, manifest), that
  * pages register no tools in the browser, and that the store runs no MCP server (/mcp answers 404).
  */
 import { readFileSync } from "node:fs";
@@ -55,18 +55,6 @@ test("security.txt, the manifest and the icons", async ({ request }) => {
   expect(parsed.name).toBe("Silicon Apps");
   for (const icon of parsed.icons as Array<{ src: string }>) expect((await request.get(icon.src)).status(), icon.src).toBe(200);
   for (const path of ["/favicon.ico", "/icon.svg", "/apple-touch-icon.png", "/og.png"]) expect((await request.get(path)).status(), path).toBe(200);
-});
-
-test("the API's own paths reach the Apps API (Caddy's job in production)", async ({ request }) => {
-  for (const path of ["/health", "/openapi.json", "/.well-known/agent.json", "/.well-known/agent-card.json", "/.well-known/silicon-apps-keys.json", "/v1/apps?q=briefcase", "/v1/capabilities"]) {
-    const response = await request.get(path);
-    expect(response.status(), path).toBe(200);
-    expect(response.headers()["content-type"], path).toContain("application/json");
-  }
-  const card = await (await request.get("/.well-known/agent.json")).json();
-  expect(card.name).toBeTruthy();
-  const list = await (await request.get("/v1/apps?q=briefcase")).json();
-  expect(list.items[0].app_id).toBe("briefcase");
 });
 
 test("pages register no tools in the browser: no modelContext script, and nothing registers when it is offered", async ({ page, request }) => {

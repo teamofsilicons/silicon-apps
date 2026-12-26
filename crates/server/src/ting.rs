@@ -113,11 +113,11 @@ impl Publisher {
             .is_none_or(str::is_empty)
         {
             return Err(ApiError::bad(
-                "APPS_TING_URL requires APPS_ACCOUNTS_APP_SECRET.",
+                "SILICON_TING_BACKEND_URL requires APPS_ACCOUNTS_APP_SECRET.",
             ));
         }
         let client = Client::new(url).map_err(|_| ApiError::bad(
-            "APPS_TING_URL must be an HTTPS origin, or a loopback HTTP origin for local development."
+            "SILICON_TING_BACKEND_URL must be an HTTPS origin, or a loopback HTTP origin for local development."
         ))?;
         Ok(Some(Self {
             client,

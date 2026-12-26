@@ -1,6 +1,6 @@
 /**
  * The store server's only way to the Apps API. Pages and server actions call it with the visitor's own session: the
- * browser's HttpOnly `apps_session` cookie (set by the API's /v1/auth/callback on this same origin) is forwarded and
+ * browser's HttpOnly `apps_session` cookie (set by the API's /v1/auth/callback through this same site) is forwarded and
  * nothing else. Browser JavaScript never sees a token.
  *
  * Mutations carry the store's public Origin (the API checks it against APPS_ALLOWED_ORIGINS whenever a session cookie
@@ -8,8 +8,9 @@
  * from this origin, so forwarding the Origin is not a way around the API's CSRF check.
  */
 import { cookies, headers } from "next/headers";
-import { appsApiUrl, siteOrigin } from "./config";
+import { appsBackendUrl, appsUrl } from "./endpoints";
 import type { ApiErrorBody } from "./types";
+import { visitorHeaders } from "./visitor";
 
 export const SESSION_COOKIE = "apps_session";
 
@@ -35,7 +36,7 @@ type Options = {
 };
 
 /** The store records no telemetry: every call tells the API not to (X-Apps-Telemetry: off). */
-async function visitorHeaders(anonymous: boolean): Promise<Record<string, string>> {
+async function callerHeaders(anonymous: boolean): Promise<Record<string, string>> {
   const out: Record<string, string> = { "X-Apps-Telemetry": "off" };
   try {
     const jar = await cookies();
@@ -43,10 +44,7 @@ async function visitorHeaders(anonymous: boolean): Promise<Record<string, string
       const session = jar.get(SESSION_COOKIE)?.value;
       if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) out.Cookie = `${SESSION_COOKIE}=${session}`;
     }
-    const incoming = await headers();
-    // Caddy replaces X-Forwarded-For with the real peer address; pass it on so the API sees the visitor, not us.
-    const forwarded = incoming.get("x-forwarded-for")?.split(",")[0]?.trim();
-    if (forwarded && /^[0-9a-fA-F:.]{2,45}$/.test(forwarded)) out["X-Forwarded-For"] = forwarded;
+    Object.assign(out, visitorHeaders(await headers()));
   } catch {
     // Outside a request (build time): no visitor to forward.
   }
@@ -58,18 +56,18 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   const headersOut: Record<string, string> = {
     Accept: "application/json",
     "User-Agent": "silicon-apps-store",
-    ...(await visitorHeaders(Boolean(options.anonymous))),
+    ...(await callerHeaders(Boolean(options.anonymous))),
   };
   let body: string | undefined;
   if (method !== "GET") {
-    headersOut.Origin = siteOrigin();
+    headersOut.Origin = appsUrl();
     headersOut["Idempotency-Key"] = options.idempotencyKey || crypto.randomUUID();
     headersOut["Content-Type"] = "application/json";
     body = JSON.stringify(options.body ?? {});
   }
   let response: Response;
   try {
-    response = await fetch(`${appsApiUrl()}${path}`, {
+    response = await fetch(`${appsBackendUrl()}${path}`, {
       method,
       headers: headersOut,
       body,

@@ -33,6 +33,8 @@ pub fn config(dir: &std::path::Path) -> Config {
         accounts_service_token: None,
         ting_url: None,
         public_url: "http://127.0.0.1:4311".into(),
+        pages_url: "http://127.0.0.1:4311".into(),
+        pages_key: None,
         allowed_origins: vec!["http://127.0.0.1:4311".into()],
         runner_url: None,
         runner_token: None,
@@ -47,6 +49,29 @@ pub fn config(dir: &std::path::Path) -> Config {
         signing_keys: None,
         revoked_signing_keys: vec![],
     }
+}
+
+/// The document Silicon Accounts publishes about itself, with this stand-in's
+/// own address as its issuer name and sign-in page.
+pub async fn openid(headers: axum::http::HeaderMap) -> Json<Value> {
+    let base = format!("http://{}", headers["host"].to_str().unwrap());
+    Json(json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/v1/oauth/token"),
+        "jwks_uri": format!("{base}/.well-known/jwks.json"),
+    }))
+}
+/// An Accounts stand-in that answers only that document.
+pub async fn openid_only() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/.well-known/openid-configuration",
+        axum::routing::get(openid),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
 }
 
 pub struct Response {

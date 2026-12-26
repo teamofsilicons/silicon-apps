@@ -1,5 +1,5 @@
 //! Silicon Accounts authentication through the official current Rust client.
-use crate::{Client, Config, LocalState, state};
+use crate::{Client, Config, LocalState, endpoints, state};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -119,7 +119,12 @@ fn check_scope(session: &SavedSession, config: &Config) -> Result<()> {
     Ok(())
 }
 pub fn read(state: &LocalState) -> Result<Option<SavedSession>> {
-    state::read_json(&state.root.join("session.json"))
+    let mut session: Option<SavedSession> = state::read_json(&state.root.join("session.json"))?;
+    if let Some(session) = &mut session {
+        session.server = endpoints::from_saved(&session.server);
+        session.accounts_url = endpoints::from_saved(&session.accounts_url);
+    }
+    Ok(session)
 }
 /// Serialize rotating refresh-token use across the updater and interactive CLI.
 pub async fn authenticated_client(

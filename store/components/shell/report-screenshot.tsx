@@ -8,7 +8,7 @@
  * - Attach Image: a picture from the device instead.
  * - Once there is one, a preview with Remove (and Retake).
  * The picture rides in the form as an ordinary file field (`screenshot`), so the form posts it the same way with or
- * without script; without script the field itself shows, a plain file picker. PNG, JPEG or WebP, 5 MB at most (a large
+ * without script; without script the field itself shows, a plain file picker. PNG, JPEG or WebP, 3.5 MB at most (a large
  * capture is scaled to 2560px wide and, if still too big, saved as JPEG).
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -16,7 +16,7 @@ import { Camera, ImagePlus, X } from "lucide-react";
 import { Button } from "@teamofsilicons/silicon-ui/button";
 import styles from "./report.module.css";
 
-export const SCREENSHOT_MAX = 5 * 1024 * 1024;
+export const SCREENSHOT_MAX = 3.5 * 1024 * 1024;
 const ACCEPT = "image/png,image/jpeg,image/webp";
 const MAX_WIDTH = 2560;
 
@@ -74,7 +74,7 @@ export function ReportScreenshot({ dialogId }: { dialogId: string }) {
   function check(file: File | undefined): File | null {
     if (!file) return null;
     if (!ACCEPT.split(",").includes(file.type)) { setError("Choose a PNG, JPEG or WebP image."); return null; }
-    if (file.size > SCREENSHOT_MAX) { setError("Choose an image of 5 MB or less."); return null; }
+    if (file.size > SCREENSHOT_MAX) { setError("Choose an image of 3.5 MB or less."); return null; }
     return file;
   }
 
@@ -110,7 +110,7 @@ export function ReportScreenshot({ dialogId }: { dialogId: string }) {
         onChange={event => { setError(null); attach(check(event.target.files?.[0])); }}
       />
       {enhanced ? <span id={`${dialogId}-screenshot-label`} className={styles.shotLabel}>Screenshot (optional)</span> : null}
-      {!enhanced ? <label htmlFor={`${dialogId}-screenshot`} className={styles.shotHint}>Screenshot (optional): PNG, JPEG or WebP, up to 5 MB.</label> : shot ? (
+      {!enhanced ? <label htmlFor={`${dialogId}-screenshot`} className={styles.shotHint}>Screenshot (optional): PNG, JPEG or WebP, up to 3.5 MB.</label> : shot ? (
         <div className={styles.preview}>
           {/* eslint-disable-next-line @next/next/no-img-element -- a local preview of the visitor's own picture (a blob: URL), never fetched or resized */}
           <img src={shot.url} alt="The screenshot to send" className={styles.thumb} />

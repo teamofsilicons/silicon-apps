@@ -29,7 +29,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 fn session_cookie(s: &Shared, id: &str, max_age: i64) -> String {
     format!(
         "apps_session={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
-        if s.config.public_url.starts_with("https:") {
+        if s.config.pages_url.starts_with("https:") {
             "; Secure"
         } else {
             ""
@@ -43,7 +43,7 @@ const STATE_COOKIE: &str = "apps_oauth_state";
 fn state_cookie(s: &Shared, name: &str, value: &str, max_age: i64) -> String {
     format!(
         "{name}={value}; Path=/v1/auth; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
-        if s.config.public_url.starts_with("https:") {
+        if s.config.pages_url.starts_with("https:") {
             "; Secure"
         } else {
             ""
@@ -97,10 +97,56 @@ fn request_origin(s: &Shared, headers: &HeaderMap) -> String {
             return origin.clone();
         }
     }
-    url::Url::parse(&s.config.public_url)
+    url::Url::parse(&s.config.pages_url)
         .unwrap()
         .origin()
         .ascii_serialization()
+}
+/// What the Accounts backend says about itself. Its issuer is a name, not an
+/// address to call, and its sign-in page is a page on its website.
+pub struct Provider {
+    pub issuer: String,
+    authorization_endpoint: url::Url,
+}
+const PROVIDER_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
+pub async fn provider(s: &Shared) -> Result<std::sync::Arc<Provider>> {
+    let known = s.accounts_provider.lock().unwrap().clone();
+    if let Some((read, provider)) = &known
+        && read.elapsed() < PROVIDER_FRESH
+    {
+        return Ok(provider.clone());
+    }
+    let document = match (s.accounts.oidc_discovery().await, known) {
+        (Ok(document), _) => document,
+        // Keep the last answer through a short Accounts outage.
+        (Err(_), Some((_, provider))) => return Ok(provider),
+        (Err(error), None) => return Err(accounts_error(error)),
+    };
+    let unusable =
+        || ApiError::unavailable("Silicon Accounts published an unusable sign-in configuration.");
+    let endpoint = |raw: &str| {
+        crate::config::service_address("Accounts configuration", raw)
+            .ok()
+            .and_then(|url| url::Url::parse(&url).ok())
+            .ok_or_else(unusable)
+    };
+    endpoint(&document.issuer)?;
+    let provider = std::sync::Arc::new(Provider {
+        issuer: document.issuer.trim_end_matches('/').to_owned(),
+        authorization_endpoint: endpoint(&document.authorization_endpoint)?,
+    });
+    *s.accounts_provider.lock().unwrap() = Some((std::time::Instant::now(), provider.clone()));
+    Ok(provider)
+}
+/// The issuer named in an access token this server saved. Only compared here;
+/// every use of the token verifies its signature as well.
+fn token_issuer(token: &str) -> Option<String> {
+    use base64::Engine;
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token.split('.').nth(1)?)
+        .ok()?;
+    let claims: Value = serde_json::from_slice(&claims).ok()?;
+    Some(claims["iss"].as_str()?.trim_end_matches('/').to_owned())
 }
 pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
     if let Some(auth) = headers.get("Authorization") {
@@ -118,6 +164,23 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
     let secret = s.config.accounts_app_secret.as_deref().ok_or_else(|| {
         ApiError::unavailable("APPS_ACCOUNTS_APP_SECRET is required for browser sign-in.")
     })?;
+    // A sign-in from another Accounts is over: its tokens never leave this server.
+    let saved: Option<String> = s
+        .store
+        .lock()
+        .unwrap()
+        .connection
+        .query_row(
+            "SELECT access_token FROM sessions WHERE id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(issuer) = saved.as_deref().and_then(token_issuer)
+        && issuer != provider(s).await?.issuer
+    {
+        return Ok(None);
+    }
     let _guard = s.mutation_gate.lock().await;
     for _ in 0..8 {
         // Re-read ALL fields after the lock: the old refresh token may already have rotated.
@@ -358,8 +421,7 @@ async fn verified_identity(
         }));
     }
     let jwks = s.accounts.jwks().await.map_err(accounts_error)?;
-    let mut options =
-        VerifyOptions::for_app(APP_ID).with_issuer(s.config.accounts_url.trim_end_matches('/'));
+    let mut options = VerifyOptions::for_app(APP_ID).with_issuer(&provider(s).await?.issuer);
     if allow_developer {
         options.audiences.push("developer".into());
     }
@@ -486,7 +548,8 @@ pub async fn handle_auth(
             .state(&state)
             .pkce(&pkce)
             .scopes(["profile", "email"]);
-        let url = s.accounts.authorize_url(&params);
+        let mut url = provider(s).await?.authorization_endpoint.clone();
+        url.set_query(s.accounts.authorize_url(&params).query());
         return Ok((
             [(
                 "Set-Cookie",
@@ -530,7 +593,7 @@ pub async fn handle_auth(
                 &format!(
                     "{}/v1/auth/callback",
                     if origin.is_empty() {
-                        &s.config.public_url
+                        &s.config.pages_url
                     } else {
                         &origin
                     }

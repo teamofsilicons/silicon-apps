@@ -15,6 +15,9 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const standalone = join(root, ".next", "standalone");
 
+// Vercel runs the build itself and needs no server of ours (next.config.ts).
+if (process.env.VERCEL) process.exit(0);
+
 if (!existsSync(join(standalone, "server.js"))) {
   console.error("standalone: .next/standalone/server.js is missing. Run `next build` first (next.config.ts sets output: \"standalone\").");
   process.exit(1);

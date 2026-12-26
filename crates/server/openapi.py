@@ -218,6 +218,10 @@ op("GET","/v1/capabilities","getCapabilities","Get capabilities and negotiate re
 op("GET","/.well-known/silicon-apps-keys.json","getSigningKeys","Get the release signing keys","Discovery",
    "The Ed25519 public keys that sign every release package Apps serves, with endorsements that let a client move from a key it trusts to a newer one, the revoked key IDs, and the exact signed message formats.",
    {"200":ok(ref("SigningKeys"))},security=PUBLIC,errors=("RateLimited",))
+for name, shell in (("install.sh","macOS and Linux"),("install.ps1","Windows PowerShell")):
+    op("GET","/"+name,"getInstallSh" if name.endswith("sh") else "getInstallPs1","Get the CLI installer for "+shell,"Discovery",
+       "The script that installs the silicon-apps CLI. The website serves the same file.",
+       {"200":{"description":"The script.","content":{"text/plain":{"schema":S}}}},security=PUBLIC,errors=("RateLimited",))
 
 # Accounts and session
 op("GET","/v1/session","getSession","Get the browser session","Accounts","Whether the request is signed in, and as whom.",{"200":ok(ref("Session"))},errors=("Unauthorized","RateLimited"))
@@ -447,12 +451,12 @@ doc = {
      "Errors are always `{\"error\":{\"code\",\"message\",\"hint\",\"details\"}}`.\n\n"
      "Every package Apps serves is signed with Ed25519. `resolve` returns the signature and the signed manifest; the public keys are at `/.well-known/silicon-apps-keys.json`.\n\n"
      "This service speaks REST (this document).\n\n"
-     "Discovery: `/v1/capabilities`, `/.well-known/agent.json`, `/llms.txt` and the docs at https://developers.teamofsilicons.com/docs/apps."),
+     "Discovery: `/v1/capabilities`, `/.well-known/agent.json`, https://apps.teamofsilicons.com/llms.txt and the docs at https://developers.teamofsilicons.com/docs/apps."),
    "contact": {"name": "Team of Silicons", "url": "https://teamofsilicons.com", "email": "bugs@teamofsilicons.com"},
    "license": {"name": "MIT", "url": "https://github.com/teamofsilicons/silicon-apps/blob/main/LICENSE"}
  },
  "externalDocs": {"description": "Silicon Apps docs", "url": "https://developers.teamofsilicons.com/docs/apps"},
- "servers": [{"url": "https://apps.teamofsilicons.com", "description": "Production"}],
+ "servers": [{"url": "https://backend.apps.teamofsilicons.com", "description": "Production"}],
  "security": OPTIONAL,
  "tags": [
    {"name":"Discovery","description":"What to read first: this document, the agent card and the capabilities negotiation."},

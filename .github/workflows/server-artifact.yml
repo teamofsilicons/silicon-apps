@@ -4,13 +4,15 @@ on:
   pull_request:
     paths:
       - crates/server/**
+      - scripts/install.sh
+      - scripts/install.ps1
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/server-artifact.yml
   workflow_dispatch:
     inputs:
       stage_bundle:
-        description: Package a verified API and the production store (skip API build)
+        description: Package a verified API for production (skip API build)
         required: false
         type: boolean
         default: false
@@ -83,9 +85,9 @@ jobs:
                   listener.bind(('127.0.0.1', 0))
                   port = listener.getsockname()[1]
               origin = f'http://127.0.0.1:{port}'
-              env = dict(os.environ, APPS_DATA_DIR=state, APPS_BIND=f'127.0.0.1:{port}', APPS_PUBLIC_URL=origin,
-                         APPS_ALLOWED_ORIGINS=origin, APPS_DEV_AUTH='1', APPS_IMPORT_ACCOUNTS='0',
-                         APPS_ACCOUNTS_URL='http://127.0.0.1:9')
+              env = dict(os.environ, APPS_DATA_DIR=state, APPS_BIND=f'127.0.0.1:{port}', SILICON_APPS_BACKEND_URL=origin,
+                         SILICON_APPS_URL=origin, APPS_DEV_AUTH='1', APPS_IMPORT_ACCOUNTS='0',
+                         SILICON_ACCOUNTS_BACKEND_URL='http://127.0.0.1:9')
               with open(pathlib.Path(state)/'server.log', 'w+') as log:
                   process = subprocess.Popen([str(binary)], env=env, stdout=log, stderr=log)
                   try:
@@ -137,17 +139,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       SOURCE_COMMIT: ${{ inputs.source_commit }}
       SERVER_RUN: ${{ inputs.server_run }}
-      NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_commit }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.21.0'
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: store/package.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -166,7 +161,7 @@ jobs:
           run-id: ${{ inputs.server_run }}
           name: apps-server-linux-aarch64-${{ inputs.source_commit }}
           path: .dev/native-api
-      - name: Verify API and package the production store
+      - name: Verify API and package the production bundle
         run: |
           python - <<'PYCODE'
           import hashlib,json,os,pathlib

@@ -11,6 +11,8 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/.well-known/agent.json"),
     ("GET", "/.well-known/agent-card.json"),
     ("GET", "/.well-known/silicon-apps-keys.json"),
+    ("GET", "/install.sh"),
+    ("GET", "/install.ps1"),
     ("GET", "/v1/openapi.json"),
     ("GET", "/v1/capabilities"),
     ("GET", "/v1/session"),

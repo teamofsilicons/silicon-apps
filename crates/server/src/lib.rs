@@ -7,6 +7,7 @@ pub mod events;
 pub mod friendliness;
 mod integrations;
 pub mod model;
+mod moved_links;
 mod objects;
 pub mod ratelimit;
 pub mod reports;
@@ -41,6 +42,8 @@ pub struct AppState {
     pub config: Config,
     pub store: Mutex<Store>,
     pub accounts: AccountsClient,
+    /// The Accounts sign-in configuration, and when it was read.
+    pub accounts_provider: Mutex<Option<(std::time::Instant, Arc<auth::Provider>)>>,
     pub http: reqwest::Client,
     pub mutation_gate: tokio::sync::Mutex<()>,
     pub identity_cache: Mutex<BTreeMap<String, (std::time::Instant, Identity)>>,
@@ -89,6 +92,10 @@ impl AppState {
                 .execute_batch("ALTER TABLE sessions ADD COLUMN refresh_key TEXT")?;
         }
         store.migrate_silicon_apps_id()?;
+        let moved = moved_links::update(&mut store)?;
+        if moved > 0 {
+            eprintln!("Pointed {moved} saved links at the backends' own addresses.");
+        }
         let signer = Arc::new(signing::Keyring::load(&config)?);
         signer.record(&store.connection)?;
         {
@@ -133,6 +140,7 @@ impl AppState {
             limiter,
             signer,
             runner_probe: Mutex::new(None),
+            accounts_provider: Mutex::new(None),
             ting,
             config,
             identity_cache: Mutex::new(BTreeMap::new()),
@@ -158,6 +166,14 @@ pub fn router(state: Shared) -> Router {
         .route("/.well-known/agent.json", get(discovery::agent_card))
         .route("/.well-known/agent-card.json", get(discovery::agent_card))
         .route(signing::KEYS_PATH, get(discovery::signing_keys))
+        .route(
+            "/install.sh",
+            get(|| discovery::installer(include_str!("../../../scripts/install.sh"))),
+        )
+        .route(
+            "/install.ps1",
+            get(|| discovery::installer(include_str!("../../../scripts/install.ps1"))),
+        )
         .route("/v1/{*path}", any(handle))
         .fallback(discovery::not_found)
         .method_not_allowed_fallback(discovery::method_not_allowed)

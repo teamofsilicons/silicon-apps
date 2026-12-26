@@ -37,7 +37,7 @@ export const NODES: FlowNode[] = [
   { id: "category", label: "Category", path: "/categories/{id}", open: "/categories/productivity", kind: "page", note: "One category whole: its banner, sort, system and view (cards or list), 24 at a time.", x: 240, y: 300 },
   { id: "app", label: "App page", path: "/apps/{app_id}", open: "/apps/briefcase", kind: "page", note: "Screenshots, About, What’s new, Compatibility and reviews, with install, facts and the developer in a sidebar.", x: 480, y: 200 },
   { id: "author", label: "Developer", path: "/authors/{uuid}", open: `/authors/${SAKET}`, kind: "page", note: "A developer: their facts (apps, installs, systems, who they work with) and every app they publish.", x: 720, y: 100 },
-  { id: "signin", label: "Sign in", path: "/sign-in → /v1/auth/login", kind: "step", note: "Not a page: the API starts Silicon Accounts sign-in (PKCE), then sends you back where you were.", x: 720, y: 250 },
+  { id: "signin", label: "Sign in", path: "/sign-in → /api/v1/auth/login", kind: "step", note: "Not a page: the API starts Silicon Accounts sign-in (PKCE), then sends you back where you were.", x: 720, y: 250 },
   { id: "account", label: "Account menu", path: "sidebar, signed in", kind: "step", note: "The sidebar’s account button: who you are, Manage your account, Sign Out. (/settings, retired 2026-11-19, redirects home.)", x: 720, y: 400 },
   { id: "report", label: "Report a problem", path: "sidebar foot → dialog", kind: "step", note: "A dialog from the sidebar’s foot: what happened and a pull request, sent to the Team; a notice on the page after (?report=).", x: 480, y: 400 },
   { id: "developers", label: "Developer portal", path: "↗ developers site", kind: "away", note: "Publishing and managing apps (Manage App lands on the app’s Publishing page).", x: 960, y: 60 },
@@ -104,5 +104,5 @@ export const MACHINES: { path: string; note: string }[] = [
   { path: "/manifest.webmanifest", note: "Install as an app" },
   { path: "/.well-known/security.txt", note: "Where to report a vulnerability" },
   { path: "/og.png, /apps/{app_id}/og.png", note: "Share pictures" },
-  { path: "/v1/…", note: "The Apps API, passed through" },
+  { path: "/api/v1/…", note: "What pages read from the Apps API in the browser: pictures, live events, sign-in" },
 ];

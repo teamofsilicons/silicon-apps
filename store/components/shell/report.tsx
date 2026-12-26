@@ -20,7 +20,7 @@ const OUTCOMES: Record<string, { tone: "success" | "danger"; title: string; text
   sent: { tone: "success", title: "Your report is sent.", text: "Thank you. It is on its way to the Team." },
   empty: { tone: "danger", title: "Your report wasn’t sent", text: "Tell us what happened before sending the report." },
   long: { tone: "danger", title: "Your report wasn’t sent", text: "Keep the report under 10,000 characters." },
-  image: { tone: "danger", title: "Your report wasn’t sent", text: "Attach the screenshot as a PNG, JPEG or WebP image of 5 MB or less." },
+  image: { tone: "danger", title: "Your report wasn’t sent", text: "Attach the screenshot as a PNG, JPEG or WebP image of 3.5 MB or less." },
   pr: { tone: "danger", title: "Your report wasn’t sent", text: "The pull request link must be an https:// address." },
   unavailable: { tone: "danger", title: "Your report wasn’t sent", text: "Reports are not set up on this server right now. Run silicon-apps report \"what happened\" instead." },
   failed: { tone: "danger", title: "Your report wasn’t sent", text: "We could not send the report. Try again in a moment, or run silicon-apps report \"what happened\"." },

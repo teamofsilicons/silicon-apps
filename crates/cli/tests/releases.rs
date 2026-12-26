@@ -21,6 +21,8 @@ fn config(dir: &Path, runner: &str) -> Config {
         accounts_service_token: None,
         ting_url: None,
         public_url: "http://127.0.0.1:4311".into(),
+        pages_url: "http://127.0.0.1:4311".into(),
+        pages_key: None,
         allowed_origins: vec!["http://127.0.0.1:4311".into()],
         runner_url: Some(runner.into()),
         runner_token: Some("runner-token-runner-token-runner-token".into()),
@@ -44,10 +46,10 @@ fn cli(home: &Path, server: &str, token: &str) -> Command {
     command
         .args(["--json", "--home"])
         .arg(home)
-        .args(["--server", server]);
+        .args(["--apps-backend-url", server]);
     for name in [
-        "APPS_URL",
-        "ACCOUNTS_URL",
+        "SILICON_APPS_BACKEND_URL",
+        "SILICON_ACCOUNTS_BACKEND_URL",
         "SILICON_HOME",
         "SILICON_APPS_NO_DAEMON",
     ] {
