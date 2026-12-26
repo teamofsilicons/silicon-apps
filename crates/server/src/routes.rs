@@ -62,6 +62,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/apps/{app_id}/releases/{release_id}/promote"),
     ("POST", "/v1/apps/{app_id}/releases/{release_id}/withdraw"),
     ("GET", "/v1/apps/{app_id}/resolve"),
+    ("POST", "/v1/updates"),
     ("POST", "/v1/apps/{app_id}/installs"),
     ("GET", "/v1/apps/{app_id}/reviews"),
     ("PUT", "/v1/apps/{app_id}/review"),
