@@ -1,0 +1,68 @@
+# What the infrastructure has to know to run this server. Values live there, only names and meanings here.
+name: apps
+group: core
+host: backend.apps.teamofsilicons.com
+serve: ["/server", "serve"]
+migrate: ["/server", "migrate"]
+port: 8080
+needs:
+  postgres: true
+  files:
+    - name: files
+      holds: Uploaded app packages, and the pictures and videos of app pages
+      env: APPS_FILES_BUCKET
+      browser: false
+  valkey: false
+  other: [package-checker]   # runs uploaded Linux packages on its own x86 server, see deploy/pods/README.md
+env:
+  APPS_BIND: Address and port to listen on, 0.0.0.0:8080
+  APPS_DATABASE_CONNECTIONS: Most database connections of one copy, 5 if not set
+  APPS_FILES_BUCKET: Name of the bucket for packages and pictures
+  SILICON_APPS_BACKEND_URL: This server's own public address
+  SILICON_APPS_URL: Address of the store website, where people sign in
+  SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
+  SILICON_ORGANIZATIONS_BACKEND_URL: Where Organizations answers
+  SILICON_TING_BACKEND_URL: Where Ting answers, for live hints
+  APPS_ALLOWED_ORIGINS: More websites that may write, separated by commas
+  APPS_IMPORT_ACCOUNTS: 1 to bring in apps that only Accounts knows
+  APPS_HISTORICAL_APP_IDS: Old app names of 1 or 2 letters, each with the account that may create it
+  APPS_REVOKED_SIGNING_KEYS: Signing keys that nobody may trust any more
+  APPS_FRIENDLINESS_REVIEWERS: Accounts that review whether apps are friendly to Silicons
+  APPS_RUNNER_URL: Where the package checker answers
+  APPS_RUNNER_TARGETS: The systems it checks packages for, such as linux-x86_64
+  APPS_MAIL_URL: Another way to send mail than through Accounts
+  APPS_RATE_LIMIT_READS_PER_MINUTE: Most reads of one client in a minute
+  APPS_RATE_LIMIT_WRITES_PER_MINUTE: Most changes of one client in a minute
+  APPS_RATE_LIMIT_STREAMS: Most live streams of one client at the same time
+secrets:
+  - DATABASE_URL
+  - APPS_SIGNING_KEYS
+  - APPS_ACCOUNTS_APP_SECRET
+  - APPS_ACCOUNTS_SERVICE_TOKEN
+  - SILICON_APPS_PAGES_KEY
+  - APPS_RUNNER_TOKEN
+  - APPS_MAIL_TOKEN
+optional:
+  - APPS_DATABASE_CONNECTIONS
+  - SILICON_ORGANIZATIONS_BACKEND_URL
+  - SILICON_TING_BACKEND_URL
+  - APPS_ALLOWED_ORIGINS
+  - APPS_IMPORT_ACCOUNTS
+  - APPS_HISTORICAL_APP_IDS
+  - APPS_REVOKED_SIGNING_KEYS
+  - APPS_FRIENDLINESS_REVIEWERS
+  - APPS_MAIL_URL
+  - APPS_MAIL_TOKEN
+  - APPS_RATE_LIMIT_READS_PER_MINUTE
+  - APPS_RATE_LIMIT_WRITES_PER_MINUTE
+  - APPS_RATE_LIMIT_STREAMS
+calls: [accounts, organizations, ting]
+size: { cpu: 100m, memory: 256Mi, memory_limit: 1Gi, tmp: 64Mi }
+scale: { min: 1, max: 6, cpu_percent: 70 }
+max_request_mb: 180
+max_request_seconds: 180   # the package checker may take up to 100 seconds
+stop_seconds: 30
+live_connections: true     # event streams, with a sign of life at least every 30 seconds
+workers: []                # the package checker is a separate x86 server, not a worker of this image
+jobs: []
+data_today: sqlite         # and files, both copied by the move-data image
