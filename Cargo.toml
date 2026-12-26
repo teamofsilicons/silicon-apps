@@ -53,6 +53,10 @@ unsafe_code = "forbid"
 [profile.dev]
 debug = 0
 
+# Tests measure large files, which takes minutes without this.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 strip = "symbols"
