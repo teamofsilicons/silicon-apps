@@ -17,6 +17,7 @@ needs:
 env:
   APPS_BIND: Address and port to listen on, 0.0.0.0:8080
   APPS_DATABASE_CONNECTIONS: Most database connections of one copy, 5 if not set
+  APPS_THREADS: Threads that answer requests, 2 if not set
   APPS_STOP_DELAY_SECONDS: How long a stopping copy still takes requests, 5 if not set
   APPS_FILES_BUCKET: Name of the bucket for packages and pictures
   SILICON_APPS_BACKEND_URL: This server's own public address
@@ -45,6 +46,7 @@ secrets:
   - APPS_MAIL_TOKEN
 optional:
   - APPS_DATABASE_CONNECTIONS
+  - APPS_THREADS
   - APPS_STOP_DELAY_SECONDS
   - SILICON_ORGANIZATIONS_BACKEND_URL
   - SILICON_TING_BACKEND_URL
