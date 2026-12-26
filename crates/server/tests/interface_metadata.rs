@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 #[tokio::test]
 async fn authoring_publication_and_public_discovery() {
-    let (_dir, state, app) = fresh();
-    seed_app(&state, "alice", "ring", &[], "linux-x86_64", false);
+    let (_dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "ring", &[], "linux-x86_64", false).await;
     let path = "/v1/apps/ring";
     let clear = json!({"interface_api_documentation_url":null});
     assert_eq!(
@@ -108,7 +108,7 @@ async fn authoring_publication_and_public_discovery() {
         400
     );
     // Upload content is not copied into the durable history for every revision.
-    let app_data = state.store.lock().unwrap().app("ring").unwrap();
+    let app_data = state.store.app("ring").await.unwrap();
     let event = app_data
         .history
         .iter()
@@ -119,15 +119,12 @@ async fn authoring_publication_and_public_discovery() {
 
 #[tokio::test]
 async fn legacy_records_stay_grandfathered_and_malformed_uploads_are_atomic() {
-    let (_dir, state, app) = fresh();
-    seed_app(&state, "alice", "old-app", &[], "linux-x86_64", false);
+    let (_dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "old-app", &[], "linux-x86_64", false).await;
     // Simulate a persisted pre-feature row: all new serde fields are absent.
     {
-        let store = state.store.lock().unwrap();
-        let raw: String = store
-            .connection
-            .query_row("SELECT document FROM catalog WHERE id=1", [], |r| r.get(0))
-            .unwrap();
+        let store = &state.store;
+        let raw: String = one(&store, "SELECT document FROM catalog WHERE id=1").await;
         let mut catalog: Value = serde_json::from_str(&raw).unwrap();
         let item = catalog["apps"]["old-app"].as_object_mut().unwrap();
         for field in [
@@ -138,13 +135,7 @@ async fn legacy_records_stay_grandfathered_and_malformed_uploads_are_atomic() {
         ] {
             item.remove(field);
         }
-        store
-            .connection
-            .execute(
-                "UPDATE catalog SET document=?1 WHERE id=1",
-                [catalog.to_string()],
-            )
-            .unwrap();
+        put_catalog(&store, catalog.to_string()).await;
     }
     let path = "/v1/apps/old-app";
     let ready = send(

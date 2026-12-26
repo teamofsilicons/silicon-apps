@@ -201,7 +201,7 @@ async fn fixture() -> (
     cfg.organizations_url = Some(url.clone());
     cfg.accounts_url = url;
     cfg.accounts_app_secret = Some("verification-secret".into());
-    let state = AppState::new(cfg).unwrap();
+    let state = open_state(cfg).await;
     for app in ["notes", "other", "disabled"] {
         mutate(
             &state,
@@ -343,7 +343,7 @@ async fn defaults_writes_reset_isolation_persistence_and_private_metadata() {
     )
     .await;
     assert_eq!(anon.body["values"]["theme"], "guest");
-    let persisted = AppState::new(state.config.clone()).unwrap();
+    let persisted = open_state(state.config.clone()).await;
     let again = storage(
         &router(persisted),
         "GET",
@@ -385,7 +385,7 @@ async fn defaults_writes_reset_isolation_persistence_and_private_metadata() {
     assert_eq!(reset.status, 200);
     assert_eq!(reset.body["values"]["theme"], "system");
     assert_eq!(reset.body["values"]["alerts"], false);
-    let catalog = state.store.lock().unwrap().catalog().unwrap();
+    let catalog = state.store.catalog().await.unwrap();
     assert!(
         !catalog.apps["notes"]
             .view(None)
@@ -661,17 +661,12 @@ async fn schema_management_and_atomic_validation() {
 async fn organization_storage_rechecks_membership_before_replay_and_deletion() {
     let (_dir, state, app, proofs, task) = fixture().await;
     {
-        let store = state.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
+        let store = &state.store;
+        let mut catalog = (*store.catalog().await.unwrap()).clone();
         let resource = catalog.apps.get_mut("notes").unwrap();
         resource.organization_id = Some("example".into());
         resource.visibility = "private".into();
-        silicon_apps_server::store::Store::save_catalog(
-            &store.connection,
-            &catalog,
-            &silicon_apps_server::events::marks(&catalog),
-        )
-        .unwrap();
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     let context = json!({"account_uuid":USER,"organizations":[{"org_id":"example","name":"Example","admin":false,"teams":[],"permissions":{"apps":[]}}]});
     proofs
@@ -723,15 +718,10 @@ async fn organization_storage_rechecks_membership_before_replay_and_deletion() {
         .unwrap()
         .insert("organization-context".into(), context);
     {
-        let store = state.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
+        let store = &state.store;
+        let mut catalog = (*store.catalog().await.unwrap()).clone();
         catalog.apps.get_mut("notes").unwrap().deleted_at = Some(silicon_apps_server::model::now());
-        silicon_apps_server::store::Store::save_catalog(
-            &store.connection,
-            &catalog,
-            &silicon_apps_server::events::marks(&catalog),
-        )
-        .unwrap();
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     assert_eq!(
         storage(&app, "GET", "notes", USER, "read", None, None, None, false)

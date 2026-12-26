@@ -157,7 +157,7 @@ async fn fixture(mock: &Mock) -> (tempfile::TempDir, silicon_apps_server::Shared
     cfg.ting_url = Some(mock.url.clone());
     cfg.accounts_url = mock.accounts.clone();
     cfg.accounts_app_secret = Some("test-secret".into());
-    let s = AppState::new(cfg).unwrap();
+    let s = open_state(cfg).await;
     for (author, app) in [("alice", "alice-app"), ("bob", "bob-app")] {
         mutate(
             &s,
@@ -172,9 +172,7 @@ async fn fixture(mock: &Mock) -> (tempfile::TempDir, silicon_apps_server::Shared
             },
         );
     }
-    silicon_apps_server::start_background(s.clone())
-        .await
-        .unwrap();
+    silicon_apps_server::start_background(s.clone());
     let app = router(s.clone());
     (dir, s, app)
 }
@@ -280,13 +278,7 @@ async fn receivers_are_isolated_content_free_and_replay_after_reconnect() {
     .await
     .unwrap();
     assert_eq!(
-        s.store
-            .lock()
-            .unwrap()
-            .connection
-            .query_row("SELECT COUNT(*) FROM subscriptions", [], |r| r
-                .get::<_, i64>(0))
-            .unwrap(),
+        one::<i64>(&s.store, "SELECT COUNT(*) FROM subscriptions").await,
         0
     );
 }
@@ -363,7 +355,7 @@ async fn pausing_subscription_during_ting_delivery_discards_in_flight_events() {
 
 #[tokio::test]
 async fn disabled_invalid_or_unauthorized_transports_fail_before_opening_a_receiver() {
-    let (_dir, _s, app) = fresh();
+    let (_dir, _s, app) = fresh().await;
     assert_eq!(open(&app, ALICE, "transport=ting").await.status(), 503);
     assert_eq!(open(&app, ALICE, "transport=unknown").await.status(), 400);
     assert_eq!(

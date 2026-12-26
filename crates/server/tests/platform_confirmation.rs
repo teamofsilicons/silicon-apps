@@ -38,7 +38,7 @@ async fn upload(
 #[tokio::test]
 async fn nonlinux_requires_explicit_author_confirmation_and_preserves_archive_checks() {
     let dir = tempfile::tempdir().unwrap();
-    let app = router(AppState::new(config(dir.path())).unwrap());
+    let app = router(open_state(config(dir.path())).await);
     assert_eq!(
         call(
             &app,
@@ -113,7 +113,7 @@ async fn nonlinux_requires_explicit_author_confirmation_and_preserves_archive_ch
 #[tokio::test]
 async fn confirmation_cannot_bypass_linux_runner_validation() {
     let dir = tempfile::tempdir().unwrap();
-    let app = router(AppState::new(config(dir.path())).unwrap());
+    let app = router(open_state(config(dir.path())).await);
     call(
         &app,
         "POST",

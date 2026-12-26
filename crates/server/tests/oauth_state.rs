@@ -9,7 +9,7 @@ async fn app(dir: &std::path::Path) -> axum::Router {
     cfg.accounts_url = openid_only().await;
     cfg.dev_auth = false;
     cfg.accounts_app_secret = Some("test-secret".into());
-    router(AppState::new(cfg).unwrap())
+    router(open_state(cfg).await)
 }
 
 /// Start a sign-in; returns its state and the cookie pair the browser keeps.

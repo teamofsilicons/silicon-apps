@@ -61,7 +61,7 @@ fn author_public_key() -> String {
 }
 
 async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
-    let (dir, state, app) = fresh();
+    let (dir, state, app) = fresh().await;
     let (package_id, release_id) = seed_app(
         &state,
         "alice",
@@ -69,7 +69,8 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
         &["tools"],
         "linux-x86_64",
         true,
-    );
+    )
+    .await;
     let (status, invite) = call(
         &app,
         "POST",
@@ -144,15 +145,11 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
     assert_eq!(status, 201, "{author_key}");
     // Reports need a mail transport this fixture lacks, so the screenshot a
     // report would have stored is written directly.
-    state
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .execute(
-            "INSERT INTO report_screenshots(report_id,key_hash,name,content_type,data,created_at) VALUES('seed-report',?1,'shot.png','image/png',?2,'2026-11-19T00:00:00Z')",
-            rusqlite::params![silicon_apps_server::store::hash(b"seed-key"), b"\x89PNG\r\n\x1a\n".to_vec()],
-        )
+    sqlx::query("INSERT INTO report_screenshots(report_id,key_hash,name,content_type,data,created_at) VALUES('seed-report',$1,'shot.png','image/png',$2,'2026-11-19T00:00:00Z')")
+        .bind(silicon_apps_server::store::hash(b"seed-key"))
+        .bind(b"\x89PNG\r\n\x1a\n".as_slice())
+        .execute(&state.store.pool)
+        .await
         .unwrap();
     let ids = json!({
         "app_id":"demo-app","target":"linux-x86_64","package_id":package_id,"release_id":release_id,
@@ -226,7 +223,7 @@ async fn every_documented_operation_is_served() {
 
 #[tokio::test]
 async fn openapi_and_agent_card_are_served_from_the_api() {
-    let (_dir, _state, app) = fresh();
+    let (_dir, _state, app) = fresh().await;
     for path in ["/openapi.json", "/v1/openapi.json"] {
         let r = send(&app, "GET", path, None, None, None, &[]).await;
         assert_eq!(r.status, 200);
@@ -287,7 +284,7 @@ async fn openapi_and_agent_card_are_served_from_the_api() {
 
 #[tokio::test]
 async fn capabilities_answer_requirements_and_report_live_workers() {
-    let (_dir, _state, app) = fresh();
+    let (_dir, _state, app) = fresh().await;
     let r = send(&app, "GET", "/v1/capabilities", None, None, None, &[]).await;
     assert_eq!(r.status, 200);
     let c = r.body;
@@ -408,7 +405,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
         cfg.runner_url = Some(url);
         cfg.runner_token = Some("runner-token-runner-token-runner-token".into());
         cfg.runner_targets = vec!["linux-x86_64".into()];
-        let app = router(AppState::new(cfg).unwrap());
+        let app = router(open_state(cfg).await);
         let r = send(
             &app,
             "GET",
@@ -453,7 +450,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
 
 #[tokio::test]
 async fn apps_version_is_negotiated_echoed_and_unknown_versions_are_refused() {
-    let (_dir, _state, app) = fresh();
+    let (_dir, _state, app) = fresh().await;
     let plain = send(&app, "GET", "/v1/apps", None, None, None, &[]).await;
     assert_eq!(plain.status, 200);
     assert_eq!(plain.headers["apps-version"], "2026-10-09");
@@ -518,7 +515,7 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
     cfg.rate_limit_reads_per_minute = 3;
     cfg.rate_limit_writes_per_minute = 1;
     cfg.rate_limit_streams = 1;
-    let state = AppState::new(cfg).unwrap();
+    let state = open_state(cfg).await;
     let app = router(state.clone());
     for remaining in ["2", "1", "0"] {
         let r = send(&app, "GET", "/v1/apps", Some(ALICE), None, None, &[]).await;
@@ -619,7 +616,7 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
 
 #[tokio::test]
 async fn unknown_paths_and_methods_get_structured_errors() {
-    let (_dir, _state, app) = fresh();
+    let (_dir, _state, app) = fresh().await;
     for (method, path, status, code) in [
         ("GET", "/nope", 404, "not_found"),
         ("GET", "/v1/nope", 404, "not_found"),
@@ -643,7 +640,7 @@ async fn unknown_paths_and_methods_get_structured_errors() {
 
 #[tokio::test]
 async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_and_paginates() {
-    let (_dir, state, app) = fresh();
+    let (_dir, state, app) = fresh().await;
     seed_app(
         &state,
         "alice",
@@ -651,7 +648,8 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
         &["Tools", "cli"],
         "linux-aarch64",
         true,
-    );
+    )
+    .await;
     seed_app(
         &state,
         "alice",
@@ -659,7 +657,8 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
         &["tools"],
         "macos-aarch64",
         true,
-    );
+    )
+    .await;
     seed_app(
         &state,
         "bob",
@@ -667,7 +666,8 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
         &["chat"],
         "linux-aarch64",
         true,
-    );
+    )
+    .await;
     seed_app(
         &state,
         "bob",
@@ -675,10 +675,11 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
         &["tools"],
         "linux-aarch64",
         false,
-    );
-    let app_view = |id: &str| state.store.lock().unwrap().app(id).unwrap();
+    )
+    .await;
+    let app_view = async |id: &str| state.store.app(id).await.unwrap();
     for i in 0..3 {
-        let a = app_view("gamma-chat");
+        let a = app_view("gamma-chat").await;
         let release = a.releases[0].clone();
         let r = send(
             &app,

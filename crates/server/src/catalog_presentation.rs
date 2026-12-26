@@ -28,9 +28,6 @@ pub async fn apply(store: &Store) -> Result<Value> {
             .map_err(|_| ApiError::bad("The embedded catalog update is invalid."))?;
     let mut gate = store.gate().await?;
     let mut tx = gate.begin().await?;
-    sqlx::query("CREATE TABLE IF NOT EXISTS catalog_presentation_updates (revision TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
-        .execute(&mut *tx)
-        .await?;
     let original = "2026-11-taglines-and-logos";
     let revision = "2026-11-18-maskable-icons";
     let (original_applied, corrected): (bool, bool) = sqlx::query_as(
