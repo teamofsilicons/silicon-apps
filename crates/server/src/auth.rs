@@ -3,6 +3,7 @@ use crate::{
     error::{ApiError, Result},
     integrations::accounts_error,
     model::{APP_ID, CATALOG_AUDIENCE, Identity},
+    store::Store,
 };
 use axum::{
     Json,
@@ -10,9 +11,9 @@ use axum::{
     http::{HeaderMap, Method},
     response::{IntoResponse, Redirect, Response},
 };
-use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use silicon_accounts_client::{AuthorizeParams, VerifyOptions, verify_access_token};
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -165,29 +166,33 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
         ApiError::unavailable("APPS_ACCOUNTS_APP_SECRET is required for browser sign-in.")
     })?;
     // A sign-in from another Accounts is over: its tokens never leave this server.
-    let saved: Option<String> = s
-        .store
-        .lock()
-        .unwrap()
-        .connection
-        .query_row(
-            "SELECT access_token FROM sessions WHERE id=?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(issuer) = saved.as_deref().and_then(token_issuer)
+    let saved: Option<(String, i64, Option<String>)> =
+        sqlx::query_as("SELECT access_token,expires_at,refresh_key FROM sessions WHERE id=$1")
+            .bind(&id)
+            .fetch_optional(&s.store.pool)
+            .await?;
+    let Some((access, expiry, operation)) = saved else {
+        return Ok(None);
+    };
+    if let Some(issuer) = token_issuer(&access)
         && issuer != provider(s).await?.issuer
     {
         return Ok(None);
     }
-    let _guard = s.mutation_gate.lock().await;
+    if operation.is_none() && expiry > chrono::Utc::now().timestamp() + 30 {
+        return Ok(Some(access));
+    }
+    // One renewal at a time, over all copies. All of it uses the connection of
+    // the gate.
+    let mut gate = s.store.gate().await?;
     for _ in 0..8 {
         // Re-read ALL fields after the lock: the old refresh token may already have rotated.
-        let row: Option<(String, Option<String>, i64, Option<String>)> = s.store.lock().unwrap().connection.query_row(
-            "SELECT access_token,refresh_token,expires_at,refresh_key FROM sessions WHERE id=?1", [&id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        ).optional()?;
+        let row: Option<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
+            "SELECT access_token,refresh_token,expires_at,refresh_key FROM sessions WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *gate)
+        .await?;
         let Some((access, refresh, expiry, operation)) = row else {
             return Ok(None);
         };
@@ -198,10 +203,12 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
             return Ok(None);
         };
         let Some(operation) = operation else {
-            s.store.lock().unwrap().connection.execute(
-                "UPDATE sessions SET refresh_key=?1 WHERE id=?2 AND refresh_token=?3 AND refresh_key IS NULL",
-                params![uuid::Uuid::new_v4().to_string(), id, refresh],
-            )?;
+            sqlx::query("UPDATE sessions SET refresh_key=$1 WHERE id=$2 AND refresh_token=$3 AND refresh_key IS NULL")
+                .bind(uuid::Uuid::new_v4().to_string())
+                .bind(&id)
+                .bind(&refresh)
+                .execute(&mut *gate)
+                .await?;
             continue;
         };
         let tokens = match s
@@ -212,10 +219,14 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
         {
             Ok(tokens) => tokens,
             Err(error) if error.code() == "invalid_grant" => {
-                s.store.lock().unwrap().connection.execute(
-                    "DELETE FROM sessions WHERE id=?1 AND refresh_token=?2 AND refresh_key=?3",
-                    params![id, refresh, operation],
-                )?;
+                sqlx::query(
+                    "DELETE FROM sessions WHERE id=$1 AND refresh_token=$2 AND refresh_key=$3",
+                )
+                .bind(&id)
+                .bind(&refresh)
+                .bind(&operation)
+                .execute(&mut *gate)
+                .await?;
                 return Ok(None);
             }
             // Conflicts, credential/config errors and network failures preserve the saved operation.
@@ -237,10 +248,15 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
             ApiError::unavailable("Accounts did not return the successor refresh token.")
         })?;
         // Never recreate a deleted sign-in or overwrite a newer rotation. Save expired recovered results too.
-        s.store.lock().unwrap().connection.execute(
-            "UPDATE sessions SET access_token=?1,refresh_token=?2,expires_at=?3,refresh_key=NULL WHERE id=?4 AND refresh_token=?5 AND refresh_key=?6",
-            params![tokens.access_token.expose(), successor.expose(), expires, id, refresh, operation],
-        )?;
+        sqlx::query("UPDATE sessions SET access_token=$1,refresh_token=$2,expires_at=$3,refresh_key=NULL WHERE id=$4 AND refresh_token=$5 AND refresh_key=$6")
+            .bind(tokens.access_token.expose())
+            .bind(successor.expose())
+            .bind(expires)
+            .bind(&id)
+            .bind(&refresh)
+            .bind(&operation)
+            .execute(&mut *gate)
+            .await?;
     }
     Err(ApiError::unavailable(
         "Your sign-in is being renewed. Please retry shortly.",
@@ -248,7 +264,7 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
 }
 
 pub async fn identity(s: &Shared, token: Option<&str>) -> Result<Option<Identity>> {
-    verified_identity(s, token, false, false).await
+    verified_identity(s, None, token, false, false).await
 }
 
 /// Revalidate a long-lived stream without starting a rotating token refresh
@@ -258,16 +274,11 @@ pub(crate) async fn stream_identity(s: &Shared, headers: &HeaderMap) -> Result<O
     let token = if headers.contains_key("Authorization") {
         bearer(s, headers).await?
     } else if let Some(id) = cookie(headers, "apps_session") {
-        s.store
-            .lock()
-            .unwrap()
-            .connection
-            .query_row(
-                "SELECT access_token FROM sessions WHERE id=?1 AND expires_at>?2",
-                params![id, chrono::Utc::now().timestamp()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
+        sqlx::query_scalar("SELECT access_token FROM sessions WHERE id=$1 AND expires_at>$2")
+            .bind(id)
+            .bind(chrono::Utc::now().timestamp())
+            .fetch_optional(&s.store.pool)
+            .await?
     } else {
         None
     };
@@ -283,13 +294,19 @@ pub async fn authoring_identity(
     method: &Method,
     path: &str,
 ) -> Result<Option<Identity>> {
-    verified_identity(
-        s,
-        token,
-        developer_route(method, path),
-        catalog_route(method, path),
-    )
-    .await
+    let (developer, catalog) = (developer_route(method, path), catalog_route(method, path));
+    verified_identity(s, None, token, developer, catalog).await
+}
+/// The same for a request that holds the gate.
+pub async fn authoring_identity_on(
+    s: &Shared,
+    conn: &mut PgConnection,
+    token: Option<&str>,
+    method: &Method,
+    path: &str,
+) -> Result<Option<Identity>> {
+    let (developer, catalog) = (developer_route(method, path), catalog_route(method, path));
+    verified_identity(s, Some(conn), token, developer, catalog).await
 }
 
 fn catalog_route(method: &Method, path: &str) -> bool {
@@ -391,8 +408,15 @@ fn developer_route(method: &Method, path: &str) -> bool {
     )
 }
 
+async fn retired(s: &Shared, conn: &mut Option<&mut PgConnection>, uuid: &str) -> Result<bool> {
+    match conn {
+        Some(conn) => Store::account_uuid_retired_on(conn, uuid).await,
+        None => s.store.account_uuid_retired(uuid).await,
+    }
+}
 async fn verified_identity(
     s: &Shared,
+    mut conn: Option<&mut PgConnection>,
     token: Option<&str>,
     allow_developer: bool,
     allow_catalog: bool,
@@ -406,7 +430,7 @@ async fn verified_identity(
         {
             return Err(ApiError::auth());
         }
-        if s.store.lock().unwrap().account_uuid_retired(parts[1])? {
+        if retired(s, &mut conn, parts[1]).await? {
             return Err(ApiError::auth());
         }
         return Ok(Some(Identity {
@@ -436,7 +460,7 @@ async fn verified_identity(
             "Sign in to Silicon Apps again.",
         )
     })?;
-    if s.store.lock().unwrap().account_uuid_retired(&claims.sub)? {
+    if retired(s, &mut conn, &claims.sub).await? {
         return Err(ApiError::auth());
     }
     // First-party reuse is deliberately one exact audience, not a general
@@ -536,14 +560,19 @@ pub async fn handle_auth(
         }
         let state = silicon_accounts_client::random_state();
         let pkce = silicon_accounts_client::pkce_pair();
-        {
-            let store = s.store.lock().unwrap();
-            store.connection.execute(
-                "DELETE FROM oauth_pending WHERE expires_at<?1",
-                [chrono::Utc::now().timestamp()],
-            )?;
-            store.connection.execute("INSERT INTO oauth_pending(state,verifier,return_to,expires_at,origin) VALUES(?1,?2,?3,?4,?5)",params![state,pkce.verifier,return_to,chrono::Utc::now().timestamp()+600,origin])?;
-        }
+        let now = chrono::Utc::now().timestamp();
+        sqlx::query("DELETE FROM oauth_pending WHERE expires_at<$1")
+            .bind(now)
+            .execute(&s.store.pool)
+            .await?;
+        sqlx::query("INSERT INTO oauth_pending(state,verifier,return_to,expires_at,origin) VALUES($1,$2,$3,$4,$5)")
+            .bind(&state)
+            .bind(&pkce.verifier)
+            .bind(return_to)
+            .bind(now + 600)
+            .bind(&origin)
+            .execute(&s.store.pool)
+            .await?;
         let params = AuthorizeParams::new(APP_ID, format!("{origin}/v1/auth/callback"))
             .state(&state)
             .pkce(&pkce)
@@ -573,7 +602,13 @@ pub async fn handle_auth(
                 "Start sign-in again from Silicon Apps.",
             ));
         }
-        let pending:Option<(String,String,String)>=s.store.lock().unwrap().connection.query_row("DELETE FROM oauth_pending WHERE state=?1 AND expires_at>?2 RETURNING verifier,return_to,origin",params![state,chrono::Utc::now().timestamp()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let pending: Option<(String, String, String)> = sqlx::query_as(
+            "DELETE FROM oauth_pending WHERE state=$1 AND expires_at>$2 RETURNING verifier,return_to,origin",
+        )
+        .bind(state)
+        .bind(chrono::Utc::now().timestamp())
+        .fetch_optional(&s.store.pool)
+        .await?;
         let (verifier, return_to, origin) = pending.ok_or_else(|| {
             ApiError::bad("The sign-in attempt expired or was already completed.")
         })?;
@@ -604,15 +639,15 @@ pub async fn handle_auth(
             .map_err(accounts_error)?;
         identity(s, Some(tokens.access_token.expose())).await?;
         let id = silicon_accounts_client::random_token(32);
-        s.store.lock().unwrap().connection.execute(
-            "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES(?1,?2,?3,?4)",
-            params![
-                id,
-                tokens.access_token.expose(),
-                tokens.refresh_token.as_ref().map(|v| v.expose()),
-                chrono::Utc::now().timestamp() + tokens.expires_in as i64
-            ],
-        )?;
+        sqlx::query(
+            "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES($1,$2,$3,$4)",
+        )
+        .bind(&id)
+        .bind(tokens.access_token.expose())
+        .bind(tokens.refresh_token.as_ref().map(|v| v.expose()))
+        .bind(chrono::Utc::now().timestamp() + tokens.expires_in as i64)
+        .execute(&s.store.pool)
+        .await?;
         let mut response = Redirect::to(&return_to).into_response();
         response.headers_mut().append(
             "Set-Cookie",
@@ -655,11 +690,10 @@ pub async fn handle_auth(
                 .map_err(accounts_error)?;
         }
         if let Some(id) = session_id {
-            s.store
-                .lock()
-                .unwrap()
-                .connection
-                .execute("DELETE FROM sessions WHERE id=?1", [id])?;
+            sqlx::query("DELETE FROM sessions WHERE id=$1")
+                .bind(id)
+                .execute(&s.store.pool)
+                .await?;
         }
         return Ok((
             [("Set-Cookie", session_cookie(s, "", 0))],

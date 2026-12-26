@@ -12,6 +12,7 @@ use crate::{
     error::{ApiError, Result},
     events::{self, Event, PUBLIC_TYPES, TypeFilter},
     model::*,
+    store::Store,
 };
 use axum::{
     Json,
@@ -20,8 +21,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use hmac::{Hmac, Mac};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgRow};
 use std::{
     collections::BTreeMap,
     net::{IpAddr, SocketAddr},
@@ -74,27 +75,27 @@ pub struct Subscription {
     pub cancelled_at: Option<String>,
 }
 const COLUMNS: &str = "id,owner_uuid,owner_id,owner_emails,app_id,types,channels,delivery,url,secret,status,description,cursor,created_at,updated_at,cancelled_at";
-fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Subscription> {
-    let list = |i: usize| -> rusqlite::Result<Vec<String>> {
-        Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or_default())
+fn from_row(r: &PgRow) -> sqlx::Result<Subscription> {
+    let list = |i: usize| -> sqlx::Result<Vec<String>> {
+        Ok(serde_json::from_str(r.try_get(i)?).unwrap_or_default())
     };
     Ok(Subscription {
-        id: r.get(0)?,
-        owner_uuid: r.get(1)?,
-        owner_id: r.get(2)?,
+        id: r.try_get(0)?,
+        owner_uuid: r.try_get(1)?,
+        owner_id: r.try_get(2)?,
         owner_emails: list(3)?,
-        app_id: r.get(4)?,
+        app_id: r.try_get(4)?,
         types: list(5)?,
         channels: list(6)?,
-        delivery: r.get(7)?,
-        url: r.get(8)?,
-        secret: r.get(9)?,
-        status: r.get(10)?,
-        description: r.get(11)?,
-        cursor: r.get(12)?,
-        created_at: r.get(13)?,
-        updated_at: r.get(14)?,
-        cancelled_at: r.get(15)?,
+        delivery: r.try_get(7)?,
+        url: r.try_get(8)?,
+        secret: r.try_get(9)?,
+        status: r.try_get(10)?,
+        description: r.try_get(11)?,
+        cursor: r.try_get(12)?,
+        created_at: r.try_get(13)?,
+        updated_at: r.try_get(14)?,
+        cancelled_at: r.try_get(15)?,
     })
 }
 impl Subscription {
@@ -165,30 +166,37 @@ impl Subscription {
         })
     }
 }
-pub fn get(conn: &Connection, id: &str) -> Result<Option<Subscription>> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM subscriptions WHERE id=?1"),
-            [id],
-            from_row,
-        )
-        .optional()?)
+pub async fn get(conn: &mut PgConnection, id: &str) -> Result<Option<Subscription>> {
+    let row = sqlx::query(AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM subscriptions WHERE id=$1"
+    )))
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.as_ref().map(from_row).transpose()?)
 }
 /// Webhook subscriptions that queue deliveries. Paused ones are included:
 /// their deliveries are held and go out if they resume within the window.
-pub fn webhook_targets(conn: &Connection) -> Result<Vec<Subscription>> {
-    let mut statement = conn.prepare(&format!(
+pub async fn webhook_targets(conn: &mut PgConnection) -> Result<Vec<Subscription>> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM subscriptions WHERE delivery='webhook' AND status IN ('active','paused')"
-    ))?;
-    let rows = statement.query_map([], from_row)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    )))
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.iter().map(from_row).collect::<sqlx::Result<_>>()?)
 }
-pub fn queue_delivery(conn: &Connection, subscription_id: &str, seq: i64) -> Result<String> {
-    if conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM event_identity_retirements WHERE event_seq=?1)",
-        [seq],
-        |r| r.get::<_, bool>(0),
-    )? {
+pub async fn queue_delivery(
+    conn: &mut PgConnection,
+    subscription_id: &str,
+    seq: i64,
+) -> Result<String> {
+    if sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM event_identity_retirements WHERE event_seq=$1)",
+    )
+    .bind(seq)
+    .fetch_one(&mut *conn)
+    .await?
+    {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "account_uuid_migrated",
@@ -198,18 +206,23 @@ pub fn queue_delivery(conn: &Connection, subscription_id: &str, seq: i64) -> Res
     }
     let id = format!("dlv_{}", uuid::Uuid::new_v4().simple());
     let now = now_ms();
-    conn.execute(
-        "INSERT OR IGNORE INTO subscription_deliveries(id,subscription_id,event_seq,status,attempts,next_attempt_ms,created_ms,created_at) VALUES(?1,?2,?3,'pending',0,?4,?4,?5)",
-        params![id, subscription_id, seq, now, ms_to_rfc3339(now)],
-    )?;
+    sqlx::query("INSERT INTO subscription_deliveries(id,subscription_id,event_seq,status,attempts,next_attempt_ms,created_ms,created_at) VALUES($1,$2,$3,'pending',0,$4,$4,$5) ON CONFLICT (subscription_id,event_seq) DO NOTHING")
+        .bind(&id)
+        .bind(subscription_id)
+        .bind(seq)
+        .bind(now)
+        .bind(ms_to_rfc3339(now))
+        .execute(conn)
+        .await?;
     Ok(id)
 }
 /// Record the last event a subscription's reader acknowledged.
-pub fn advance_cursor(s: &Shared, id: &str, seq: i64) {
-    let _ = s.store.lock().unwrap().connection.execute(
-        "UPDATE subscriptions SET cursor=?1 WHERE id=?2 AND cursor<?1",
-        params![seq, id],
-    );
+pub async fn advance_cursor(s: &Shared, id: &str, seq: i64) {
+    let _ = sqlx::query("UPDATE subscriptions SET cursor=$1 WHERE id=$2 AND cursor<$1")
+        .bind(seq)
+        .bind(id)
+        .execute(&s.store.pool)
+        .await;
 }
 
 fn new_secret() -> String {
@@ -426,26 +439,33 @@ fn description(v: &Value) -> Result<String> {
     Ok(text)
 }
 
-fn refresh_owner(conn: &Connection, who: &Identity) -> Result<()> {
-    conn.execute(
-        "UPDATE subscriptions SET owner_id=?1,owner_emails=?2 WHERE owner_uuid=?3 AND status!='cancelled'",
-        params![who.id, json!(who.verified_emails).to_string(), who.uuid],
-    )?;
+async fn refresh_owner(conn: &mut PgConnection, who: &Identity) -> Result<()> {
+    sqlx::query("UPDATE subscriptions SET owner_id=$1,owner_emails=$2 WHERE owner_uuid=$3 AND status!='cancelled' AND (owner_id!=$1 OR owner_emails!=$2)")
+        .bind(&who.id)
+        .bind(json!(who.verified_emails).to_string())
+        .bind(&who.uuid)
+        .execute(conn)
+        .await?;
     Ok(())
 }
-fn owned(conn: &Connection, id: &str, who: &Identity) -> Result<Subscription> {
-    get(conn, id)?
+async fn owned(conn: &mut PgConnection, id: &str, who: &Identity) -> Result<Subscription> {
+    get(conn, id)
+        .await?
         .filter(|sub| sub.owner_uuid == who.uuid)
         .ok_or_else(missing)
 }
-fn delivery_counts(conn: &Connection, id: &str) -> Result<Value> {
+async fn view(conn: &mut PgConnection, id: &str) -> Result<Value> {
+    Ok(get(conn, id).await?.ok_or_else(missing)?.view())
+}
+async fn delivery_counts(conn: &mut PgConnection, id: &str) -> Result<Value> {
     let mut counts = json!({"pending":0,"delivered":0,"failed":0});
-    let mut statement = conn.prepare(
-        "SELECT status,COUNT(*) FROM subscription_deliveries WHERE subscription_id=?1 GROUP BY status",
-    )?;
-    let rows = statement.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-    for row in rows {
-        let (status, count) = row?;
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status,COUNT(*) FROM subscription_deliveries WHERE subscription_id=$1 GROUP BY status",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    for (status, count) in rows {
         counts[status] = json!(count);
     }
     Ok(counts)
@@ -462,13 +482,12 @@ pub async fn handle(
     who: Option<&Identity>,
 ) -> Result<Response> {
     let who = who.ok_or_else(ApiError::auth)?;
-    {
-        let store = s.store.lock().unwrap();
-        refresh_owner(&store.connection, who)?;
-    }
-    if *method == Method::GET {
-        let store = s.store.lock().unwrap();
-        let conn = &store.connection;
+    if *method != Method::GET {
+        refresh_owner(&mut *s.store.db().await?, who).await?;
+    } else {
+        let mut db = s.store.db().await?;
+        let conn: &mut PgConnection = &mut db;
+        refresh_owner(conn, who).await?;
         return Ok(Json(match p {
             ["subscriptions"] => {
                 let status = q.get("status").map(String::as_str).unwrap_or("");
@@ -484,12 +503,16 @@ pub async fn handle(
                         ));
                     }
                 };
-                let mut statement = conn.prepare(&format!(
-                    "SELECT {COLUMNS} FROM subscriptions WHERE owner_uuid=?1 ORDER BY created_at,id"
-                ))?;
-                let items: Vec<Value> = statement
-                    .query_map([&who.uuid], from_row)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
+                let rows = sqlx::query(AssertSqlSafe(format!(
+                    "SELECT {COLUMNS} FROM subscriptions WHERE owner_uuid=$1 ORDER BY created_at COLLATE \"C\",id COLLATE \"C\""
+                )))
+                .bind(&who.uuid)
+                .fetch_all(conn)
+                .await?;
+                let items: Vec<Value> = rows
+                    .iter()
+                    .map(from_row)
+                    .collect::<sqlx::Result<Vec<_>>>()?
                     .into_iter()
                     .filter(|sub| statuses.contains(&sub.status.as_str()))
                     .map(|sub| sub.view())
@@ -497,13 +520,13 @@ pub async fn handle(
                 json!({"items":items})
             }
             ["subscriptions", id] => {
-                let sub = owned(conn, id, who)?;
+                let sub = owned(conn, id, who).await?;
                 let mut view = sub.view();
-                view["deliveries"] = delivery_counts(conn, id)?;
+                view["deliveries"] = delivery_counts(conn, id).await?;
                 view
             }
             ["subscriptions", id, "deliveries"] => {
-                owned(conn, id, who)?;
+                owned(conn, id, who).await?;
                 let status = q.get("status").map(String::as_str).unwrap_or("");
                 if !["", "pending", "delivered", "failed"].contains(&status) {
                     return Err(ApiError::bad(
@@ -518,28 +541,35 @@ pub async fn handle(
                         .filter(|n| (1..=100).contains(n))
                         .ok_or_else(|| ApiError::bad("limit must be an integer from 1 to 100."))?,
                 };
-                let mut statement = conn.prepare(
-                    "SELECT d.id,e.id,e.type,d.event_seq,d.status,d.attempts,d.next_attempt_ms,d.created_at,d.delivered_at,d.last_attempt_at,d.last_status,d.last_error FROM subscription_deliveries d JOIN events e ON e.seq=d.event_seq WHERE d.subscription_id=?1 AND (?2='' OR d.status=?2) ORDER BY d.created_ms DESC,d.event_seq DESC LIMIT ?3",
-                )?;
-                let items: Vec<Value> = statement
-                    .query_map(params![id, status, limit], |r| {
-                        let status: String = r.get(4)?;
+                let rows = sqlx::query(
+                    "SELECT d.id,e.id,e.type,d.event_seq,d.status,d.attempts,d.next_attempt_ms,d.created_at,d.delivered_at,d.last_attempt_at,d.last_status,d.last_error FROM subscription_deliveries d JOIN events e ON e.seq=d.event_seq WHERE d.subscription_id=$1 AND ($2='' OR d.status=$2) ORDER BY d.created_ms DESC,d.event_seq DESC LIMIT $3",
+                )
+                .bind(id)
+                .bind(status)
+                .bind(limit)
+                .fetch_all(conn)
+                .await?;
+                let items: Vec<Value> = rows
+                    .iter()
+                    .map(|r| {
+                        let status: String = r.try_get(4)?;
+                        let next: i64 = r.try_get(6)?;
                         Ok(json!({
-                            "id":r.get::<_,String>(0)?,
-                            "event_id":r.get::<_,String>(1)?,
-                            "event_type":r.get::<_,String>(2)?,
-                            "event_seq":r.get::<_,i64>(3)?,
+                            "id":r.try_get::<String,_>(0)?,
+                            "event_id":r.try_get::<String,_>(1)?,
+                            "event_type":r.try_get::<String,_>(2)?,
+                            "event_seq":r.try_get::<i64,_>(3)?,
                             "status":status,
-                            "attempts":r.get::<_,i64>(5)?,
-                            "next_attempt_at":(status=="pending").then(||ms_to_rfc3339(r.get::<_,i64>(6).unwrap_or_default())),
-                            "created_at":r.get::<_,String>(7)?,
-                            "delivered_at":r.get::<_,Option<String>>(8)?,
-                            "last_attempt_at":r.get::<_,Option<String>>(9)?,
-                            "last_status":r.get::<_,Option<i64>>(10)?,
-                            "last_error":r.get::<_,Option<String>>(11)?,
+                            "attempts":r.try_get::<i64,_>(5)?,
+                            "next_attempt_at":(status=="pending").then(||ms_to_rfc3339(next)),
+                            "created_at":r.try_get::<String,_>(7)?,
+                            "delivered_at":r.try_get::<Option<String>,_>(8)?,
+                            "last_attempt_at":r.try_get::<Option<String>,_>(9)?,
+                            "last_status":r.try_get::<Option<i64>,_>(10)?,
+                            "last_error":r.try_get::<Option<String>,_>(11)?,
                         }))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
+                    })
+                    .collect::<sqlx::Result<_>>()?;
                 json!({"items":items})
             }
             _ => return Err(ApiError::missing()),
@@ -549,7 +579,7 @@ pub async fn handle(
 
     crate::auth::check_csrf(s, headers)?;
     let key = crate::idempotency_key(headers)?;
-    let _guard = s.mutation_gate.lock().await;
+    let mut gate = s.store.gate().await?;
     let fingerprint = format!(
         "{}:{}:{}",
         method.as_str(),
@@ -561,25 +591,19 @@ pub async fn handle(
     } else {
         StatusCode::OK
     };
-    {
-        let store = s.store.lock().unwrap();
-        store.expire_secret_replays()?;
-        if let Some(prior) = store.replay(&who.uuid, key, &fingerprint)? {
-            return Ok((
-                created_status,
-                [("Idempotent-Replayed", "true")],
-                Json(prior),
-            )
-                .into_response());
-        }
+    Store::expire_secret_replays(&mut gate).await?;
+    if let Some(prior) = Store::replay(&mut gate, &who.uuid, key, &fingerprint).await? {
+        return Ok((
+            created_status,
+            [("Idempotent-Replayed", "true")],
+            Json(prior),
+        )
+            .into_response());
     }
     let body = body_object(raw)?;
     let local = s.config.local_development();
-    let mut store = s.store.lock().unwrap();
-    let catalog = store.catalog()?;
-    let tx = store
-        .connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let catalog = s.store.load_on(&mut gate).await?.catalog;
+    let mut tx = gate.begin().await?;
     let now = now();
     let (response, notify) = match (method.as_str(), p) {
         ("POST", ["subscriptions"]) => {
@@ -592,11 +616,12 @@ pub async fn handle(
                     )));
                 }
             }
-            let count: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM subscriptions WHERE owner_uuid=?1 AND status!='cancelled'",
-                [&who.uuid],
-                |r| r.get(0),
-            )?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM subscriptions WHERE owner_uuid=$1 AND status!='cancelled'",
+            )
+            .bind(&who.uuid)
+            .fetch_one(&mut *tx)
+            .await?;
             if count >= MAX_SUBSCRIPTIONS {
                 let mut error = ApiError::new(
                     StatusCode::CONFLICT,
@@ -654,34 +679,31 @@ pub async fn handle(
             };
             let secret = (target.mode == "webhook").then(new_secret);
             let id = format!("sub_{}", uuid::Uuid::new_v4().simple());
-            let cursor = events::head(&tx)?;
-            tx.execute(
-                &format!("INSERT INTO subscriptions({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'active',?11,?12,?13,?13,NULL)"),
-                params![
-                    id,
-                    who.uuid,
-                    who.id,
-                    json!(who.verified_emails).to_string(),
-                    app_id,
-                    json!(types).to_string(),
-                    json!(channels).to_string(),
-                    target.mode,
-                    target.url,
-                    secret,
-                    description,
-                    cursor,
-                    now
-                ],
-            )?;
-            let sub = get(&tx, &id)?.unwrap();
-            let mut response = json!({"subscription":sub.view()});
+            let cursor = events::head(&mut tx).await?;
+            sqlx::query(AssertSqlSafe(format!("INSERT INTO subscriptions({COLUMNS}) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$12,$13,$13,NULL)")))
+                .bind(&id)
+                .bind(&who.uuid)
+                .bind(&who.id)
+                .bind(json!(who.verified_emails).to_string())
+                .bind(app_id)
+                .bind(json!(types).to_string())
+                .bind(json!(channels).to_string())
+                .bind(target.mode)
+                .bind(target.url)
+                .bind(&secret)
+                .bind(description)
+                .bind(cursor)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+            let mut response = json!({"subscription":view(&mut tx, &id).await?});
             if let Some(secret) = secret {
                 response["secret"] = json!(secret);
             }
             (response, false)
         }
         ("PATCH", ["subscriptions", id]) => {
-            let sub = owned(&tx, id, who)?;
+            let sub = owned(&mut tx, id, who).await?;
             if sub.status == "cancelled" {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
@@ -763,47 +785,46 @@ pub async fn handle(
             };
             if mode == "stream" {
                 secret = None;
-                tx.execute(
-                    "UPDATE subscription_deliveries SET status='failed',last_error='The subscription changed to stream delivery.' WHERE subscription_id=?1 AND status='pending'",
-                    [id],
-                )?;
+                sqlx::query("UPDATE subscription_deliveries SET status='failed',last_error='The subscription changed to stream delivery.' WHERE subscription_id=$1 AND status='pending'")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
             }
-            tx.execute(
-                "UPDATE subscriptions SET types=?1,channels=?2,delivery=?3,url=?4,secret=?5,status=?6,description=?7,updated_at=?8 WHERE id=?9",
-                params![
-                    json!(types).to_string(),
-                    json!(channels).to_string(),
-                    mode,
-                    url,
-                    secret,
-                    status,
-                    description,
-                    now,
-                    id
-                ],
-            )?;
-            let mut response = json!({"subscription":get(&tx, id)?.unwrap().view()});
+            sqlx::query("UPDATE subscriptions SET types=$1,channels=$2,delivery=$3,url=$4,secret=$5,status=$6,description=$7,updated_at=$8 WHERE id=$9")
+                .bind(json!(types).to_string())
+                .bind(json!(channels).to_string())
+                .bind(mode)
+                .bind(url)
+                .bind(secret)
+                .bind(&status)
+                .bind(description)
+                .bind(&now)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            let mut response = json!({"subscription":view(&mut tx, id).await?});
             if let Some(secret) = new_secret_value {
                 response["secret"] = json!(secret);
             }
             (response, status == "active" && sub.status == "paused")
         }
         ("DELETE", ["subscriptions", id]) => {
-            let sub = owned(&tx, id, who)?;
+            let sub = owned(&mut tx, id, who).await?;
             if sub.status != "cancelled" {
-                tx.execute(
-                    "UPDATE subscriptions SET status='cancelled',cancelled_at=?1,updated_at=?1 WHERE id=?2",
-                    params![now, id],
-                )?;
-                tx.execute(
-                    "UPDATE subscription_deliveries SET status='failed',last_error='The subscription was cancelled.' WHERE subscription_id=?1 AND status='pending'",
-                    [id],
-                )?;
+                sqlx::query("UPDATE subscriptions SET status='cancelled',cancelled_at=$1,updated_at=$1 WHERE id=$2")
+                    .bind(&now)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("UPDATE subscription_deliveries SET status='failed',last_error='The subscription was cancelled.' WHERE subscription_id=$1 AND status='pending'")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
             }
-            (json!({"subscription":get(&tx, id)?.unwrap().view()}), false)
+            (json!({"subscription":view(&mut tx, id).await?}), false)
         }
         ("POST", ["subscriptions", id, "secret", "rotate"]) => {
-            let sub = owned(&tx, id, who)?;
+            let sub = owned(&mut tx, id, who).await?;
             if sub.status == "cancelled" || sub.delivery != "webhook" {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
@@ -813,14 +834,16 @@ pub async fn handle(
                 ));
             }
             let secret = new_secret();
-            tx.execute(
-                "UPDATE subscriptions SET secret=?1,updated_at=?2 WHERE id=?3",
-                params![secret, now, id],
-            )?;
+            sqlx::query("UPDATE subscriptions SET secret=$1,updated_at=$2 WHERE id=$3")
+                .bind(&secret)
+                .bind(&now)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
             (json!({"secret":secret}), false)
         }
         ("POST", ["subscriptions", id, "ping"]) => {
-            let sub = owned(&tx, id, who)?;
+            let sub = owned(&mut tx, id, who).await?;
             if sub.status != "active" || sub.delivery != "webhook" {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
@@ -830,18 +853,17 @@ pub async fn handle(
                 ));
             }
             let event_id = new_id();
-            tx.execute(
-                "INSERT INTO events(id,type,app_id,actor_uuid,visibility,data,idempotency_key,occurred_at) VALUES(?1,'ping',?2,?3,'direct',?4,?5,?6)",
-                params![
-                    event_id,
-                    sub.app_id,
-                    who.uuid,
-                    json!({"subscription_id":sub.id}).to_string(),
-                    key,
-                    now
-                ],
-            )?;
-            let delivery_id = queue_delivery(&tx, id, tx.last_insert_rowid())?;
+            events::lock_log(&mut tx).await?;
+            let seq: i64 = sqlx::query_scalar("INSERT INTO events(id,type,app_id,actor_uuid,visibility,data,idempotency_key,occurred_at) VALUES($1,'ping',$2,$3,'direct',$4,$5,$6) RETURNING seq")
+                .bind(&event_id)
+                .bind(&sub.app_id)
+                .bind(&who.uuid)
+                .bind(json!({"subscription_id":sub.id}).to_string())
+                .bind(key)
+                .bind(&now)
+                .fetch_one(&mut *tx)
+                .await?;
+            let delivery_id = queue_delivery(&mut tx, id, seq).await?;
             (
                 json!({"delivery_id":delivery_id,"event_id":event_id,"status":"pending"}),
                 true,
@@ -849,16 +871,14 @@ pub async fn handle(
         }
         _ => return Err(ApiError::missing()),
     };
-    tx.execute(
-        "INSERT INTO idempotency(actor,key,fingerprint,response,created_at) VALUES(?1,?2,?3,?4,?5)",
-        params![who.uuid, key, fingerprint, response.to_string(), now],
-    )?;
-    tx.commit()?;
+    Store::remember_answer(&mut tx, &who.uuid, key, &fingerprint, &response).await?;
     if notify {
-        store.notify_events();
+        events::announce(&mut tx).await?;
     }
-    drop(store);
-    let _ = catalog;
+    tx.commit().await?;
+    if notify {
+        s.store.notify_events();
+    }
     Ok((
         created_status,
         [("Idempotent-Replayed", "false")],
@@ -872,37 +892,54 @@ struct Due {
     subscription_id: String,
     seq: i64,
     attempts: i64,
+    /// Until when this copy holds the delivery. Another copy takes it over
+    /// after that, and then this value is no longer in the row.
+    held_until: i64,
 }
-/// Claim due deliveries of active subscriptions and expire old ones.
-fn claim(s: &Shared) -> Result<Vec<Due>> {
-    let store = s.store.lock().unwrap();
-    let conn = &store.connection;
+/// Claim due deliveries of active subscriptions and expire old ones. Every
+/// copy asks; a row that another copy is taking right now is skipped.
+async fn claim(s: &Shared) -> Result<Vec<Due>> {
+    let mut db = s.store.db().await?;
     let now = now_ms();
-    conn.execute(
-        "UPDATE subscription_deliveries SET status='failed',last_error=COALESCE(last_error||' ','')||'No successful attempt within 72 hours of the event.' WHERE status='pending' AND created_ms<?1",
-        [now - RETRY_WINDOW_HOURS * 3600 * 1000],
-    )?;
-    let mut statement = conn.prepare(
-        "SELECT d.id,d.subscription_id,d.event_seq,d.attempts FROM subscription_deliveries d JOIN subscriptions s ON s.id=d.subscription_id WHERE d.status='pending' AND d.next_attempt_ms<=?1 AND s.status='active' AND s.delivery='webhook' AND NOT EXISTS(SELECT 1 FROM event_identity_retirements r WHERE r.event_seq=d.event_seq) ORDER BY d.next_attempt_ms LIMIT ?2",
-    )?;
-    let due: Vec<Due> = statement
-        .query_map(params![now, WORKER_BATCH as i64], |r| {
-            Ok(Due {
-                id: r.get(0)?,
-                subscription_id: r.get(1)?,
-                seq: r.get(2)?,
-                attempts: r.get(3)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    for item in &due {
-        // A lease, so a slow attempt is not sent twice by the next tick.
-        conn.execute(
-            "UPDATE subscription_deliveries SET next_attempt_ms=?1 WHERE id=?2",
-            params![now + CLAIM_MS, item.id],
-        )?;
-    }
-    Ok(due)
+    sqlx::query(
+        "UPDATE subscription_deliveries SET status='failed',last_error=COALESCE(last_error||' ','')||'No successful attempt within 72 hours of the event.' WHERE id IN (SELECT id FROM subscription_deliveries WHERE status='pending' AND created_ms<$1 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(now - RETRY_WINDOW_HOURS * 3600 * 1000)
+    .execute(&mut *db)
+    .await?;
+    let held_until = now + CLAIM_MS;
+    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "WITH due AS MATERIALIZED (
+           SELECT d.id FROM subscription_deliveries d JOIN subscriptions s ON s.id=d.subscription_id
+           WHERE d.status='pending' AND d.next_attempt_ms<=$1 AND s.status='active' AND s.delivery='webhook' AND NOT EXISTS(SELECT 1 FROM event_identity_retirements r WHERE r.event_seq=d.event_seq)
+           ORDER BY d.next_attempt_ms LIMIT $2 FOR UPDATE OF d SKIP LOCKED)
+         UPDATE subscription_deliveries d SET next_attempt_ms=$3 FROM due WHERE d.id=due.id
+         RETURNING d.id,d.subscription_id,d.event_seq,d.attempts",
+    )
+    .bind(now)
+    .bind(WORKER_BATCH as i64)
+    .bind(held_until)
+    .fetch_all(&mut *db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, subscription_id, seq, attempts)| Due {
+            id,
+            subscription_id,
+            seq,
+            attempts,
+            held_until,
+        })
+        .collect())
+}
+/// How long until the next delivery is due.
+async fn until_next(s: &Shared) -> Result<Option<Duration>> {
+    let next: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(d.next_attempt_ms) FROM subscription_deliveries d JOIN subscriptions s ON s.id=d.subscription_id WHERE d.status='pending' AND s.status='active' AND s.delivery='webhook' AND NOT EXISTS(SELECT 1 FROM event_identity_retirements r WHERE r.event_seq=d.event_seq)",
+    )
+    .fetch_one(&s.store.pool)
+    .await?;
+    Ok(next.map(|at| Duration::from_millis((at - now_ms()).max(0) as u64)))
 }
 
 /// Resolve and check every address a delivery would connect to.
@@ -930,12 +967,13 @@ async fn resolve(url: &url::Url, local: bool) -> std::result::Result<Vec<SocketA
 }
 
 async fn attempt(s: &Shared, due: &Due) -> std::result::Result<u16, (Option<u16>, String)> {
-    let (sub, event) = {
-        let store = s.store.lock().unwrap();
-        let sub = get(&store.connection, &due.subscription_id).map_err(|e| (None, e.message))?;
-        let event = events::get(&store.connection, due.seq).map_err(|e| (None, e.message))?;
-        (sub, event)
-    };
+    let (sub, event) = async {
+        let mut db = s.store.db().await?;
+        let sub = get(&mut db, &due.subscription_id).await?;
+        Result::Ok((sub, events::get(&mut db, due.seq).await?))
+    }
+    .await
+    .map_err(|e| (None, e.message))?;
     let (Some(sub), Some(event)) = (sub, event) else {
         return Err((
             None,
@@ -949,9 +987,8 @@ async fn attempt(s: &Shared, due: &Due) -> std::result::Result<u16, (Option<u16>
     let mut owner = sub.owner();
     let org = s
         .store
-        .lock()
-        .unwrap()
         .catalog()
+        .await
         .map_err(|e| (None, e.message))?
         .apps
         .get(event.app_id.as_deref().unwrap_or(""))
@@ -976,12 +1013,7 @@ async fn attempt(s: &Shared, due: &Due) -> std::result::Result<u16, (Option<u16>
         .await
         .map_err(|e| (None, e))?;
     }
-    let catalog = s
-        .store
-        .lock()
-        .unwrap()
-        .catalog()
-        .map_err(|e| (None, e.message))?;
+    let catalog = s.store.catalog().await.map_err(|e| (None, e.message))?;
     if sub.status != "active" || (!ping && !sub.matches_for(&event, &catalog, &owner)) {
         return Err((
             Some(403),
@@ -1071,52 +1103,88 @@ async fn attempt(s: &Shared, due: &Due) -> std::result::Result<u16, (Option<u16>
     ))
 }
 
-fn record(s: &Shared, due: &Due, result: std::result::Result<u16, (Option<u16>, String)>) {
-    let store = s.store.lock().unwrap();
+/// Save how an attempt ended. A failure is saved only while this copy still
+/// holds the delivery; a success always is, because the receiver has it.
+async fn record(
+    s: &Shared,
+    due: &Due,
+    result: std::result::Result<u16, (Option<u16>, String)>,
+) -> Result<()> {
     let now = now_ms();
     let at = ms_to_rfc3339(now);
-    let _ = match result {
-        Ok(status) => store.connection.execute(
-            "UPDATE subscription_deliveries SET status='delivered',attempts=attempts+1,delivered_at=?1,last_attempt_at=?1,last_status=?2,last_error=NULL WHERE id=?3",
-            params![at, status, due.id],
-        ),
-        Err((status,error)) if error.starts_with("access_revoked:") => store.connection.execute("UPDATE subscription_deliveries SET status='failed',last_error=?1,last_status=?2,last_attempt_at=?3 WHERE id=?4",params![error,status,at,due.id]),
+    match result {
+        Ok(status) => {
+            sqlx::query("UPDATE subscription_deliveries SET status='delivered',attempts=attempts+1,delivered_at=$1,last_attempt_at=$1,last_status=$2,last_error=NULL WHERE id=$3 AND status!='delivered'")
+                .bind(at)
+                .bind(i64::from(status))
+                .bind(&due.id)
+        }
+        Err((status, error)) if error.starts_with("access_revoked:") => {
+            sqlx::query("UPDATE subscription_deliveries SET status='failed',last_error=$1,last_status=$2,last_attempt_at=$3 WHERE id=$4 AND status='pending' AND next_attempt_ms=$5")
+                .bind(text(error))
+                .bind(status.map(i64::from))
+                .bind(at)
+                .bind(&due.id)
+                .bind(due.held_until)
+        }
         Err((status, error)) => {
             let wait = RETRY_SECONDS[(due.attempts as usize).min(RETRY_SECONDS.len() - 1)];
-            store.connection.execute(
-                "UPDATE subscription_deliveries SET attempts=attempts+1,last_attempt_at=?1,last_status=?2,last_error=?3,next_attempt_ms=?4 WHERE id=?5 AND status='pending'",
-                params![at, status, error, now + wait as i64 * 1000, due.id],
-            )
+            sqlx::query("UPDATE subscription_deliveries SET attempts=attempts+1,last_attempt_at=$1,last_status=$2,last_error=$3,next_attempt_ms=$4 WHERE id=$5 AND status='pending' AND next_attempt_ms=$6")
+                .bind(at)
+                .bind(status.map(i64::from))
+                .bind(text(error))
+                .bind(now + wait as i64 * 1000)
+                .bind(&due.id)
+                .bind(due.held_until)
         }
-    };
+    }
+    .execute(&s.store.pool)
+    .await?;
+    Ok(())
+}
+/// An answer from somewhere else, as text that Postgres can keep.
+fn text(answer: String) -> String {
+    answer.replace('\0', "")
 }
 
-/// Send due webhook deliveries, up to 16 at a time, about once a second and
-/// immediately after new events.
+/// Send due webhook deliveries, up to 16 at a time: when one is due, and
+/// immediately after new events. Runs on every copy.
 pub async fn delivery_worker(s: Shared) {
-    let mut notify = s.store.lock().unwrap().events.subscribe();
+    let mut news = s.store.events.subscribe();
     loop {
-        match claim(&s) {
+        let mut pause = crate::QUIET;
+        match claim(&s).await {
             Ok(due) => {
+                let full = due.len() == WORKER_BATCH;
                 let mut tasks = tokio::task::JoinSet::new();
                 for item in due {
                     let s = s.clone();
                     tasks.spawn(async move {
                         let result = attempt(&s, &item).await;
-                        record(&s, &item, result);
+                        if let Err(error) = record(&s, &item, result).await {
+                            // It is sent again after the hold ends. The
+                            // delivery ID tells the receiver it is the same.
+                            crate::log::error(
+                                "a webhook delivery was not recorded",
+                                json!({"delivery":item.id,"error":error.message}),
+                            );
+                        }
                     });
                 }
                 while tasks.join_next().await.is_some() {}
-            }
-            Err(error) => eprintln!("webhook delivery worker: {}", error.message),
-        }
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
-            changed = notify.changed() => {
-                if changed.is_err() {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                if full {
+                    pause = Duration::ZERO;
+                } else if let Ok(Some(next)) = until_next(&s).await {
+                    pause = next.clamp(Duration::from_millis(50), crate::QUIET);
                 }
-            },
+            }
+            Err(error) => {
+                crate::log::error("webhook delivery worker", json!({"error":error.message}));
+                pause = Duration::from_secs(1);
+            }
+        }
+        if !s.wait_for_work(&mut news, pause).await {
+            return;
         }
     }
 }
