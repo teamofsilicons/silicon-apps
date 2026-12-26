@@ -192,7 +192,7 @@ def subscriptions():
     with case(route, SIGNED_OUT, 'says 401'):
         call('POST', '/v1/subscriptions', {'app_id': 'enzo-public', 'delivery': {'mode': 'stream'}}, expect=401, code='authentication_required')
     with case(route, SOMEONE_ELSE, 'gives no private news to strangers; a hidden app looks like a missing one'):
-        for types in ['app.installed'], ['*'], ['app.published', 'package.accepted']:
+        for types in ['app.installed'], ['author.*'], ['app.published', 'package.accepted']:
             call('POST', '/v1/subscriptions', {'app_id': 'enzo-public', 'types': types, 'delivery': {'mode': 'stream'}}, flor, expect=403, code='event_type_not_visible')
         answers = [call('POST', '/v1/subscriptions', {'app_id': app, 'delivery': {'mode': 'stream'}}, flor, expect=404, code='not_found').json for app in ('enzo-hidden', 'no-such-app')]
         same(answers[0], answers[1], 'the answer')
