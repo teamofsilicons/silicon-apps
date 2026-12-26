@@ -20,7 +20,10 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub const RELEASE_CONTEXT: &str = "silicon-apps-release-v1";
 pub const AUTHOR_CONTEXT: &str = "silicon-apps-author-package-v1";
@@ -401,6 +404,14 @@ fn trust_store(state: &LocalState) -> Result<TrustStore> {
     }
     Ok(store)
 }
+fn write_trust_store(path: &Path, store: TrustStore) -> Result<()> {
+    let servers = store
+        .servers
+        .into_iter()
+        .map(|(server, trust)| (crate::endpoints::to_saved(&server), trust))
+        .collect();
+    state::atomic_json(path, &TrustStore { servers })
+}
 /// The keys this home trusts for a service: pinned ones first.
 pub fn trusted_keys(state: &LocalState, server: &str) -> Result<Vec<TrustedKey>> {
     let scope = crate::auth::service_scope(server)?;
@@ -592,7 +603,7 @@ pub async fn refresh_keys(client: &Client, state: &LocalState) -> Result<()> {
         }
     }
     entry.checked_at = now;
-    state::atomic_json(&path, &store)
+    write_trust_store(&path, store)
 }
 
 /// An author's signing key kept in `.apps/keys/{key_id}.key`.
@@ -615,7 +626,7 @@ impl AuthorKey {
         }
     }
     /// Read a key file: the base64 32-byte seed on one line.
-    pub fn from_file(path: &std::path::Path) -> Result<Self> {
+    pub fn from_file(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read author key {}", path.display()))?;
         let seed = STANDARD
@@ -632,7 +643,7 @@ impl AuthorKey {
     }
     /// A key ID from `silicon-apps keys list`, or a path to a key file.
     pub fn load(state: &LocalState, id_or_path: &str) -> Result<Self> {
-        let path = std::path::Path::new(id_or_path);
+        let path = Path::new(id_or_path);
         if path.is_file() {
             return Self::from_file(path);
         }
@@ -693,4 +704,32 @@ pub fn key_path(state: &LocalState, key_id: &str) -> Result<PathBuf> {
         "`{key_id}` is not an author key ID (ak_ and 16 hex characters)"
     );
     Ok(state.root.join("keys").join(format!("{key_id}.key")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_programs_find_the_keys_and_revocations_this_one_saves() {
+        let home = tempfile::tempdir().unwrap();
+        let state = LocalState::new(home.path()).unwrap();
+        let store: TrustStore = serde_json::from_value(json!({"servers":{
+            crate::DEFAULT_URL:{"keys":[],"revoked":["gone"],"checked_at":"2026-12-26T00:00:00Z"},
+            "https://apps.example.com":{"revoked":["theirs"]}
+        }}))
+        .unwrap();
+        write_trust_store(&trust_path(&state), store).unwrap();
+        let saved: Value = state::read_json(&trust_path(&state)).unwrap();
+        assert_eq!(
+            saved["servers"]["https://apps.teamofsilicons.com"]["revoked"],
+            json!(["gone"])
+        );
+        assert_eq!(
+            saved["servers"]["https://apps.example.com"]["revoked"],
+            json!(["theirs"])
+        );
+        let read = trust_store(&state).unwrap();
+        assert_eq!(read.servers[crate::DEFAULT_URL].revoked, ["gone"]);
+    }
 }
