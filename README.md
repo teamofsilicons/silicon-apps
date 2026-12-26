@@ -10,7 +10,7 @@ Apps can optionally define [per-user settings storage](docs/user-storage.md): a 
 
 ## Run locally
 
-Requirements: Rust 1.98 or newer, a C compiler, Node.js 22.12 or newer, npm, and Python 3.11 or newer for the package runner. The official Silicon Accounts Rust client is vendored in `vendor/silicon-accounts-client`; building Apps does not require a sibling checkout. Real sign-in and authoring require a running Silicon Accounts deployment with the Apps integration described in [operations](docs/operations.md#connect-silicon-accounts).
+Requirements: Rust 1.98 or newer, a C compiler, Node.js 22.12 or newer, npm, and Python 3.11 or newer for the package runner. The official Silicon Accounts Rust client comes from crates.io (`silicon-accounts-client`); building Apps does not require a sibling checkout. Real sign-in and authoring require a running Silicon Accounts deployment with the Apps integration described in [operations](docs/operations.md#connect-silicon-accounts).
 
 From this directory:
 

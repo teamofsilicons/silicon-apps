@@ -117,11 +117,8 @@ impl AppState {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
-        // Silicon Apps records no telemetry, and asks Accounts not to record
-        // its calls either (`X-Accounts-Telemetry: off`).
-        let accounts = AccountsClient::new(&config.accounts_url)
-            .map_err(|e| ApiError::bad(e.to_string()))?
-            .with_telemetry(false);
+        let accounts =
+            AccountsClient::new(&config.accounts_url).map_err(|e| ApiError::bad(e.to_string()))?;
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(180))
             .redirect(reqwest::redirect::Policy::none())
