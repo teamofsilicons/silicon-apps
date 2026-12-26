@@ -126,7 +126,7 @@ pub async fn negotiate(State(s): State<Shared>, mut request: Request, next: Next
         None
     } else {
         let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
-        s.limiter.check(&key, write)
+        s.limiter.check(&key, write, 1).await
     };
     if let Some(d) = decision.as_ref().filter(|d| !d.allowed) {
         let mut response = d.error().into_response();
@@ -283,22 +283,17 @@ pub async fn agent_card(State(s): State<Shared>) -> Response {
 }
 
 /// `/.well-known/silicon-apps-keys.json`: the public keys that sign releases.
-pub async fn signing_keys(State(s): State<Shared>) -> Response {
-    let document = {
-        let store = s.store.lock().unwrap();
-        s.signer.document(&store.connection, &s.config.public_url)
-    };
-    match document {
-        Ok(document) => (
-            [
-                ("Cache-Control", "public, max-age=300"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            Json(document),
-        )
-            .into_response(),
-        Err(error) => error.into_response(),
-    }
+pub async fn signing_keys(State(s): State<Shared>) -> Result<Response> {
+    let mut db = s.store.db().await?;
+    let document = s.signer.document(&mut db, &s.config.public_url).await?;
+    Ok((
+        [
+            ("Cache-Control", "public, max-age=300"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+        Json(document),
+    )
+        .into_response())
 }
 
 /// The isolated runner answers any HTTP request when it is up. Cached briefly.

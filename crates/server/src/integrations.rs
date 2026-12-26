@@ -2,11 +2,15 @@ use crate::{
     Shared,
     error::{ApiError, Result},
     model::*,
-    store::hash,
+    moved_links,
+    store::{Store, hash},
 };
+use axum::body::Bytes;
 use base64::Engine;
-use rusqlite::params;
 use serde_json::{Value, json};
+use silicon_apps_storage::files::{PACKAGE_TYPE, package_key};
+use sqlx::{Connection, PgConnection};
+use std::time::Duration;
 
 pub fn accounts_error(e: silicon_accounts_client::Error) -> ApiError {
     let status = match &e {
@@ -73,16 +77,10 @@ pub async fn resolve(s: &Shared, id: &str) -> Result<Identity> {
         verified_emails: vec![],
     })
 }
+/// Whether Silicon Accounts has no app with this ID. The caller has checked
+/// that no registration of its own is on the way.
 pub async fn registry_available(s: &Shared, id: &str) -> Result<bool> {
     if reserved_app_id(id) {
-        return Ok(false);
-    }
-    let reserved: bool = s.store.lock().unwrap().connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pending_secrets WHERE app_id=?1)",
-        [id],
-        |r| r.get(0),
-    )?;
-    if reserved {
         return Ok(false);
     }
     if s.config.dev_auth && s.config.accounts_service_token.is_none() {
@@ -119,7 +117,7 @@ pub async fn sync_app(s: &Shared, app: &App, secret: Option<&str>) -> Result<()>
             "APPS_ACCOUNTS_SERVICE_TOKEN is required to register apps with Silicon Accounts.",
         )
     })?;
-    let mut value = json!({"app_id":app.app_id,"name":app.name,"description":app.description,"logo_url":app.logo,"homepage_url":app.links["website"].as_str().unwrap_or_default(),"owner_uuid":app.admin_uuid,"author_uuids":app.authors.iter().map(|a|a.uuid.clone()).collect::<Vec<_>>()});
+    let mut value = json!({"app_id":app.app_id,"name":app.name,"description":app.description,"logo_url":moved_links::current(&app.logo),"homepage_url":moved_links::current(app.links["website"].as_str().unwrap_or_default()),"owner_uuid":app.admin_uuid,"author_uuids":app.authors.iter().map(|a|a.uuid.clone()).collect::<Vec<_>>()});
     if let Some(secret) = secret {
         value["secret"] = json!(secret);
     }
@@ -142,21 +140,64 @@ pub async fn sync_app(s: &Shared, app: &App, secret: Option<&str>) -> Result<()>
         .map_err(accounts_error)?;
     Ok(())
 }
-/// Validate an uploaded package, recording each step on the app's event
-/// stream so its authors can follow the upload as it happens.
 /// An author's signature sent with an upload: key ID and base64 signature.
 pub struct AuthorUploadSignature {
     pub key_id: String,
     pub signature: String,
     pub signer_id: String,
 }
+/// The steps of one validation, on the app's event stream.
+struct Steps<'a> {
+    s: &'a Shared,
+    conn: &'a mut PgConnection,
+    app_id: &'a str,
+    target: &'a str,
+    actor: &'a str,
+    key: &'a str,
+    digest: &'a str,
+    validation_id: String,
+}
+impl Steps<'_> {
+    async fn step(&mut self, kind: &str, mut data: Value) {
+        data["validation_id"] = json!(self.validation_id);
+        data["target"] = json!(self.target);
+        data["sha256"] = json!(self.digest);
+        data["idempotency_key"] = json!(self.key);
+        crate::events::progress(
+            self.s,
+            self.conn,
+            self.app_id,
+            self.actor,
+            self.key,
+            kind,
+            data,
+        )
+        .await;
+    }
+    async fn fail(&mut self, stage: &str, error: ApiError) -> ApiError {
+        let status = if error.status.is_server_error() {
+            "unavailable"
+        } else {
+            "failed"
+        };
+        self.step(
+            "package.validation_step",
+            json!({"step":stage,"status":status,"code":error.code,"message":error.message}),
+        )
+        .await;
+        error
+    }
+}
+/// Validate an uploaded package, recording each step on the app's event
+/// stream so its authors can follow the upload as it happens.
 #[allow(clippy::too_many_arguments)]
 pub async fn validate_package(
     s: &Shared,
+    conn: &mut PgConnection,
     app_id: &str,
     target: &str,
     actor: &str,
-    bytes: &[u8],
+    bytes: &Bytes,
     key: &str,
     author: Option<AuthorUploadSignature>,
     platform_confirmed: bool,
@@ -165,26 +206,22 @@ pub async fn validate_package(
         return Err(ApiError::bad(format!("Unsupported target `{target}`.")));
     }
     let digest = hash(bytes);
-    let validation_id = new_id();
-    let step = |kind: &str, data: Value| {
-        let mut data = data;
-        data["validation_id"] = json!(validation_id);
-        data["target"] = json!(target);
-        data["sha256"] = json!(digest);
-        data["idempotency_key"] = json!(key);
-        crate::events::progress(s, app_id, actor, key, kind, data);
+    let mut steps = Steps {
+        s,
+        conn,
+        app_id,
+        target,
+        actor,
+        key,
+        digest: &digest,
+        validation_id: new_id(),
     };
-    step(
-        "package.validation_started",
-        json!({"size":bytes.len(),"commands":COMMANDS}),
-    );
-    let fail = |stage: &str, error: ApiError| -> ApiError {
-        step(
-            "package.validation_step",
-            json!({"step":stage,"status":if error.status.is_server_error() {"unavailable"} else {"failed"},"code":error.code,"message":error.message}),
-        );
-        error
-    };
+    steps
+        .step(
+            "package.validation_started",
+            json!({"size":bytes.len(),"commands":COMMANDS}),
+        )
+        .await;
     let manifest = match silicon_apps_package::inspect_archive(bytes) {
         Ok(manifest) => manifest,
         Err(e) => {
@@ -195,24 +232,30 @@ pub async fn validate_package(
                 "Run silicon-apps validate and resolve every error before uploading.",
             );
             e2.details = json!({"stage":"archive","error":format!("{e:#}")});
-            return Err(fail("archive", e2));
+            return Err(steps.fail("archive", e2).await);
         }
     };
-    step(
-        "package.validation_step",
-        json!({"step":"archive","status":"passed","command":manifest.command}),
-    );
+    steps
+        .step(
+            "package.validation_step",
+            json!({"step":"archive","status":"passed","command":manifest.command}),
+        )
+        .await;
     if manifest.app_id != app_id {
-        return Err(fail(
-            "manifest",
-            ApiError::bad("apps.yaml app_id must match the app receiving this package."),
-        ));
+        return Err(steps
+            .fail(
+                "manifest",
+                ApiError::bad("apps.yaml app_id must match the app receiving this package."),
+            )
+            .await);
     }
     if !manifest.targets.contains_key(target) {
-        return Err(fail(
-            "manifest",
-            ApiError::bad("apps.yaml must describe the uploaded target."),
-        ));
+        return Err(steps
+            .fail(
+                "manifest",
+                ApiError::bad("apps.yaml must describe the uploaded target."),
+            )
+            .await);
     }
     let install_script = match silicon_apps_package::install_script(bytes, &manifest, target) {
         Ok(script) => script.map(|(script, _)| InstallScriptInfo {
@@ -228,22 +271,24 @@ pub async fn validate_package(
                 "Keep the install script named in apps.yaml inside the archive, under 16 MiB.",
             );
             error.details = json!({"stage":"manifest","error":format!("{e:#}")});
-            return Err(fail("manifest", error));
+            return Err(steps.fail("manifest", error).await);
         }
     };
-    step(
-        "package.validation_step",
-        json!({"step":"manifest","status":"passed","install_script":install_script}),
-    );
+    steps
+        .step(
+            "package.validation_step",
+            json!({"step":"manifest","status":"passed","install_script":install_script}),
+        )
+        .await;
     // An author signature is checked before any runner time is spent.
     let author_signature = match author {
         None => None,
         Some(author) => {
-            let public = {
-                let store = s.store.lock().unwrap();
-                crate::signing::active_author_key(&store.connection, actor, &author.key_id)
-            }
-            .map_err(|e| fail("author_signature", e))?;
+            let public =
+                match crate::signing::active_author_key(steps.conn, actor, &author.key_id).await {
+                    Ok(public) => public,
+                    Err(e) => return Err(steps.fail("author_signature", e).await),
+                };
             let message = crate::signing::author_message(
                 app_id,
                 target,
@@ -252,21 +297,25 @@ pub async fn validate_package(
                 install_script.as_ref().map(|s| s.sha256.as_str()),
             );
             if !crate::signing::verify(&public, &message, &author.signature) {
-                return Err(fail(
-                    "author_signature",
-                    crate::signing::invalid_author_signature(
-                        format!(
-                            "The signature by author key {} does not match this archive.",
-                            author.key_id
+                return Err(steps
+                    .fail(
+                        "author_signature",
+                        crate::signing::invalid_author_signature(
+                            format!(
+                                "The signature by author key {} does not match this archive.",
+                                author.key_id
+                            ),
+                            json!({"key_id":author.key_id,"signed_message":message}),
                         ),
-                        json!({"key_id":author.key_id,"signed_message":message}),
-                    ),
-                ));
+                    )
+                    .await);
             }
-            step(
-                "package.validation_step",
-                json!({"step":"author_signature","status":"passed","key_id":author.key_id}),
-            );
+            steps
+                .step(
+                    "package.validation_step",
+                    json!({"step":"author_signature","status":"passed","key_id":author.key_id}),
+                )
+                .await;
             Some(AuthorSignature {
                 key_id: author.key_id,
                 algorithm: crate::signing::ALGORITHM.into(),
@@ -280,7 +329,7 @@ pub async fn validate_package(
     };
     let checks = if !target.starts_with("linux-") {
         if !platform_confirmed {
-            return Err(fail(
+            return Err(steps.fail(
                 "uploader_confirmation",
                 ApiError::new(
                     axum::http::StatusCode::BAD_REQUEST,
@@ -290,13 +339,13 @@ pub async fn validate_package(
                     ),
                     "Check all three commands on the selected platform, then upload with --confirm-platform-checks or X-Apps-Platform-Confirmed: true. Linux packages still require server validation.",
                 ),
-            ));
+            ).await);
         }
         let confirmed_at = now();
-        step(
+        steps.step(
             "package.validation_step",
             json!({"step":"uploader_confirmation","status":"confirmed","confirmed_by":actor,"confirmed_at":confirmed_at,"execution":"not_run"}),
-        );
+        ).await;
         COMMANDS.iter().map(|command| json!({
             "command":command,"source":"uploader_confirmation","execution":"not_run",
             "confirmed":true,"confirmed_by":actor,"confirmed_at":confirmed_at,
@@ -305,45 +354,61 @@ pub async fn validate_package(
         })).collect()
     } else {
         let Some(url) = s.config.runner_url.as_ref() else {
-            return Err(fail(
+            return Err(steps.fail(
                 "runner",
                 ApiError::unavailable(
                     "No isolated package runner is configured. Set APPS_RUNNER_URL and APPS_RUNNER_TARGETS.",
                 ),
-            ));
+            ).await);
         };
         if !s.config.runner_targets.iter().any(|t| t == target) {
-            return Err(fail(
+            return Err(steps.fail(
                 "runner",
                 ApiError::unavailable(format!(
                     "No isolated runner is available for {target}; configure a native runner before uploading this target."
                 )),
-            ));
+            ).await);
         }
         let Some(token) = s.config.runner_token.as_ref() else {
-            return Err(fail(
-                "runner",
-                ApiError::unavailable("APPS_RUNNER_TOKEN is required for the isolated runner."),
-            ));
+            return Err(steps
+                .fail(
+                    "runner",
+                    ApiError::unavailable("APPS_RUNNER_TOKEN is required for the isolated runner."),
+                )
+                .await);
         };
-        step(
-            "package.validation_step",
-            json!({"step":"runner","status":"started","commands":COMMANDS}),
-        );
-        let response = s.http.post(format!("{}/validate",url.trim_end_matches('/'))).bearer_auth(token).json(&json!({"app_id":app_id,"target":target,"package_sha256":digest,"package_base64":base64::engine::general_purpose::STANDARD.encode(bytes),"manifest":manifest})).send().await.map_err(|e|fail("runner", ApiError::unavailable(format!("Package runner could not be reached: {e}"))))?;
-        let status = response.status();
-        let result: Value = response.json().await.map_err(|_| {
-            fail(
-                "runner",
-                ApiError::unavailable("Package runner returned invalid JSON."),
+        steps
+            .step(
+                "package.validation_step",
+                json!({"step":"runner","status":"started","commands":COMMANDS}),
             )
-        })?;
+            .await;
+        let response = s
+            .http
+            .post(format!("{}/validate", url.trim_end_matches('/')))
+            .bearer_auth(token)
+            .json(&json!({"app_id":app_id,"target":target,"package_sha256":digest,"package_base64":base64::engine::general_purpose::STANDARD.encode(bytes),"manifest":manifest}))
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(e) => {
+                let error =
+                    ApiError::unavailable(format!("Package runner could not be reached: {e}"));
+                return Err(steps.fail("runner", error).await);
+            }
+        };
+        let status = response.status();
+        let Ok(result) = response.json::<Value>().await else {
+            let error = ApiError::unavailable("Package runner returned invalid JSON.");
+            return Err(steps.fail("runner", error).await);
+        };
         if status.is_server_error() {
             let mut error = ApiError::unavailable(
                 "The configured isolated target runner is unavailable; retry this upload with the same idempotency key.",
             );
             error.details = result;
-            return Err(fail("runner", error));
+            return Err(steps.fail("runner", error).await);
         }
         if !status.is_success() {
             let mut e = ApiError::new(
@@ -353,21 +418,23 @@ pub async fn validate_package(
                 "Read the exact runner error and command results, fix the package and upload again.",
             );
             for check in result["validation"].as_array().into_iter().flatten() {
-                step(
+                steps.step(
                     "package.validation_step",
                     json!({"step":"command","command":check["command"],"exit_code":check["exit_code"],"passed":check["passed"],"expected":check["expected"],"stdout":crate::events::step_output(check["stdout"].as_str().unwrap_or_default()),"stderr":crate::events::step_output(check["stderr"].as_str().unwrap_or_default())}),
-                );
+                ).await;
             }
             e.details = result;
-            return Err(fail("runner", e));
+            return Err(steps.fail("runner", e).await);
         }
         if result["isolated"] != true || result["target"] != target {
-            return Err(fail(
-                "runner",
-                ApiError::unavailable(
-                    "Runner did not attest isolated execution on the requested target.",
-                ),
-            ));
+            return Err(steps
+                .fail(
+                    "runner",
+                    ApiError::unavailable(
+                        "Runner did not attest isolated execution on the requested target.",
+                    ),
+                )
+                .await);
         }
         let mut checks = vec![];
         let mut passed = true;
@@ -394,10 +461,10 @@ pub async fn validate_package(
                 ),
             };
             passed &= ok;
-            step(
+            steps.step(
                 "package.validation_step",
                 json!({"step":"command","command":command,"exit_code":exit,"passed":ok,"expected":expected,"stdout":crate::events::step_output(stdout),"stderr":crate::events::step_output(stderr)}),
-            );
+            ).await;
             checks.push(json!({"command":command,"exit_code":exit,"stdout":stdout.chars().take(32768).collect::<String>(),"stderr":stderr.chars().take(32768).collect::<String>(),"passed":ok,"expected":expected}));
         }
         if !passed {
@@ -412,13 +479,18 @@ pub async fn validate_package(
         }
         checks
     };
-    let dest = s.config.data_dir.join("packages").join(&digest);
-    crate::objects::publish(&dest, bytes).await.map_err(|_| {
-        fail(
-            "storage",
-            ApiError::unavailable("Could not commit the immutable package artifact."),
-        )
-    })?;
+    let saved = s
+        .files
+        .save(&package_key(&digest), bytes.clone(), PACKAGE_TYPE)
+        .await;
+    if let Err(error) = saved {
+        crate::log::error(
+            "a package could not be saved",
+            json!({"error":error.to_string()}),
+        );
+        let error = ApiError::unavailable("Could not commit the immutable package artifact.");
+        return Err(steps.fail("storage", error).await);
+    }
     Ok(Package {
         id: new_id(),
         target: target.into(),
@@ -446,22 +518,17 @@ pub async fn import_accounts(s: &Shared) -> Result<usize> {
     let apps = response["apps"]
         .as_array()
         .ok_or_else(|| ApiError::unavailable("Accounts import response has no apps list."))?;
-    let _guard = s.mutation_gate.lock().await;
-    let mut store = s.store.lock().unwrap();
-    let mut c = store.catalog()?;
+    let mut gate = s.store.gate().await?;
+    let mut tx = gate.begin().await?;
+    let loaded = s.store.load_to_change(&mut tx).await?;
+    let mut c = (*loaded.catalog).clone();
     let marks = crate::events::marks(&c);
     let mut count = 0;
     for v in apps {
         let id = v["app_id"]
             .as_str()
             .ok_or_else(|| ApiError::bad("Imported Accounts app has no app_id."))?;
-        if c.apps.contains_key(id)
-            || store.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pending_secrets WHERE app_id=?1)",
-                [id],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
+        if c.apps.contains_key(id) || Store::secret_reserved(&mut tx, id).await? {
             continue;
         }
         if id.is_empty()
@@ -559,51 +626,121 @@ pub async fn import_accounts(s: &Shared) -> Result<usize> {
         c.apps.insert(id.into(), app);
         count += 1;
     }
-    let tx = store.connection.transaction()?;
-    crate::store::Store::save_catalog(&tx, &c, &marks)?;
-    tx.commit()?;
-    store.notify_events();
+    if count > 0 {
+        Store::save_catalog(&mut tx, &c, loaded.revision, &marks).await?;
+        tx.commit().await?;
+        s.store.notify_events();
+    }
     Ok(count)
 }
-pub async fn outbox_worker(s: Shared) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+/// Import in the background until it worked once, so that the server starts
+/// whether or not Accounts answers.
+async fn import_when_possible(s: Shared) {
+    let mut pause = Duration::from_secs(5);
     loop {
-        interval.tick().await;
-        let pending: Vec<(String, String, Value)> = {
-            let store = s.store.lock().unwrap();
-            let _ = store.expire_secret_replays();
-            let result = (|| -> std::result::Result<Vec<_>, rusqlite::Error> {
-                let mut st=store.connection.prepare("SELECT id,kind,body FROM outbox WHERE delivered_at IS NULL ORDER BY attempts,created_at LIMIT 25")?;
-                let rows = st.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })?;
-                Ok(rows
-                    .filter_map(|r| r.ok())
-                    .filter_map(|(id, k, b)| serde_json::from_str(&b).ok().map(|v| (id, k, v)))
-                    .collect())
-            })();
-            result.unwrap_or_default()
+        match import_accounts(&s).await {
+            Ok(count) => {
+                return crate::log::info(
+                    "imported existing Accounts apps",
+                    json!({"imported":count}),
+                );
+            }
+            Err(error) => crate::log::error(
+                "Accounts apps were not imported yet",
+                json!({"code":error.code,"error":error.message}),
+            ),
+        }
+        // Nobody sends news on this channel: only the time and the stop count.
+        let (_nothing, mut news) = tokio::sync::watch::channel(0);
+        if !s.wait_for_work(&mut news, pause).await {
+            return;
+        }
+        pause = (pause * 2).min(Duration::from_secs(300));
+    }
+}
+/// Rows one copy sends before it lets others have a turn.
+const OUTBOX_BATCH: usize = 25;
+/// How long a copy may take to send one row before another one tries.
+const OUTBOX_HOLD_MS: i64 = 5 * 60 * 1000;
+const OUTBOX_RETRY: Duration = Duration::from_secs(10);
+
+/// Send mail and syncs that were saved together with the change that asks for
+/// them. Every copy does this; a row is held by one of them at a time.
+pub async fn outbox_worker(s: Shared) {
+    let mut news = s.store.events.subscribe();
+    let mut forget_secrets_at = tokio::time::Instant::now();
+    loop {
+        if tokio::time::Instant::now() >= forget_secrets_at {
+            forget_secrets_at = tokio::time::Instant::now() + crate::QUIET;
+            if let Ok(mut db) = s.store.db().await {
+                let _ = Store::expire_secret_replays(&mut db).await;
+            }
+        }
+        let pause = match send_waiting(&s).await {
+            Ok(pause) => pause,
+            Err(error) => {
+                crate::log::error("outbox worker", json!({"error":error.message}));
+                OUTBOX_RETRY
+            }
         };
-        for (id, kind, body) in pending {
-            let result = deliver(&s, &id, &kind, &body).await;
-            let store = s.store.lock().unwrap();
-            match result {
-                Ok(()) => {
-                    let _=store.connection.execute("UPDATE outbox SET delivered_at=?1,attempts=attempts+1,last_error=NULL WHERE id=?2",params![now(),id]);
-                }
-                Err(e) => {
-                    let _ = store.connection.execute(
-                        "UPDATE outbox SET attempts=attempts+1,last_error=?1 WHERE id=?2",
-                        params![e.message, id],
-                    );
-                }
+        if !s.wait_for_work(&mut news, pause).await {
+            return;
+        }
+    }
+}
+/// Send what waits, and say when to look again.
+async fn send_waiting(s: &Shared) -> Result<Duration> {
+    let now_ms = || chrono::Utc::now().timestamp_millis();
+    for _ in 0..OUTBOX_BATCH {
+        if *s.stopping.borrow() {
+            return Ok(Duration::ZERO);
+        }
+        let held_until = now_ms() + OUTBOX_HOLD_MS;
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "WITH due AS MATERIALIZED (
+               SELECT id FROM outbox WHERE delivered_at IS NULL AND claimed_until_ms<=$1
+               ORDER BY attempts,created_at COLLATE \"C\" LIMIT 1 FOR UPDATE SKIP LOCKED)
+             UPDATE outbox o SET claimed_until_ms=$2 FROM due WHERE o.id=due.id
+             RETURNING o.id,o.kind,o.body",
+        )
+        .bind(now_ms())
+        .bind(held_until)
+        .fetch_optional(&s.store.pool)
+        .await?;
+        let Some((id, kind, body)) = row else {
+            let next: Option<i64> = sqlx::query_scalar(
+                "SELECT MIN(claimed_until_ms) FROM outbox WHERE delivered_at IS NULL",
+            )
+            .fetch_one(&s.store.pool)
+            .await?;
+            return Ok(next.map_or(crate::QUIET, |at| {
+                Duration::from_millis((at - now_ms()).max(0) as u64)
+                    .clamp(Duration::from_millis(50), crate::QUIET)
+            }));
+        };
+        let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        match deliver(s, &id, &kind, &body).await {
+            Ok(()) => {
+                sqlx::query("UPDATE outbox SET delivered_at=$1,attempts=attempts+1,last_error=NULL WHERE id=$2 AND delivered_at IS NULL")
+                    .bind(now())
+                    .bind(&id)
+                    .execute(&s.store.pool)
+                    .await?;
+            }
+            // Only while this copy still holds the row: another one may have
+            // taken it over and delivered it.
+            Err(e) => {
+                sqlx::query("UPDATE outbox SET attempts=attempts+1,last_error=$1,claimed_until_ms=$2 WHERE id=$3 AND delivered_at IS NULL AND claimed_until_ms=$4")
+                    .bind(e.message.replace('\0', ""))
+                    .bind(now_ms() + OUTBOX_RETRY.as_millis() as i64)
+                    .bind(&id)
+                    .bind(held_until)
+                    .execute(&s.store.pool)
+                    .await?;
             }
         }
     }
+    Ok(OUTBOX_RETRY)
 }
 async fn deliver(s: &Shared, id: &str, kind: &str, body: &Value) -> Result<()> {
     // Silicon Apps records no telemetry. Rows an older release queued with
@@ -612,12 +749,11 @@ async fn deliver(s: &Shared, id: &str, kind: &str, body: &Value) -> Result<()> {
         return Ok(());
     }
     if kind == "accounts.sync" {
-        let _guard = s.mutation_gate.lock().await;
-        let app = s.store.lock().unwrap().app(
-            body["app_id"]
-                .as_str()
-                .ok_or_else(|| ApiError::bad("Sync job has no app_id."))?,
-        )?;
+        let id = body["app_id"]
+            .as_str()
+            .ok_or_else(|| ApiError::bad("Sync job has no app_id."))?;
+        let mut gate = s.store.gate().await?;
+        let app = s.store.app_on(&mut gate, id).await?;
         return sync_app(s, &app, None).await;
     }
     if kind.starts_with("mail.") && s.config.mail_url.is_none() {
@@ -655,29 +791,46 @@ async fn deliver(s: &Shared, id: &str, kind: &str, body: &Value) -> Result<()> {
     }
     Ok(())
 }
-pub async fn start_background(s: Shared) -> Result<()> {
+/// Start the work on timers. It ends when the copy stops.
+pub fn start_background(s: Shared) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut work = vec![
+        tokio::spawn(outbox_worker(s.clone())),
+        tokio::spawn(crate::subscriptions::delivery_worker(s.clone())),
+    ];
     if s.config.import_accounts {
-        let count = import_accounts(&s).await?;
-        eprintln!(
-            "Imported {count} existing Accounts apps, preserving app IDs and Accounts users."
-        );
+        work.push(tokio::spawn(import_when_possible(s.clone())));
     }
-    tokio::spawn(outbox_worker(s.clone()));
     if s.ting.is_some() {
-        tokio::spawn(crate::ting::delivery_worker(s.clone()));
+        work.push(tokio::spawn(crate::ting::delivery_worker(s)));
     }
-    tokio::spawn(crate::subscriptions::delivery_worker(s));
+    work
+}
+/// Remember how an account is called now, and correct where the catalog names it.
+pub async fn refresh_identity(s: &Shared, who: &Identity) -> Result<()> {
+    {
+        let mut cache = s.identity_cache.lock().unwrap();
+        if cache.len() > 10000 {
+            cache.clear();
+        }
+        cache.insert(who.uuid.clone(), (std::time::Instant::now(), who.clone()));
+    }
+    // Almost always there is nothing to correct, and nothing has to wait.
+    if !correct_identity(&mut (*s.store.catalog().await?).clone(), who) {
+        return Ok(());
+    }
+    // Not under the gate: a request that only reads never waits for an upload.
+    // The row lock keeps this apart from every other change.
+    let mut db = s.store.db().await?;
+    let mut tx = db.begin().await?;
+    let loaded = s.store.load_to_change(&mut tx).await?;
+    let mut c = (*loaded.catalog).clone();
+    if correct_identity(&mut c, who) {
+        Store::save_document(&mut tx, &c, loaded.revision).await?;
+        tx.commit().await?;
+    }
     Ok(())
 }
-pub fn refresh_identity(s: &Shared, who: &Identity) -> Result<()> {
-    let mut cache = s.identity_cache.lock().unwrap();
-    if cache.len() > 10000 {
-        cache.clear();
-    }
-    cache.insert(who.uuid.clone(), (std::time::Instant::now(), who.clone()));
-    drop(cache);
-    let store = s.store.lock().unwrap();
-    let mut c = store.catalog()?;
+fn correct_identity(c: &mut Catalog, who: &Identity) -> bool {
     let mut changed = false;
     for app in c.apps.values_mut() {
         for author in &mut app.authors {
@@ -688,7 +841,12 @@ pub fn refresh_identity(s: &Shared, who: &Identity) -> Result<()> {
                 }
                 if let Some(url) = &who.pfp_url {
                     let photo = (!url.trim().is_empty()).then(|| url.clone());
-                    if author.pfp_url != photo {
+                    // The address may have moved since, but the picture is the same.
+                    let same = match (&author.pfp_url, &photo) {
+                        (Some(saved), Some(photo)) => moved_links::same(saved, photo),
+                        (saved, photo) => saved == photo,
+                    };
+                    if !same {
                         author.pfp_url = photo;
                         changed = true;
                     }
@@ -724,13 +882,7 @@ pub fn refresh_identity(s: &Shared, who: &Identity) -> Result<()> {
             changed = true;
         }
     }
-    if changed {
-        store.connection.execute(
-            "UPDATE catalog SET document=?1 WHERE id=1",
-            [serde_json::to_string(&c).unwrap()],
-        )?;
-    }
-    Ok(())
+    changed
 }
 pub async fn refresh_view_identities(s: &Shared, mut value: Value) -> Result<Value> {
     let mut ids = std::collections::BTreeSet::new();
@@ -828,7 +980,7 @@ pub async fn refresh_view_identities(s: &Shared, mut value: Value) -> Result<Val
                 identity.pfp_url = Some(String::new());
             }
             if let Some(identity) = identity {
-                refresh_identity(s, &identity)?;
+                refresh_identity(s, &identity).await?;
             }
         }
     }

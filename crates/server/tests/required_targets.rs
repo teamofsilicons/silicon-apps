@@ -6,8 +6,8 @@ use silicon_apps_server::model::REQUIRED_RELEASE_TARGETS;
 
 #[tokio::test]
 async fn every_required_target_must_be_in_the_same_release() {
-    let (_dir, state, app) = fresh();
-    seed_app(&state, "alice", "ring", &[], "linux-aarch64", false);
+    let (_dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "ring", &[], "linux-aarch64", false).await;
     let ids: Vec<_> = REQUIRED_RELEASE_TARGETS
         .iter()
         .map(|t| format!("ring-{t}-pkg"))
@@ -51,17 +51,7 @@ async fn every_required_target_must_be_in_the_same_release() {
         error["error"]["details"]["missing_targets"],
         json!(REQUIRED_RELEASE_TARGETS)
     );
-    assert_eq!(
-        state
-            .store
-            .lock()
-            .unwrap()
-            .app("ring")
-            .unwrap()
-            .releases
-            .len(),
-        1
-    );
+    assert_eq!(state.store.app("ring").await.unwrap().releases.len(), 1);
     let mut selected = ids.clone();
     selected.push("ring-linux-aarch64-pkg".into());
     let (status, release) = call(
@@ -121,19 +111,13 @@ async fn every_required_target_must_be_in_the_same_release() {
 
 #[tokio::test]
 async fn historical_incomplete_releases_cannot_be_promoted_or_published_but_still_resolve() {
-    let (_dir, state, app) = fresh();
-    let (package, release) = seed_app(&state, "alice", "ring", &[], "linux-x86_64", true);
+    let (_dir, state, app) = fresh().await;
+    let (package, release) = seed_app(&state, "alice", "ring", &[], "linux-x86_64", true).await;
     {
-        let store = state.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
+        let store = &state.store;
+        let mut catalog = (*store.catalog().await.unwrap()).clone();
         catalog.apps.get_mut("ring").unwrap().releases[0].package_ids = vec![package];
-        store
-            .connection
-            .execute(
-                "UPDATE catalog SET document=?1 WHERE id=1",
-                [serde_json::to_string(&catalog).unwrap()],
-            )
-            .unwrap();
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     let ready = send(
         &app,
@@ -186,11 +170,11 @@ async fn historical_incomplete_releases_cannot_be_promoted_or_published_but_stil
     assert_eq!(resolved.body["release"]["id"], release);
 }
 
-#[test]
-fn publishing_checks_latest_releases_on_both_channels_and_ignores_withdrawn_ones() {
-    let (_dir, state, _) = fresh();
-    seed_app(&state, "alice", "ring", &[], "linux-x86_64", false);
-    let mut app = state.store.lock().unwrap().app("ring").unwrap();
+#[tokio::test]
+async fn publishing_checks_latest_releases_on_both_channels_and_ignores_withdrawn_ones() {
+    let (_dir, state, _) = fresh().await;
+    seed_app(&state, "alice", "ring", &[], "linux-x86_64", false).await;
+    let mut app = state.store.app("ring").await.unwrap();
     let mut old = app.releases[0].clone();
     old.id = "old-production".into();
     old.channel = "production".into();
@@ -226,8 +210,8 @@ fn publishing_checks_latest_releases_on_both_channels_and_ignores_withdrawn_ones
 
 #[tokio::test]
 async fn a_required_target_can_be_left_out_with_a_public_reason() {
-    let (_dir, state, app) = fresh();
-    seed_app(&state, "alice", "ring", &[], "linux-x86_64", false);
+    let (_dir, state, app) = fresh().await;
+    seed_app(&state, "alice", "ring", &[], "linux-x86_64", false).await;
     let packages = json!(["ring-linux-x86_64-pkg", "ring-macos-aarch64-pkg"]);
     let reason = format!(
         "{} ",

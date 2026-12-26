@@ -1,3 +1,5 @@
+mod common;
+use common::{new_store, one, open_store, put_catalog, run};
 use serde_json::{Value, json};
 use silicon_apps_server::{
     model::*,
@@ -16,7 +18,7 @@ fn who(id: &str) -> Identity {
         verified_emails: vec![],
     }
 }
-fn change(
+async fn change(
     s: &mut Store,
     w: Option<&Identity>,
     method: &str,
@@ -35,8 +37,9 @@ fn change(
         digest: &digest,
         prepared: p,
     })
+    .await
 }
-fn create(s: &mut Store, w: &Identity, id: &str) -> Value {
+async fn create(s: &mut Store, w: &Identity, id: &str) -> Value {
     change(
         s,
         Some(w),
@@ -49,16 +52,17 @@ fn create(s: &mut Store, w: &Identity, id: &str) -> Value {
             ..Default::default()
         },
     )
+    .await
     .unwrap()
     .0
 }
 
-#[test]
-fn catalog_signin_observes_sharing_without_inheriting_the_users_author_permissions() {
-    let mut store = Store::memory().unwrap();
+#[tokio::test]
+async fn catalog_signin_observes_sharing_without_inheriting_the_users_author_permissions() {
+    let mut store = new_store().await;
     let owner = who("alice");
-    create(&mut store, &owner, "catalog-test");
-    let mut app = store.app("catalog-test").unwrap();
+    create(&mut store, &owner, "catalog-test").await;
+    let mut app = store.app("catalog-test").await.unwrap();
     let mut catalog_user = owner.clone();
     catalog_user.app_audience = silicon_apps_server::model::CATALOG_AUDIENCE.into();
     assert!(app.visible(Some(&owner)));
@@ -75,7 +79,7 @@ fn catalog_signin_observes_sharing_without_inheriting_the_users_author_permissio
     app.deleted_at = Some("2026-11-18T00:00:00Z".into());
     assert!(!app.visible(Some(&catalog_user)));
 }
-fn package(s: &mut Store, w: &Identity, id: &str, target: &str) -> Value {
+async fn package(s: &mut Store, w: &Identity, id: &str, target: &str) -> Value {
     let pkg = Package {
         id: format!("pkg-{target}"),
         target: target.into(),
@@ -100,10 +104,11 @@ fn package(s: &mut Store, w: &Identity, id: &str, target: &str) -> Value {
             ..Default::default()
         },
     )
+    .await
     .unwrap()
     .0
 }
-fn publish(s: &mut Store, w: &Identity, id: &str) {
+async fn publish(s: &mut Store, w: &Identity, id: &str) {
     change(
         s,
         Some(w),
@@ -113,11 +118,12 @@ fn publish(s: &mut Store, w: &Identity, id: &str) {
         json!({"interface_api_documentation_url":"https://example.com/interface-api"}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    let packages: Vec<_> = REQUIRED_RELEASE_TARGETS
-        .into_iter()
-        .map(|target| package(s, w, id, target)["id"].clone())
-        .collect();
+    let mut packages = vec![];
+    for target in REQUIRED_RELEASE_TARGETS {
+        packages.push(package(s, w, id, target).await["id"].clone());
+    }
     change(
         s,
         Some(w),
@@ -127,6 +133,7 @@ fn publish(s: &mut Store, w: &Identity, id: &str) {
         json!({"version":"1.0.0","package_ids":packages}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     change(
         s,
@@ -137,17 +144,18 @@ fn publish(s: &mut Store, w: &Identity, id: &str) {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
 }
-#[test]
-fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_private_apps() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_private_apps() {
+    let mut s = new_store().await;
     let alice = who("alice");
     let bob = who("bob");
     for id in ["alpha", "bravo", "hidden", "draft"] {
-        create(&mut s, &alice, id);
+        create(&mut s, &alice, id).await;
         if id != "draft" {
-            publish(&mut s, &alice, id);
+            publish(&mut s, &alice, id).await;
         }
     }
     change(
@@ -159,9 +167,10 @@ fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_priva
         json!({"visibility":"private","domains":[],"account_ids":[]}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    create(&mut s, &bob, "unrelated");
-    publish(&mut s, &bob, "unrelated");
+    create(&mut s, &bob, "unrelated").await;
+    publish(&mut s, &bob, "unrelated").await;
     let invitation = change(
         &mut s,
         Some(&alice),
@@ -174,10 +183,11 @@ fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_priva
             ..Default::default()
         },
     )
+    .await
     .unwrap()
     .0;
     assert_eq!(
-        s.read("authors/bob", &BTreeMap::new(), None).unwrap()["total"],
+        s.read("authors/bob", &BTreeMap::new(), None).await.unwrap()["total"],
         1
     );
     change(
@@ -189,17 +199,21 @@ fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_priva
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    let coauthored = s.read("authors/bob", &BTreeMap::new(), None).unwrap();
+    let coauthored = s.read("authors/bob", &BTreeMap::new(), None).await.unwrap();
     assert_eq!(coauthored["total"], 2);
     assert_eq!(coauthored["items"][0]["app_id"], "alpha");
-    let all = s.read("authors/alice", &BTreeMap::new(), None).unwrap();
+    let all = s
+        .read("authors/alice", &BTreeMap::new(), None)
+        .await
+        .unwrap();
     assert_eq!(all["uuid"], "alice");
     assert_eq!(all["total"], 2);
     assert_eq!(all["items"][0]["app_id"], "alpha");
     assert_eq!(all["items"][1]["app_id"], "bravo");
     let q = BTreeMap::from([("limit".into(), "1".into()), ("offset".into(), "1".into())]);
-    let page = s.read("authors/alice", &q, None).unwrap();
+    let page = s.read("authors/alice", &q, None).await.unwrap();
     assert_eq!(page["total"], 2);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items"][0]["app_id"], "bravo");
@@ -209,6 +223,7 @@ fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_priva
             &BTreeMap::from([("mine".into(), "true".into())]),
             Some(&alice),
         )
+        .await
         .unwrap();
     assert_eq!(owner["total"], 3);
     assert!(
@@ -220,19 +235,21 @@ fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_priva
     );
     assert_eq!(
         s.read("authors/unknown", &BTreeMap::new(), None)
+            .await
             .unwrap_err()
             .status,
         404
     );
     assert_eq!(
         s.read("authors/c:alice", &BTreeMap::new(), None)
+            .await
             .unwrap_err()
             .status,
         404
     );
     let private = who("private-author");
-    create(&mut s, &private, "private-only");
-    publish(&mut s, &private, "private-only");
+    create(&mut s, &private, "private-only").await;
+    publish(&mut s, &private, "private-only").await;
     change(
         &mut s,
         Some(&private),
@@ -242,17 +259,19 @@ fn author_profiles_use_stable_identity_paginate_and_never_expose_drafts_or_priva
         json!({"visibility":"private","domains":[],"account_ids":[]}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert_eq!(
         s.read("authors/private-author", &BTreeMap::new(), None)
+            .await
             .unwrap_err()
             .status,
         404
     );
 }
-#[test]
-fn idempotency_replays_exact_result_and_conflicts_on_payload_route_or_actor_scope() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn idempotency_replays_exact_result_and_conflicts_on_payload_route_or_actor_scope() {
+    let mut s = new_store().await;
     let a = who("alice");
     let body = json!({"app_id":"test-app","name":"Test"});
     let p = || Prepared {
@@ -268,12 +287,15 @@ fn idempotency_replays_exact_result_and_conflicts_on_payload_route_or_actor_scop
         body.clone(),
         p(),
     )
+    .await
     .unwrap();
-    let two = change(&mut s, Some(&a), "POST", "apps", "same-key", body, p()).unwrap();
+    let two = change(&mut s, Some(&a), "POST", "apps", "same-key", body, p())
+        .await
+        .unwrap();
     assert!(!one.1);
     assert!(two.1);
     assert_eq!(one.0, two.0);
-    assert_eq!(s.catalog().unwrap().apps.len(), 1);
+    assert_eq!(s.catalog().await.unwrap().apps.len(), 1);
     let e = change(
         &mut s,
         Some(&a),
@@ -283,16 +305,17 @@ fn idempotency_replays_exact_result_and_conflicts_on_payload_route_or_actor_scop
         json!({"name":"Different"}),
         p(),
     )
+    .await
     .unwrap_err();
     assert_eq!(e.status, 409);
-    assert_eq!(s.app("test-app").unwrap().name, "Test");
+    assert_eq!(s.app("test-app").await.unwrap().name, "Test");
 }
-#[test]
-fn invalid_mutation_does_not_leave_partial_app_details_or_history() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn invalid_mutation_does_not_leave_partial_app_details_or_history() {
+    let mut s = new_store().await;
     let a = who("alice");
-    create(&mut s, &a, "test-app");
-    let before = s.app("test-app").unwrap();
+    create(&mut s, &a, "test-app").await;
+    let before = s.app("test-app").await.unwrap();
     let e = change(
         &mut s,
         Some(&a),
@@ -302,19 +325,20 @@ fn invalid_mutation_does_not_leave_partial_app_details_or_history() {
         json!({"name":"Changed","tags":[""]}),
         Prepared::default(),
     )
+    .await
     .unwrap_err();
     assert_eq!(e.status, 400);
-    let after = s.app("test-app").unwrap();
+    let after = s.app("test-app").await.unwrap();
     assert_eq!(before.name, after.name);
     assert_eq!(before.history.len(), after.history.len());
 }
-#[test]
-fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
+    let mut s = new_store().await;
     let a = who("alice");
     let b = who("bob");
     let outsider = who("outsider");
-    create(&mut s, &a, "test-app");
+    create(&mut s, &a, "test-app").await;
     let i = change(
         &mut s,
         Some(&a),
@@ -327,9 +351,10 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
             ..Default::default()
         },
     )
+    .await
     .unwrap()
     .0;
-    assert_eq!(s.app("test-app").unwrap().authors.len(), 1);
+    assert_eq!(s.app("test-app").await.unwrap().authors.len(), 1);
     let mut renamed = b.clone();
     renamed.id = "c:bob-renamed".into();
     assert_eq!(
@@ -345,6 +370,7 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
                 ..Default::default()
             }
         )
+        .await
         .unwrap_err()
         .status,
         409
@@ -359,6 +385,7 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
             json!({"name":"No"}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     let accept = format!("invites/{}/accept", i["id"].as_str().unwrap());
@@ -372,6 +399,7 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     change(
@@ -383,9 +411,10 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     // A direct co-author of a personal app can invite either kind of author.
-    assert!(!s.app("test-app").unwrap().is_admin(Some(&b)));
+    assert!(!s.app("test-app").await.unwrap().is_admin(Some(&b)));
     let (organization_invite, _) = change(
         &mut s,
         Some(&b),
@@ -398,6 +427,7 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
             ..Default::default()
         },
     )
+    .await
     .unwrap();
     assert_eq!(organization_invite["to"], "org:studio");
 
@@ -410,6 +440,7 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
         json!({"name":"Allowed"}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert!(
         change(
@@ -421,6 +452,7 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
             json!({"visibility":"private"}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     assert!(
@@ -433,6 +465,7 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     change(
@@ -444,8 +477,9 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    assert_eq!(s.app("test-app").unwrap().admin_uuid, "bob");
+    assert_eq!(s.app("test-app").await.unwrap().admin_uuid, "bob");
     assert!(
         change(
             &mut s,
@@ -456,15 +490,16 @@ fn invitees_have_no_author_rights_until_acceptance_and_only_admin_can_remove() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
 }
-#[test]
-fn private_search_details_releases_and_verified_domain_access_are_consistent() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn private_search_details_releases_and_verified_domain_access_are_consistent() {
+    let mut s = new_store().await;
     let a = who("alice");
-    create(&mut s, &a, "hidden-app");
-    publish(&mut s, &a, "hidden-app");
+    create(&mut s, &a, "hidden-app").await;
+    publish(&mut s, &a, "hidden-app").await;
     change(
         &mut s,
         Some(&a),
@@ -474,38 +509,46 @@ fn private_search_details_releases_and_verified_domain_access_are_consistent() {
         json!({"visibility":"private","domains":["example.com"],"account_ids":[]}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     let mut b = who("bob");
     assert!(
         s.read("apps/hidden-app", &BTreeMap::new(), Some(&b))
+            .await
             .is_err()
     );
     assert!(
         s.read("apps/hidden-app/releases", &BTreeMap::new(), None)
+            .await
             .is_err()
     );
-    assert_eq!(s.read("apps", &BTreeMap::new(), None).unwrap()["total"], 0);
+    assert_eq!(
+        s.read("apps", &BTreeMap::new(), None).await.unwrap()["total"],
+        0
+    );
     b.verified_emails.push("bob@sub.example.com".into());
     assert!(
         s.read("apps/hidden-app", &BTreeMap::new(), Some(&b))
+            .await
             .is_err()
     );
     b.verified_emails.push("bob@EXAMPLE.COM".into());
     let view = s
         .read("apps/hidden-app", &BTreeMap::new(), Some(&b))
+        .await
         .unwrap();
     assert_eq!(view["app_id"], "hidden-app");
     assert!(view.get("domains").is_none());
     assert!(view.get("admin_uuid").is_none());
 }
-#[test]
-fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accepted_author() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accepted_author() {
+    let mut s = new_store().await;
     let owner = who("owner");
     let coauthor = who("coauthor");
     let invitee = who("invitee");
-    create(&mut s, &owner, "team-app");
-    let invite = |store: &mut Store, recipient: &Identity, key: &str| {
+    create(&mut s, &owner, "team-app").await;
+    let invite = async |store: &mut Store, recipient: &Identity, key: &str| {
         change(
             store,
             Some(&owner),
@@ -518,13 +561,14 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
                 ..Default::default()
             },
         )
+        .await
         .unwrap()
         .0["id"]
             .as_str()
             .unwrap()
             .to_owned()
     };
-    let joined = invite(&mut s, &coauthor, "invite-coauthor");
+    let joined = invite(&mut s, &coauthor, "invite-coauthor").await;
     change(
         &mut s,
         Some(&coauthor),
@@ -534,8 +578,9 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    let cancelled = invite(&mut s, &invitee, "invite-cancel");
+    let cancelled = invite(&mut s, &invitee, "invite-cancel").await;
     change(
         &mut s,
         Some(&coauthor),
@@ -545,6 +590,7 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert_eq!(
         change(
@@ -556,11 +602,12 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
             json!({}),
             Prepared::default()
         )
+        .await
         .unwrap_err()
         .status,
         409
     );
-    let declined = invite(&mut s, &invitee, "invite-decline");
+    let declined = invite(&mut s, &invitee, "invite-decline").await;
     assert_eq!(
         change(
             &mut s,
@@ -571,6 +618,7 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
             json!({}),
             Prepared::default()
         )
+        .await
         .unwrap_err()
         .status,
         404
@@ -584,9 +632,12 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert!(
-        s.read("invites", &BTreeMap::new(), Some(&invitee)).unwrap()["items"]
+        s.read("invites", &BTreeMap::new(), Some(&invitee))
+            .await
+            .unwrap()["items"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -600,6 +651,7 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
         json!({"uuid":"coauthor"}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert_eq!(
         change(
@@ -611,6 +663,7 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
             json!({"visibility":"private"}),
             Prepared::default()
         )
+        .await
         .unwrap_err()
         .status,
         403
@@ -624,8 +677,9 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    let app = s.app("team-app").unwrap();
+    let app = s.app("team-app").await.unwrap();
     assert_eq!(app.authors.len(), 1);
     assert_eq!(app.admin_uuid, "coauthor");
     assert!(
@@ -642,9 +696,9 @@ fn invitations_can_be_cancelled_or_declined_and_adminship_transfers_to_an_accept
         assert!(app.history.iter().any(|event| event.kind == kind));
     }
 }
-#[test]
-fn immutable_releases_keep_separate_channel_versions_and_latest_semver() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn immutable_releases_keep_separate_channel_versions_and_latest_semver() {
+    let mut s = new_store().await;
     // Releases are signed when they are created, as in the service.
     s.signer = Some(std::sync::Arc::new(
         silicon_apps_server::signing::Keyring::parse(
@@ -654,9 +708,9 @@ fn immutable_releases_keep_separate_channel_versions_and_latest_semver() {
         .unwrap(),
     ));
     let a = who("alice");
-    create(&mut s, &a, "test-app");
-    publish(&mut s, &a, "test-app");
-    let dev = s.app("test-app").unwrap().releases[0].id.clone();
+    create(&mut s, &a, "test-app").await;
+    publish(&mut s, &a, "test-app").await;
+    let dev = s.app("test-app").await.unwrap().releases[0].id.clone();
     let promoted = change(
         &mut s,
         Some(&a),
@@ -666,18 +720,19 @@ fn immutable_releases_keep_separate_channel_versions_and_latest_semver() {
         json!({"version":"2.0.0"}),
         Prepared::default(),
     )
+    .await
     .unwrap()
     .0;
     assert_eq!(promoted["channel"], "production");
     assert_eq!(promoted["promoted_from"], dev);
     let mut q = BTreeMap::from([("target".into(), "linux-x86_64".into())]);
     assert_eq!(
-        s.read("apps/test-app/resolve", &q, None).unwrap()["release"]["version"],
+        s.read("apps/test-app/resolve", &q, None).await.unwrap()["release"]["version"],
         "2.0.0"
     );
     q.insert("channel".into(), "development".into());
     assert_eq!(
-        s.read("apps/test-app/resolve", &q, None).unwrap()["release"]["version"],
+        s.read("apps/test-app/resolve", &q, None).await.unwrap()["release"]["version"],
         "1.0.0"
     );
     assert!(
@@ -690,17 +745,18 @@ fn immutable_releases_keep_separate_channel_versions_and_latest_semver() {
             json!({"version":"2.0.0"}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
 }
-#[test]
-fn exact_search_match_beats_rating_and_typo_search_works() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn exact_search_match_beats_rating_and_typo_search_works() {
+    let mut s = new_store().await;
     let a = who("alice");
-    create(&mut s, &a, "briefcase");
-    publish(&mut s, &a, "briefcase");
-    create(&mut s, &a, "briefcase-pro");
-    publish(&mut s, &a, "briefcase-pro");
+    create(&mut s, &a, "briefcase").await;
+    publish(&mut s, &a, "briefcase").await;
+    create(&mut s, &a, "briefcase-pro").await;
+    publish(&mut s, &a, "briefcase-pro").await;
     change(
         &mut s,
         Some(&a),
@@ -710,24 +766,24 @@ fn exact_search_match_beats_rating_and_typo_search_works() {
         json!({"rating":5}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     let q = BTreeMap::from([("q".into(), "briefcase".into())]);
     assert_eq!(
-        s.read("apps", &q, None).unwrap()["items"][0]["app_id"],
+        s.read("apps", &q, None).await.unwrap()["items"][0]["app_id"],
         "briefcase"
     );
     let typo = BTreeMap::from([("q".into(), "brifcase".into())]);
-    assert_eq!(s.read("apps", &typo, None).unwrap()["total"], 2);
+    assert_eq!(s.read("apps", &typo, None).await.unwrap()["total"], 2);
 }
-#[test]
-fn installs_are_idempotent_reviews_one_per_uuid_and_catalog_survives_restart() {
+#[tokio::test]
+async fn installs_are_idempotent_reviews_one_per_uuid_and_catalog_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("apps.sqlite");
     let a = who("alice");
-    let mut s = Store::open(&path).unwrap();
-    create(&mut s, &a, "test-app");
-    publish(&mut s, &a, "test-app");
-    let app = s.app("test-app").unwrap();
+    let mut s = open_store(dir.path()).await;
+    create(&mut s, &a, "test-app").await;
+    publish(&mut s, &a, "test-app").await;
+    let app = s.app("test-app").await.unwrap();
     let b = json!({"release_id":app.releases[0].id,"package_id":app.packages[0].id});
     change(
         &mut s,
@@ -738,6 +794,7 @@ fn installs_are_idempotent_reviews_one_per_uuid_and_catalog_survives_restart() {
         b.clone(),
         Prepared::default(),
     )
+    .await
     .unwrap();
     change(
         &mut s,
@@ -748,6 +805,7 @@ fn installs_are_idempotent_reviews_one_per_uuid_and_catalog_survives_restart() {
         b,
         Prepared::default(),
     )
+    .await
     .unwrap();
     for (r, k) in [(3, "review-one"), (5, "review-two")] {
         change(
@@ -759,23 +817,24 @@ fn installs_are_idempotent_reviews_one_per_uuid_and_catalog_survives_restart() {
             json!({"rating":r,"text":"Useful"}),
             Prepared::default(),
         )
+        .await
         .unwrap();
     }
     drop(s);
-    let s = Store::open(&path).unwrap();
-    let app = s.app("test-app").unwrap();
+    let s = open_store(dir.path()).await;
+    let app = s.app("test-app").await.unwrap();
     assert_eq!(app.installs, 1);
     assert_eq!(app.reviews.len(), 1);
     assert_eq!(app.rating(), Some(5.));
     assert!(app.history.iter().any(|h| h.kind == "app.installed"));
 }
-#[test]
-fn search_handles_typos_in_names_tags_and_description_without_rating_overriding_relevance() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn search_handles_typos_in_names_tags_and_description_without_rating_overriding_relevance() {
+    let mut s = new_store().await;
     let owner = who("owner");
     for id in ["name-app", "tag-app", "description-app", "private-app"] {
-        create(&mut s, &owner, id);
-        publish(&mut s, &owner, id);
+        create(&mut s, &owner, id).await;
+        publish(&mut s, &owner, id).await;
     }
     for (id, body) in [
         ("name-app", json!({"name":"Image Editor"})),
@@ -795,6 +854,7 @@ fn search_handles_typos_in_names_tags_and_description_without_rating_overriding_
             body,
             Prepared::default(),
         )
+        .await
         .unwrap();
     }
     change(
@@ -806,6 +866,7 @@ fn search_handles_typos_in_names_tags_and_description_without_rating_overriding_
         json!({"visibility":"private"}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     for (query, expected) in [
         ("image edtor", "name-app"),
@@ -814,6 +875,7 @@ fn search_handles_typos_in_names_tags_and_description_without_rating_overriding_
     ] {
         let results = s
             .read("apps", &BTreeMap::from([("q".into(), query.into())]), None)
+            .await
             .unwrap();
         assert_eq!(
             results["items"][0]["app_id"], expected,
@@ -822,13 +884,13 @@ fn search_handles_typos_in_names_tags_and_description_without_rating_overriding_
         assert_eq!(results["total"], 1);
     }
 }
-#[test]
-fn reviewer_can_remove_own_review_after_losing_private_access_without_reading_app() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn reviewer_can_remove_own_review_after_losing_private_access_without_reading_app() {
+    let mut s = new_store().await;
     let owner = who("owner");
     let mut reviewer = who("reviewer");
-    create(&mut s, &owner, "review-app");
-    publish(&mut s, &owner, "review-app");
+    create(&mut s, &owner, "review-app").await;
+    publish(&mut s, &owner, "review-app").await;
     change(
         &mut s,
         Some(&reviewer),
@@ -838,6 +900,7 @@ fn reviewer_can_remove_own_review_after_losing_private_access_without_reading_ap
         json!({"rating":4,"text":"My review"}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     change(
         &mut s,
@@ -848,9 +911,11 @@ fn reviewer_can_remove_own_review_after_losing_private_access_without_reading_ap
         json!({"visibility":"private"}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert_eq!(
         s.read("apps/review-app", &BTreeMap::new(), Some(&reviewer))
+            .await
             .unwrap_err()
             .status,
         404
@@ -865,6 +930,7 @@ fn reviewer_can_remove_own_review_after_losing_private_access_without_reading_ap
             json!({}),
             Prepared::default()
         )
+        .await
         .unwrap_err()
         .status,
         404
@@ -879,21 +945,23 @@ fn reviewer_can_remove_own_review_after_losing_private_access_without_reading_ap
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert_eq!(removed.0, json!({"status":"removed"}));
-    assert!(s.app("review-app").unwrap().reviews.is_empty());
+    assert!(s.app("review-app").await.unwrap().reviews.is_empty());
     assert_eq!(
         s.read("apps/review-app/reviews", &BTreeMap::new(), Some(&reviewer))
+            .await
             .unwrap_err()
             .status,
         404
     );
 }
-#[test]
-fn immutable_id_limits_and_readiness_cannot_be_bypassed() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn immutable_id_limits_and_readiness_cannot_be_bypassed() {
+    let mut s = new_store().await;
     let a = who("alice");
-    create(&mut s, &a, "test-app");
+    create(&mut s, &a, "test-app").await;
     assert!(
         change(
             &mut s,
@@ -904,6 +972,7 @@ fn immutable_id_limits_and_readiness_cannot_be_bypassed() {
             json!({"app_id":"hijack"}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     assert!(
@@ -916,16 +985,17 @@ fn immutable_id_limits_and_readiness_cannot_be_bypassed() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
-    assert!(!s.app("test-app").unwrap().published);
+    assert!(!s.app("test-app").await.unwrap().published);
     assert!(version_tuple("01.2.3").is_none());
     assert!(version_tuple("1.2.3-beta").is_none());
     assert_eq!(version_tuple("1.20.3"), Some((1, 20, 3)));
 }
-#[test]
-fn only_a_create_the_api_found_historical_may_use_a_short_id() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn only_a_create_the_api_found_historical_may_use_a_short_id() {
+    let mut s = new_store().await;
     let a = who("alice");
     let body = |id: &str| json!({"app_id":id,"name":"DM"});
     let prepared = |historical_app_id| Prepared {
@@ -943,6 +1013,7 @@ fn only_a_create_the_api_found_historical_may_use_a_short_id() {
         body("dm"),
         prepared(false),
     )
+    .await
     .unwrap_err();
     assert_eq!(error.status, 400);
     // The finding never makes an invalid ID valid.
@@ -956,10 +1027,11 @@ fn only_a_create_the_api_found_historical_may_use_a_short_id() {
             body(id),
             prepared(true),
         )
+        .await
         .unwrap_err();
         assert_eq!(error.status, 400, "{id}");
     }
-    assert!(s.catalog().unwrap().apps.is_empty());
+    assert!(s.catalog().await.unwrap().apps.is_empty());
     // With it, dm is created and its history says why.
     change(
         &mut s,
@@ -970,8 +1042,9 @@ fn only_a_create_the_api_found_historical_may_use_a_short_id() {
         body("dm"),
         prepared(true),
     )
+    .await
     .unwrap();
-    let dm = s.app("dm").unwrap();
+    let dm = s.app("dm").await.unwrap();
     assert_eq!(dm.history[0].kind, "app.created");
     assert_eq!(
         dm.history[0].data,
@@ -987,25 +1060,30 @@ fn only_a_create_the_api_found_historical_may_use_a_short_id() {
         body("ring"),
         prepared(true),
     )
+    .await
     .unwrap();
-    assert_eq!(s.app("ring").unwrap().history[0].data, json!({"name":"DM"}));
+    assert_eq!(
+        s.app("ring").await.unwrap().history[0].data,
+        json!({"name":"DM"})
+    );
 }
-#[test]
-fn one_time_secret_replay_expires_and_plaintext_is_removed_from_storage() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn one_time_secret_replay_expires_and_plaintext_is_removed_from_storage() {
+    let mut s = new_store().await;
     let a = who("alice");
-    create(&mut s, &a, "test-app");
-    s.connection
-        .execute(
-            "UPDATE idempotency SET created_at='2000-01-01T00:00:00Z'",
-            [],
-        )
-        .unwrap();
-    assert_eq!(s.expire_secret_replays().unwrap(), 1);
-    let raw: String = s
-        .connection
-        .query_row("SELECT response FROM idempotency", [], |r| r.get(0))
-        .unwrap();
+    create(&mut s, &a, "test-app").await;
+    run(
+        &s,
+        "UPDATE idempotency SET created_at='2000-01-01T00:00:00Z'",
+    )
+    .await;
+    assert_eq!(
+        Store::expire_secret_replays(&mut *s.db().await.unwrap())
+            .await
+            .unwrap(),
+        1
+    );
+    let raw: String = one(&s, "SELECT response FROM idempotency").await;
     assert!(!raw.contains("sa_app_test_secret"));
     let body = json!({"app_id":"test-app","name":"test-app","description":"A".repeat(200),"tagline":"A test app"});
     let e = change(
@@ -1017,10 +1095,12 @@ fn one_time_secret_replay_expires_and_plaintext_is_removed_from_storage() {
         body,
         Prepared::default(),
     )
+    .await
     .unwrap_err();
     assert_eq!(e.code, "secret_replay_expired");
     assert!(
         s.app("test-app")
+            .await
             .unwrap()
             .history
             .iter()
@@ -1028,11 +1108,11 @@ fn one_time_secret_replay_expires_and_plaintext_is_removed_from_storage() {
     );
 }
 
-#[test]
-fn platform_id_migration_keeps_release_history_and_refuses_collisions() {
-    let mut store = Store::memory().unwrap();
-    create(&mut store, &who("owner"), "fixture");
-    let mut catalog = store.catalog().unwrap();
+#[tokio::test]
+async fn platform_id_migration_keeps_release_history_and_refuses_collisions() {
+    let mut store = new_store().await;
+    create(&mut store, &who("owner"), "fixture").await;
+    let mut catalog = (*store.catalog().await.unwrap()).clone();
     let mut app = catalog.apps.remove("fixture").unwrap();
     app.app_id = "apps".into();
     app.name = "Silicon Apps".into();
@@ -1053,16 +1133,14 @@ fn platform_id_migration_keeps_release_history_and_refuses_collisions() {
     });
     let before = app.clone();
     catalog.apps.insert("apps".into(), app);
-    store.connection.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY,expires_at INTEGER); INSERT INTO sessions VALUES('browser',9999999999)").unwrap();
-    store
-        .connection
-        .execute(
-            "UPDATE catalog SET document=?1 WHERE id=1",
-            [serde_json::to_string(&catalog).unwrap()],
-        )
-        .unwrap();
-    assert!(store.migrate_silicon_apps_id().unwrap());
-    let after = store.app("silicon-apps").unwrap();
+    run(
+        &store,
+        "INSERT INTO sessions(id,access_token,expires_at) VALUES('browser','token',9999999999)",
+    )
+    .await;
+    put_catalog(&store, serde_json::to_string(&catalog).unwrap()).await;
+    assert!(store.migrate_silicon_apps_id().await.unwrap());
+    let after = store.app("silicon-apps").await.unwrap();
     assert_eq!(after.secret_hash, before.secret_hash);
     assert_eq!(after.admin_uuid, before.admin_uuid);
     assert_eq!(after.installs, 42);
@@ -1072,28 +1150,25 @@ fn platform_id_migration_keeps_release_history_and_refuses_collisions() {
         before.releases[0].package_ids
     );
     assert_eq!(after.history.len(), before.history.len() + 1);
-    assert!(store.app("apps").is_err());
-    assert!(!store.migrate_silicon_apps_id().unwrap());
-    let expires: i64 = store
-        .connection
-        .query_row("SELECT expires_at FROM sessions", [], |r| r.get(0))
-        .unwrap();
+    assert!(store.app("apps").await.is_err());
+    assert!(!store.migrate_silicon_apps_id().await.unwrap());
+    let expires: i64 = one(&store, "SELECT expires_at FROM sessions").await;
     assert_eq!(expires, 0);
-    let mut conflict = store.catalog().unwrap();
+    let mut conflict = (*store.catalog().await.unwrap()).clone();
     conflict.apps.insert("apps".into(), before);
     let raw = serde_json::to_string(&conflict).unwrap();
-    store
-        .connection
-        .execute("UPDATE catalog SET document=?1 WHERE id=1", [&raw])
-        .unwrap();
-    assert!(store.migrate_silicon_apps_id().is_err());
-    let unchanged: String = store
-        .connection
-        .query_row("SELECT document FROM catalog WHERE id=1", [], |r| r.get(0))
-        .unwrap();
+    put_catalog(&store, &raw).await;
+    assert!(store.migrate_silicon_apps_id().await.is_err());
+    let unchanged: String = one(&store, "SELECT document FROM catalog WHERE id=1").await;
     assert_eq!(raw, unchanged);
 }
-fn patch(s: &mut Store, w: &Identity, id: &str, key: &str, body: Value) -> Result<Value, String> {
+async fn patch(
+    s: &mut Store,
+    w: &Identity,
+    id: &str,
+    key: &str,
+    body: Value,
+) -> Result<Value, String> {
     change(
         s,
         Some(w),
@@ -1103,14 +1178,15 @@ fn patch(s: &mut Store, w: &Identity, id: &str, key: &str, body: Value) -> Resul
         body,
         Prepared::default(),
     )
+    .await
     .map(|(v, _)| v)
     .map_err(|e| e.message)
 }
-#[test]
-fn tagline_is_one_trimmed_plain_line_of_at_most_sixty_characters() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn tagline_is_one_trimmed_plain_line_of_at_most_sixty_characters() {
+    let mut s = new_store().await;
     let alice = who("alice");
-    create(&mut s, &alice, "card-app");
+    create(&mut s, &alice, "card-app").await;
     let app = patch(
         &mut s,
         &alice,
@@ -1118,6 +1194,7 @@ fn tagline_is_one_trimmed_plain_line_of_at_most_sixty_characters() {
         "tagline-trim",
         json!({"tagline":"  Calendars that sync themselves \u{a0}"}),
     )
+    .await
     .unwrap();
     assert_eq!(app["tagline"], "Calendars that sync themselves");
     let sixty = "é".repeat(TAGLINE_MAX_CHARS);
@@ -1128,6 +1205,7 @@ fn tagline_is_one_trimmed_plain_line_of_at_most_sixty_characters() {
         "tagline-60",
         json!({"tagline":sixty}),
     )
+    .await
     .unwrap();
     assert_eq!(
         app["tagline"], sixty,
@@ -1140,13 +1218,16 @@ fn tagline_is_one_trimmed_plain_line_of_at_most_sixty_characters() {
         "tagline-61",
         json!({"tagline":"x".repeat(TAGLINE_MAX_CHARS + 1)}),
     )
+    .await
     .unwrap_err();
     assert!(too_long.contains("60 characters"), "{too_long}");
     for (key, text) in [
         ("tagline-newline", "Two\nlines"),
         ("tagline-tab", "Tab\there"),
     ] {
-        let err = patch(&mut s, &alice, "card-app", key, json!({ "tagline": text })).unwrap_err();
+        let err = patch(&mut s, &alice, "card-app", key, json!({ "tagline": text }))
+            .await
+            .unwrap_err();
         assert!(err.contains("one line"), "{err}");
     }
     assert!(
@@ -1157,10 +1238,11 @@ fn tagline_is_one_trimmed_plain_line_of_at_most_sixty_characters() {
             "tagline-number",
             json!({"tagline":5})
         )
+        .await
         .is_err()
     );
     assert_eq!(
-        s.app("card-app").unwrap().tagline,
+        s.app("card-app").await.unwrap().tagline,
         sixty,
         "rejected edits change nothing"
     );
@@ -1176,15 +1258,16 @@ fn tagline_is_one_trimmed_plain_line_of_at_most_sixty_characters() {
             ..Default::default()
         },
     )
+    .await
     .unwrap()
     .0;
     assert_eq!(created["app"]["tagline"], "Set at creation");
 }
-#[test]
-fn a_new_app_needs_a_tagline_to_publish() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn a_new_app_needs_a_tagline_to_publish() {
+    let mut s = new_store().await;
     let alice = who("alice");
-    create(&mut s, &alice, "untagged");
+    create(&mut s, &alice, "untagged").await;
     patch(
         &mut s,
         &alice,
@@ -1192,9 +1275,11 @@ fn a_new_app_needs_a_tagline_to_publish() {
         "clear-tagline",
         json!({"tagline":"   ", "interface_api_documentation_url":"https://example.com/api"}),
     )
+    .await
     .unwrap();
     let readiness = s
         .read("apps/untagged/readiness", &BTreeMap::new(), Some(&alice))
+        .await
         .unwrap();
     assert!(
         readiness["errors"]
@@ -1204,10 +1289,10 @@ fn a_new_app_needs_a_tagline_to_publish() {
             .any(|e| e["field"] == "tagline"),
         "{readiness}"
     );
-    let packages: Vec<_> = REQUIRED_RELEASE_TARGETS
-        .into_iter()
-        .map(|target| package(&mut s, &alice, "untagged", target)["id"].clone())
-        .collect();
+    let mut packages = vec![];
+    for target in REQUIRED_RELEASE_TARGETS {
+        packages.push(package(&mut s, &alice, "untagged", target).await["id"].clone());
+    }
     change(
         &mut s,
         Some(&alice),
@@ -1217,6 +1302,7 @@ fn a_new_app_needs_a_tagline_to_publish() {
         json!({"version":"1.0.0","package_ids":packages}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     let refused = change(
         &mut s,
@@ -1227,13 +1313,14 @@ fn a_new_app_needs_a_tagline_to_publish() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap_err();
     assert_eq!(
         refused.details["errors"][0]["field"], "tagline",
         "{:?}",
         refused.details
     );
-    assert!(!s.app("untagged").unwrap().published);
+    assert!(!s.app("untagged").await.unwrap().published);
     patch(
         &mut s,
         &alice,
@@ -1241,6 +1328,7 @@ fn a_new_app_needs_a_tagline_to_publish() {
         "add-tagline",
         json!({"tagline":"Now with a tagline"}),
     )
+    .await
     .unwrap();
     change(
         &mut s,
@@ -1251,34 +1339,33 @@ fn a_new_app_needs_a_tagline_to_publish() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    assert!(s.app("untagged").unwrap().published);
+    assert!(s.app("untagged").await.unwrap().published);
 }
-#[test]
-fn apps_published_before_taglines_stay_published_and_editable_without_one() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn apps_published_before_taglines_stay_published_and_editable_without_one() {
+    let mut s = new_store().await;
     let alice = who("alice");
-    create(&mut s, &alice, "legacy");
-    publish(&mut s, &alice, "legacy");
+    create(&mut s, &alice, "legacy").await;
+    publish(&mut s, &alice, "legacy").await;
     // Catalog documents written before taglines existed have no `tagline` key at all.
-    s.connection
-        .execute(
-            "UPDATE catalog SET document=json_remove(document,'$.apps.legacy.tagline') WHERE id=1",
-            [],
-        )
-        .unwrap();
-    let raw: String = s
-        .connection
-        .query_row("SELECT document FROM catalog", [], |r| r.get(0))
-        .unwrap();
+    let mut old: Value = serde_json::from_str(&common::document(&s).await).unwrap();
+    old["apps"]["legacy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tagline");
+    put_catalog(&s, old.to_string()).await;
+    let raw = common::document(&s).await;
     assert!(!raw.contains("tagline"));
-    let legacy = s.app("legacy").unwrap();
+    let legacy = s.app("legacy").await.unwrap();
     assert!(legacy.published);
     assert_eq!(legacy.tagline, "");
-    let page = s.read("apps/legacy", &BTreeMap::new(), None).unwrap();
+    let page = s.read("apps/legacy", &BTreeMap::new(), None).await.unwrap();
     assert_eq!(page["tagline"], "", "readers always get the field");
     let readiness = s
         .read("apps/legacy/readiness", &BTreeMap::new(), Some(&alice))
+        .await
         .unwrap();
     assert_eq!(readiness["ready"], true, "{readiness}");
     let edited = patch(
@@ -1288,6 +1375,7 @@ fn apps_published_before_taglines_stay_published_and_editable_without_one() {
         "legacy-tags",
         json!({"tags":["calendar"]}),
     )
+    .await
     .unwrap();
     assert_eq!(edited["published"], true);
     change(
@@ -1299,6 +1387,7 @@ fn apps_published_before_taglines_stay_published_and_editable_without_one() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     let tagged = patch(
         &mut s,
@@ -1307,6 +1396,7 @@ fn apps_published_before_taglines_stay_published_and_editable_without_one() {
         "legacy-tagline",
         json!({"tagline":"Finally a card line"}),
     )
+    .await
     .unwrap();
     assert_eq!(tagged["tagline"], "Finally a card line");
     let cleared = patch(
@@ -1316,17 +1406,18 @@ fn apps_published_before_taglines_stay_published_and_editable_without_one() {
         "legacy-clear",
         json!({"tagline":""}),
     )
+    .await
     .unwrap();
     assert_eq!(cleared["tagline"], "");
     assert_eq!(cleared["published"], true);
 }
-#[test]
-fn search_matches_tagline_words() {
-    let mut s = Store::memory().unwrap();
+#[tokio::test]
+async fn search_matches_tagline_words() {
+    let mut s = new_store().await;
     let owner = who("owner");
     for id in ["tagline-app", "other-app"] {
-        create(&mut s, &owner, id);
-        publish(&mut s, &owner, id);
+        create(&mut s, &owner, id).await;
+        publish(&mut s, &owner, id).await;
     }
     patch(
         &mut s,
@@ -1335,6 +1426,7 @@ fn search_matches_tagline_words() {
         "tagline-search",
         json!({"tagline":"Spreadsheets everyone can edit"}),
     )
+    .await
     .unwrap();
     let results = s
         .read(
@@ -1342,18 +1434,19 @@ fn search_matches_tagline_words() {
             &BTreeMap::from([("q".into(), "spreadsheets".into())]),
             None,
         )
+        .await
         .unwrap();
     assert_eq!(results["total"], 1, "{results}");
     assert_eq!(results["items"][0]["app_id"], "tagline-app");
 }
 
-#[test]
-fn deletion_hides_distribution_reserves_id_and_rechecks_receipts() {
-    let mut store = Store::memory().unwrap();
+#[tokio::test]
+async fn deletion_hides_distribution_reserves_id_and_rechecks_receipts() {
+    let mut store = new_store().await;
     let owner = who("owner");
     let stranger = who("other");
-    create(&mut store, &owner, "delete-me");
-    publish(&mut store, &owner, "delete-me");
+    create(&mut store, &owner, "delete-me").await;
+    publish(&mut store, &owner, "delete-me").await;
     let path = "apps/delete-me";
     assert!(
         change(
@@ -1365,6 +1458,7 @@ fn deletion_hides_distribution_reserves_id_and_rechecks_receipts() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     let deleted = change(
@@ -1376,15 +1470,17 @@ fn deletion_hides_distribution_reserves_id_and_rechecks_receipts() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap()
     .0;
     assert!(deleted["deleted_at"].is_string());
     assert!(deleted["restore_until"].is_string());
-    assert!(!store.app("delete-me").unwrap().visible(Some(&owner)));
-    assert!(store.read(path, &BTreeMap::new(), None).is_err());
+    assert!(!store.app("delete-me").await.unwrap().visible(Some(&owner)));
+    assert!(store.read(path, &BTreeMap::new(), None).await.is_err());
     assert!(
         store
             .read("apps/delete-me/packages", &BTreeMap::new(), Some(&owner))
+            .await
             .is_err()
     );
     assert!(
@@ -1397,14 +1493,18 @@ fn deletion_hides_distribution_reserves_id_and_rechecks_receipts() {
             json!({"name":"Gone"}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
-    assert!(change(&mut store,Some(&owner),"POST","apps","create-delete-me",json!({"app_id":"delete-me","name":"delete-me","description":"A".repeat(200),"tagline":"A test app"}),Prepared::default()).is_err());
+    assert!(change(&mut store,Some(&owner),"POST","apps","create-delete-me",json!({"app_id":"delete-me","name":"delete-me","description":"A".repeat(200),"tagline":"A test app"}),Prepared::default()).await.is_err());
     let q = BTreeMap::from([
         ("mine".into(), "true".into()),
         ("deleted".into(), "true".into()),
     ]);
-    assert_eq!(store.read("apps", &q, Some(&owner)).unwrap()["total"], 1);
+    assert_eq!(
+        store.read("apps", &q, Some(&owner)).await.unwrap()["total"],
+        1
+    );
     assert!(
         change(
             &mut store,
@@ -1415,6 +1515,7 @@ fn deletion_hides_distribution_reserves_id_and_rechecks_receipts() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     change(
@@ -1426,12 +1527,13 @@ fn deletion_hides_distribution_reserves_id_and_rechecks_receipts() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    assert!(store.app("delete-me").unwrap().visible(None));
+    assert!(store.app("delete-me").await.unwrap().visible(None));
 }
 
-#[test]
-fn organization_drafts_live_permissions_audience_and_departure() {
+#[tokio::test]
+async fn organization_drafts_live_permissions_audience_and_departure() {
     use silicon_publishing_policy::{Context, OrganizationContext, Permission, ResourceKind};
     use std::collections::BTreeSet;
     let org = |id: &str, admin: bool, permissions: Vec<Permission>| {
@@ -1455,10 +1557,10 @@ fn organization_drafts_live_permissions_audience_and_departure() {
     let manager = org("manager", true, vec![]);
     let member = org("member", false, vec![]);
     let outsider = who("outsider");
-    let mut store = Store::memory().unwrap();
-    let created=change(&mut store,Some(&creator),"POST","apps","org-create",json!({"app_id":"org-app","name":"Org app","description":"A".repeat(200),"tagline":"For the studio","organization_id":"studio"}),Prepared{secret:Some("secret".into()),..Default::default()}).unwrap();
+    let mut store = new_store().await;
+    let created=change(&mut store,Some(&creator),"POST","apps","org-create",json!({"app_id":"org-app","name":"Org app","description":"A".repeat(200),"tagline":"For the studio","organization_id":"studio"}),Prepared{secret:Some("secret".into()),..Default::default()}).await.unwrap();
     assert!(created.0.get("app_secret").is_none());
-    let draft = store.app("org-app").unwrap();
+    let draft = store.app("org-app").await.unwrap();
     assert_eq!(draft.visibility, "private");
     assert!(draft.is_author(Some(&creator)));
     assert!(!draft.is_admin(Some(&creator)));
@@ -1473,6 +1575,7 @@ fn organization_drafts_live_permissions_audience_and_departure() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     assert!(
@@ -1485,16 +1588,23 @@ fn organization_drafts_live_permissions_audience_and_departure() {
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
-    publish(&mut store, &manager, "org-app");
-    assert!(store.app("org-app").unwrap().visible(Some(&member)));
-    assert!(!store.app("org-app").unwrap().visible(Some(&outsider)));
-    change(&mut store,Some(&manager),"PUT","apps/org-app/organization-access","restrict",json!({"grants":[],"audience":{"mode":"organization","include":[],"exclude":[{"type":"account","id":"member"}]}}),Prepared::default()).unwrap();
-    assert!(!store.app("org-app").unwrap().visible(Some(&member)));
+    publish(&mut store, &manager, "org-app").await;
+    assert!(store.app("org-app").await.unwrap().visible(Some(&member)));
+    assert!(!store.app("org-app").await.unwrap().visible(Some(&outsider)));
+    change(&mut store,Some(&manager),"PUT","apps/org-app/organization-access","restrict",json!({"grants":[],"audience":{"mode":"organization","include":[],"exclude":[{"type":"account","id":"member"}]}}),Prepared::default()).await.unwrap();
+    assert!(!store.app("org-app").await.unwrap().visible(Some(&member)));
     creator.publishing.organizations.clear();
-    assert!(!store.app("org-app").unwrap().is_author(Some(&creator)));
-    assert!(change(&mut store,Some(&creator),"POST","apps","org-create",json!({"app_id":"org-app","name":"Org app","description":"A".repeat(200),"tagline":"For the studio","organization_id":"studio"}),Prepared::default()).is_err());
+    assert!(
+        !store
+            .app("org-app")
+            .await
+            .unwrap()
+            .is_author(Some(&creator))
+    );
+    assert!(change(&mut store,Some(&creator),"POST","apps","org-create",json!({"app_id":"org-app","name":"Org app","description":"A".repeat(200),"tagline":"For the studio","organization_id":"studio"}),Prepared::default()).await.is_err());
     change(
         &mut store,
         Some(&manager),
@@ -1504,15 +1614,21 @@ fn organization_drafts_live_permissions_audience_and_departure() {
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert_eq!(
-        store.app("org-app").unwrap().organization_id.as_deref(),
+        store
+            .app("org-app")
+            .await
+            .unwrap()
+            .organization_id
+            .as_deref(),
         Some("studio")
     );
 }
 
-#[test]
-fn organization_invitation_grants_live_author_access_without_transferring_ownership() {
+#[tokio::test]
+async fn organization_invitation_grants_live_author_access_without_transferring_ownership() {
     use silicon_publishing_policy::{Permission, ResourceKind};
     let host = who("host");
     let mut manager = who("org-manager");
@@ -1527,8 +1643,8 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
             "org_id":"guest","name":"Guest","admin":false,"permissions":{"apps":["edit"]}
         }]}))
         .unwrap();
-    let mut store = Store::memory().unwrap();
-    create(&mut store, &host, "invite-project");
+    let mut store = new_store().await;
+    create(&mut store, &host, "invite-project").await;
     let path = "apps/invite-project/invites";
     let target = json!({"to":"org:guest"});
     let destination = || Prepared {
@@ -1545,6 +1661,7 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
             target.clone(),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     let invitation = change(
@@ -1556,6 +1673,7 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
         target.clone(),
         destination(),
     )
+    .await
     .unwrap()
     .0;
     assert!(
@@ -1568,18 +1686,21 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
             target,
             destination()
         )
+        .await
         .is_err()
     );
     let id = invitation["id"].as_str().unwrap();
     let accept = format!("invites/{id}/accept");
-    let inbox = |db: &Store, user: &Identity| {
-        db.read("invites", &BTreeMap::new(), Some(user)).unwrap()["items"]
+    let inbox = async |db: &Store, user: &Identity| {
+        db.read("invites", &BTreeMap::new(), Some(user))
+            .await
+            .unwrap()["items"]
             .as_array()
             .unwrap()
             .len()
     };
-    assert_eq!(inbox(&store, &manager), 1);
-    assert_eq!(inbox(&store, &contributor), 0);
+    assert_eq!(inbox(&store, &manager).await, 1);
+    assert_eq!(inbox(&store, &contributor).await, 0);
     assert!(
         change(
             &mut store,
@@ -1590,6 +1711,7 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     change(
@@ -1601,8 +1723,9 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
-    let app = store.app("invite-project").unwrap();
+    let app = store.app("invite-project").await.unwrap();
     assert_eq!(app.author_organizations, ["guest"]);
     assert_eq!(app.authors.len(), 1);
     assert_eq!(app.admin_uuid, host.uuid);
@@ -1623,6 +1746,7 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
                 ..Default::default()
             },
         )
+        .await
         .unwrap_err()
         .status,
         403
@@ -1637,6 +1761,7 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     manager.publishing.organizations[0]
@@ -1652,6 +1777,7 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
             json!({}),
             Prepared::default()
         )
+        .await
         .is_err()
     );
     assert!(!app.visible(Some(&manager)));
@@ -1664,10 +1790,12 @@ fn organization_invitation_grants_live_author_access_without_transferring_owners
         json!({}),
         Prepared::default(),
     )
+    .await
     .unwrap();
     assert!(
         !store
             .app("invite-project")
+            .await
             .unwrap()
             .is_author(Some(&contributor))
     );

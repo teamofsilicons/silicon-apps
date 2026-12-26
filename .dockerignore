@@ -1,0 +1,16 @@
+# Nothing goes in unless it is named here, so sign-ins and old data can never end up in an image.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!migrations
+!scripts/install.sh
+!scripts/install.ps1
+!vendor
+**/.git
+**/.env*
+**/.data
+**/target
+**/node_modules
+**/*.sqlite*
+**/*.db*

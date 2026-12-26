@@ -1,0 +1,37 @@
+name: Check the pod
+
+# Compiles, tests the new storage and the move, builds the images and runs all backend tests.
+# Nothing is uploaded and no secret is used.
+on:
+  push:
+    branches: [next/pods]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-pods-move
+  cancel-in-progress: true
+
+jobs:
+  pod:
+    name: Two copies on ARM Linux
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.98.0"
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo check -p silicon-apps-storage -p silicon-apps-move-data -p silicon-apps-server --all-targets --locked
+      - run: scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data -p silicon-apps-server --locked
+      - run: docker build -t silicon-apps-move-data --target move-data .
+      - run: docker build -t silicon-apps .
+      - run: bash deploy/pods/test.sh silicon-apps

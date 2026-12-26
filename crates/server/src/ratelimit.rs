@@ -6,16 +6,17 @@
 //! another host proves itself with the key it shares with this service, and
 //! then names the visitor it is asking for, or none for its own reads.
 
-use crate::error::ApiError;
+use crate::{error::ApiError, store::hash};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use std::{
-    collections::HashMap,
+    collections::BTreeSet,
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::Instant,
 };
+use uuid::Uuid;
 
 pub const WINDOW_SECONDS: u64 = 60;
 /// Sent only by the store website's own server.
@@ -91,10 +92,6 @@ impl From<Option<String>> for ClientKey {
     }
 }
 
-struct Bucket {
-    tokens: f64,
-    updated: Instant,
-}
 pub struct Decision {
     pub allowed: bool,
     pub limit: u32,
@@ -122,25 +119,37 @@ impl Decision {
     }
 }
 
+/// Everything is counted in the database, so all copies count together. Clients
+/// are saved only as a SHA-256.
 pub struct Limiter {
     pub reads_per_minute: u32,
     pub writes_per_minute: u32,
     pub max_streams: u32,
-    buckets: Mutex<HashMap<(String, &'static str), Bucket>>,
-    streams: OpenStreams,
+    pool: PgPool,
+    /// The streams this copy has open, as their rows in `open_streams`.
+    open: OpenStreams,
 }
+/// A stream that was not renewed for this long belonged to a copy that is gone.
+const STREAM_FORGOTTEN_SECONDS: i32 = 60;
+
 impl Limiter {
-    pub fn new(reads_per_minute: u32, writes_per_minute: u32, max_streams: u32) -> Self {
+    pub fn new(
+        pool: PgPool,
+        reads_per_minute: u32,
+        writes_per_minute: u32,
+        max_streams: u32,
+    ) -> Self {
         Self {
             reads_per_minute,
             writes_per_minute,
             max_streams,
-            buckets: Mutex::new(HashMap::new()),
-            streams: Arc::new(Mutex::new(HashMap::new())),
+            pool,
+            open: Default::default(),
         }
     }
-    /// Take one request from the client's bucket. `None` means not limited.
-    pub fn check(&self, key: &ClientKey, write: bool) -> Option<Decision> {
+    /// Take a request from the client's bucket. A request that answers for many
+    /// things at once costs as many. `None` means not limited.
+    pub async fn check(&self, key: &ClientKey, write: bool, cost: u32) -> Option<Decision> {
         let key = key.0.as_ref()?;
         let (scope, limit) = if write {
             ("write", self.writes_per_minute)
@@ -150,47 +159,110 @@ impl Limiter {
         if limit == 0 {
             return None;
         }
-        let rate = limit as f64 / WINDOW_SECONDS as f64;
-        let now = Instant::now();
-        let mut buckets = self.buckets.lock().unwrap();
-        if buckets.len() > 50_000 {
-            buckets.retain(|_, b| now.duration_since(b.updated).as_secs() < WINDOW_SECONDS);
+        match self.take(&hash(key.as_bytes()), scope, limit, cost).await {
+            Ok(decision) => Some(decision),
+            // Without its database the server can do nothing worth limiting,
+            // and what needs no database, such as the installer, still answers.
+            Err(error) => {
+                crate::log::error(
+                    "request limits are not counted",
+                    json!({"error":crate::log::database(&error)}),
+                );
+                None
+            }
         }
-        let bucket = buckets.entry((key.clone(), scope)).or_insert(Bucket {
-            tokens: limit as f64,
-            updated: now,
-        });
-        bucket.tokens = (bucket.tokens + now.duration_since(bucket.updated).as_secs_f64() * rate)
-            .min(limit as f64);
-        bucket.updated = now;
-        let allowed = bucket.tokens >= 1.0;
-        if allowed {
-            bucket.tokens -= 1.0;
-        }
-        Some(Decision {
+    }
+    async fn take(
+        &self,
+        client: &str,
+        scope: &'static str,
+        limit: u32,
+        cost: u32,
+    ) -> sqlx::Result<Decision> {
+        let size = f64::from(limit);
+        // Never more than a full bucket, or it could not be paid at all.
+        let cost = f64::from(cost).min(size);
+        let rate = size / WINDOW_SECONDS as f64;
+        // The bucket fills up while time passes; a full one needs no row. The
+        // row changes only when a whole request is left in it, so an answer
+        // without a row means: too many.
+        let left: Option<f64> = sqlx::query_scalar(
+            "INSERT INTO rate_limits AS b (client,scope,tokens,updated_at) VALUES ($1,$2,$3-$5,clock_timestamp())
+             ON CONFLICT (client,scope) DO UPDATE SET
+               tokens=LEAST($3,b.tokens+GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-b.updated_at)::float8)*$4)-$5,
+               updated_at=GREATEST(b.updated_at,clock_timestamp())
+             WHERE LEAST($3,b.tokens+GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-b.updated_at)::float8)*$4)>=$5
+             RETURNING tokens",
+        )
+        .bind(client)
+        .bind(scope)
+        .bind(size)
+        .bind(rate)
+        .bind(cost)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (allowed, tokens) = match left {
+            Some(tokens) => (true, tokens),
+            None => {
+                let tokens: Option<f64> = sqlx::query_scalar(
+                    "SELECT LEAST($3,tokens+GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-updated_at)::float8)*$4) FROM rate_limits WHERE client=$1 AND scope=$2",
+                )
+                .bind(client)
+                .bind(scope)
+                .bind(size)
+                .bind(rate)
+                .fetch_optional(&self.pool)
+                .await?;
+                (false, tokens.unwrap_or(0.0).min(cost))
+            }
+        };
+        Ok(Decision {
             allowed,
             limit,
-            remaining: bucket.tokens.floor().max(0.0) as u32,
-            reset_seconds: ((limit as f64 - bucket.tokens) / rate).ceil().max(0.0) as u64,
+            remaining: if allowed {
+                tokens.floor().max(0.0) as u32
+            } else {
+                0
+            },
+            reset_seconds: ((size - tokens) / rate).ceil().max(0.0) as u64,
             retry_after: if allowed {
                 0
             } else {
-                ((1.0 - bucket.tokens) / rate).ceil().max(1.0) as u64
+                ((cost - tokens) / rate).ceil().max(1.0) as u64
             },
             scope,
         })
     }
     /// Count an open event stream for the client until the guard drops.
-    pub fn open_stream(&self, key: &ClientKey) -> Result<StreamGuard, ApiError> {
-        let Some(key) = key.0.clone() else {
+    pub async fn open_stream(&self, key: &ClientKey) -> Result<StreamGuard, ApiError> {
+        let Some(key) = &key.0 else {
             return Ok(StreamGuard(None));
         };
         if self.max_streams == 0 {
             return Ok(StreamGuard(None));
         }
-        let mut streams = self.streams.lock().unwrap();
-        let open = streams.entry(key.clone()).or_insert(0);
-        if *open >= self.max_streams {
+        let client = hash(key.as_bytes());
+        let id = Uuid::new_v4();
+        let mut tx = self.pool.begin().await?;
+        // One client opens one stream at a time, or two could take the last place.
+        sqlx::query("SELECT pg_advisory_xact_lock($1,hashtext($2))")
+            .bind(OPEN_STREAM_LOCKS)
+            .bind(&client)
+            .execute(&mut *tx)
+            .await?;
+        let opened = sqlx::query(
+            "INSERT INTO open_streams(id,client,renewed_at) SELECT $1,$2,now()
+             WHERE (SELECT COUNT(*) FROM open_streams WHERE client=$2 AND renewed_at>now()-make_interval(secs=>$3))<$4",
+        )
+        .bind(id)
+        .bind(&client)
+        .bind(f64::from(STREAM_FORGOTTEN_SECONDS))
+        .bind(i64::from(self.max_streams))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        if opened == 0 {
             let mut error = ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_streams",
@@ -203,23 +275,61 @@ impl Limiter {
             error.details = json!({"limit":self.max_streams,"retry_after_seconds":5});
             return Err(error);
         }
-        *open += 1;
-        Ok(StreamGuard(Some((self.streams.clone(), key))))
+        self.open.lock().unwrap().insert(id);
+        Ok(StreamGuard(Some((
+            self.open.clone(),
+            self.pool.clone(),
+            id,
+        ))))
     }
-}
-
-type OpenStreams = Arc<Mutex<HashMap<String, u32>>>;
-pub struct StreamGuard(Option<(OpenStreams, String)>);
-impl Drop for StreamGuard {
-    fn drop(&mut self) {
-        if let Some((streams, key)) = self.0.take() {
-            let mut streams = streams.lock().unwrap();
-            if let Some(open) = streams.get_mut(&key) {
-                *open = open.saturating_sub(1);
-                if *open == 0 {
-                    streams.remove(&key);
+    /// Keep the rows of this copy's open streams alive, and remove rows that
+    /// no longer mean anything. Runs as long as the server does.
+    pub fn upkeep(&self) -> impl Future<Output = ()> + Send + 'static {
+        let (pool, open) = (self.pool.clone(), self.open.clone());
+        async move {
+            let mut turn = 0u32;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                let ids: Vec<Uuid> = open.lock().unwrap().iter().copied().collect();
+                if !ids.is_empty() {
+                    let _ =
+                        sqlx::query("UPDATE open_streams SET renewed_at=now() WHERE id=ANY($1)")
+                            .bind(ids)
+                            .execute(&pool)
+                            .await;
+                }
+                turn = turn.wrapping_add(1);
+                if turn % 6 == 0 {
+                    // A bucket nobody used for two minutes is full again.
+                    for old in [
+                        "DELETE FROM open_streams WHERE renewed_at<now()-interval '2 minutes'",
+                        "DELETE FROM rate_limits WHERE updated_at<now()-interval '2 minutes'",
+                    ] {
+                        let _ = sqlx::query(old).execute(&pool).await;
+                    }
                 }
             }
+        }
+    }
+}
+/// First half of the advisory locks taken while a stream opens.
+const OPEN_STREAM_LOCKS: i32 = 0x5349_4150;
+
+type OpenStreams = Arc<Mutex<BTreeSet<Uuid>>>;
+pub struct StreamGuard(Option<(OpenStreams, PgPool, Uuid)>);
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let Some((open, pool, id)) = self.0.take() else {
+            return;
+        };
+        open.lock().unwrap().remove(&id);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = sqlx::query("DELETE FROM open_streams WHERE id=$1")
+                    .bind(id)
+                    .execute(&pool)
+                    .await;
+            });
         }
     }
 }

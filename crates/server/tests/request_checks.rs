@@ -10,7 +10,7 @@ use common::*;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, Shared, router};
+use silicon_apps_server::{Shared, router};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -62,7 +62,7 @@ async fn post(
     (status, body["error"]["code"].clone(), read)
 }
 async fn alices_app(dir: &std::path::Path) -> (Shared, Router) {
-    let state = AppState::new(config(dir)).unwrap();
+    let state = open_state(config(dir)).await;
     let app = router(state.clone());
     let (status, body) = call(
         &app,
@@ -124,19 +124,15 @@ async fn authors_can_still_upload_and_lose_access_during_an_upload() {
     assert_eq!(response.status(), 200);
 
     // The app leaves Alice's hands after her upload was let in and before it ends.
-    let store = state.clone();
-    let body = Body::from_stream(futures_util::stream::iter([()]).map(move |()| {
-        let store = store.store.lock().unwrap();
-        let mut catalog = store.catalog().unwrap();
-        catalog.apps.get_mut("test-app").unwrap().authors[0].uuid = "carol".into();
-        store
-            .connection
-            .execute(
-                "UPDATE catalog SET document=?1 WHERE id=1",
-                [serde_json::to_string(&catalog).unwrap()],
-            )
-            .unwrap();
-        Ok::<_, std::io::Error>(png.clone())
+    let copy = state.clone();
+    let body = Body::from_stream(futures_util::stream::iter([()]).then(move |()| {
+        let (state, png) = (copy.clone(), png.clone());
+        async move {
+            let mut catalog = (*state.store.catalog().await.unwrap()).clone();
+            catalog.apps.get_mut("test-app").unwrap().authors[0].uuid = "carol".into();
+            put_catalog(&state.store, serde_json::to_string(&catalog).unwrap()).await;
+            Ok::<_, std::io::Error>(png)
+        }
     }));
     let response = app.oneshot(upload(body, "media-too-late")).await.unwrap();
     assert_eq!(response.status(), 403);

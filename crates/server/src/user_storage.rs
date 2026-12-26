@@ -12,10 +12,10 @@ use axum::{
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
-use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use silicon_accounts_client::{ProofKind, ValidProof};
+use sqlx::{Connection, PgConnection};
 use std::collections::BTreeMap;
 
 const MAX_BYTES: usize = 1024 * 1024;
@@ -84,20 +84,22 @@ pub fn extend_schema(old: Option<&Schema>, next: &Schema) -> Result<()> {
     Ok(())
 }
 
-pub fn check_existing_records(
-    connection: &rusqlite::Connection,
+pub async fn check_existing_records(
+    conn: &mut PgConnection,
     app: &str,
     schema: &Schema,
 ) -> Result<()> {
-    let mut statement =
-        connection.prepare("SELECT values_json FROM app_user_storage WHERE app_id=?1")?;
-    let rows = statement.query_map([app], |r| r.get::<_, String>(0))?;
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT values_json FROM app_user_storage WHERE app_id=$1")
+            .bind(app)
+            .fetch_all(conn)
+            .await?;
     for row in rows {
         let mut values: Map<String, Value> = schema
             .iter()
             .map(|(k, f)| (k.clone(), f.default.clone()))
             .collect();
-        let saved: Map<String, Value> = serde_json::from_str(&row?)
+        let saved: Map<String, Value> = serde_json::from_str(&row)
             .map_err(|_| ApiError::unavailable("Stored user settings could not be read."))?;
         values.extend(saved);
         if serde_json::to_vec(&values).unwrap().len() > MAX_BYTES {
@@ -182,7 +184,7 @@ async fn authorize(
         {
             return Err(denied());
         }
-        if s.store.lock().unwrap().account_uuid_retired(user)? {
+        if s.store.account_uuid_retired(user).await? {
             return Err(denied());
         }
         if write {
@@ -226,7 +228,7 @@ pub async fn handle(
     let actor = authorize(s, headers, app, user, write).await?;
     // The proof binds this record to its user; private organization storage also
     // requires that user's current organization audience/management access.
-    let snapshot = s.store.lock().unwrap().app(app)?;
+    let snapshot = s.store.app(app).await?;
     if snapshot.deleted_at.is_some() {
         return Err(ApiError::missing());
     }
@@ -251,9 +253,15 @@ pub async fn handle(
     } else {
         None
     };
-    let _gate = s.mutation_gate.lock().await;
-    let mut store = s.store.lock().unwrap();
-    let app_record = store.app(app)?;
+    let (mut gate, mut free);
+    let conn: &mut PgConnection = if write {
+        gate = s.store.gate().await?;
+        &mut gate
+    } else {
+        free = s.store.db().await?;
+        &mut free
+    };
+    let app_record = s.store.app_on(conn, app).await?;
     if app_record.deleted_at.is_some() {
         return Err(ApiError::missing());
     }
@@ -288,12 +296,14 @@ pub async fn handle(
             "An app author can define an optional storage schema.",
         )
     })?;
-    let tx = store
-        .connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let row: Option<(String, i64, String)> = tx.query_row(
-        "SELECT values_json,revision,updated_at FROM app_user_storage WHERE app_id=?1 AND user_uuid=?2",
-        params![app, user], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+    let mut tx = conn.begin().await?;
+    let row: Option<(String, i64, String)> = sqlx::query_as(
+        "SELECT values_json,revision,updated_at FROM app_user_storage WHERE app_id=$1 AND user_uuid=$2",
+    )
+    .bind(app)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
     let mut values: Map<String, Value> = schema
         .iter()
         .map(|(k, f)| (k.clone(), f.default.clone()))
@@ -310,13 +320,13 @@ pub async fn handle(
     let response = if write {
         let key = crate::idempotency_key(headers)?;
         let fingerprint = hash(format!("{method}:{reset}:{}", hash(raw)).as_bytes());
-        let replay: Option<(String, String)> = tx
-            .query_row(
-                "SELECT fingerprint,response FROM app_storage_replays WHERE actor=?1 AND key=?2",
-                params![actor, key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let replay: Option<(String, String)> = sqlx::query_as(
+            "SELECT fingerprint,response FROM app_storage_replays WHERE actor=$1 AND key=$2",
+        )
+        .bind(&actor)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await?;
         if let Some((previous, response)) = replay {
             if previous != fingerprint {
                 return Err(ApiError::conflict(
@@ -367,16 +377,29 @@ pub async fn handle(
             }
             revision += 1;
             updated_at = Some(now());
-            tx.execute("INSERT INTO app_user_storage(app_id,user_uuid,values_json,revision,updated_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(app_id,user_uuid) DO UPDATE SET values_json=excluded.values_json,revision=excluded.revision,updated_at=excluded.updated_at",
-                params![app,user,serialized,revision,updated_at])?;
+            sqlx::query("INSERT INTO app_user_storage(app_id,user_uuid,values_json,revision,updated_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(app_id,user_uuid) DO UPDATE SET values_json=excluded.values_json,revision=excluded.revision,updated_at=excluded.updated_at")
+                .bind(app)
+                .bind(user)
+                .bind(serialized)
+                .bind(revision)
+                .bind(&updated_at)
+                .execute(&mut *tx)
+                .await?;
             let result = json!({"app_id":app,"user_uuid":user,"values":values,"revision":revision,"updated_at":updated_at});
-            tx.execute("INSERT INTO app_storage_replays(actor,key,fingerprint,response,created_at) VALUES(?1,?2,?3,?4,?5)", params![actor,key,fingerprint,result.to_string(),now()])?;
+            sqlx::query("INSERT INTO app_storage_replays(actor,key,fingerprint,response,created_at) VALUES($1,$2,$3,$4,$5)")
+                .bind(&actor)
+                .bind(key)
+                .bind(fingerprint)
+                .bind(result.to_string())
+                .bind(now())
+                .execute(&mut *tx)
+                .await?;
             result
         }
     } else {
         json!({"app_id":app,"user_uuid":user,"values":values,"revision":revision,"updated_at":updated_at})
     };
-    tx.commit()?;
+    tx.commit().await?;
     let mut response = Json(response).into_response();
     if replayed {
         response
