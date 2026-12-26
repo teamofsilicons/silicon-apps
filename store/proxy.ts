@@ -15,8 +15,11 @@
  *   (X-Apps-Telemetry: off).
  * - The four things a page needs from the API in the browser itself come through here, because they use the sign-in
  *   cookie, which belongs to this address: app pictures and videos, live events, and the start and end of signing in.
- *   The backend is told which visitor each request is for (lib/visitor.ts). This address is no API: every other /v1
- *   and /api path is a 404 that names the backend.
+ *   The backend is told which visitor each request is for (lib/visitor.ts).
+ * - Installed programs know only this address and update themselves through it: every other /v1 path, /openapi.json and
+ *   the files under /.well-known (the signing keys) are passed on to the backend, and its answer comes back as it is.
+ *   They sign in with a token, so the browser's cookie never goes along: no other site can act for a signed-in visitor.
+ *   Every other /api path is a 404 that names the backend.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { appsBackendUrl, appsUrl, developersUrl, OLD_DEVELOPERS_HOST } from "./lib/endpoints";
@@ -25,6 +28,8 @@ import { PAGES_KEY_HEADER, VISITOR_HEADER, visitorHeaders } from "./lib/visitor"
 const isDev = process.env.NODE_ENV === "development";
 /** What browsers read from the API through this site. /v1/auth/callback is the return address Silicon Accounts knows. */
 const BROWSER_PATH = /^(?:\/api(\/v1\/(?:events\/stream|auth\/login|apps\/[^/]+\/media\/[^/]+))|(\/v1\/auth\/callback))$/;
+/** What installed programs call at this address. /.well-known/security.txt is this site's own page. */
+const PROGRAM_PATH = /^\/(?:v1(?:\/|$)|openapi\.json$|\.well-known\/(?!security\.txt$))/;
 
 function contentSecurityPolicy(nonce: string): string {
   return [
@@ -133,7 +138,13 @@ export async function proxy(request: NextRequest) {
     for (const [name, value] of Object.entries(visitorHeaders(request.headers))) headers.set(name, value);
     return NextResponse.rewrite(new URL(`${appsBackendUrl()}${browserPath[1] ?? browserPath[2]}${search}`), { request: { headers } });
   }
-  if (/^\/(v1|api)(\/|$)/.test(pathname)) {
+  if (PROGRAM_PATH.test(pathname)) {
+    const headers = new Headers(request.headers);
+    for (const name of [PAGES_KEY_HEADER, VISITOR_HEADER, "Cookie"]) headers.delete(name);
+    for (const [name, value] of Object.entries(visitorHeaders(request.headers))) headers.set(name, value);
+    return NextResponse.rewrite(new URL(`${appsBackendUrl()}${pathname}${search}`), { request: { headers } });
+  }
+  if (/^\/api(\/|$)/.test(pathname)) {
     return NextResponse.json({ error: { code: "not_found", message: `The Silicon Apps API is at ${appsBackendUrl()}.`, hint: "Update silicon-apps, or call that address." } }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
@@ -172,6 +183,8 @@ export const config = {
     },
     // Always, a browser's prefetch included.
     "/v1/:path*",
+    "/.well-known/:path*",
+    "/openapi.json",
     "/api/:path*",
   ],
 };

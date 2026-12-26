@@ -1,6 +1,6 @@
 /**
  * The store and its backend at two addresses: the store serves the installers itself, keeps sign-in on its own
- * address, reads for the browser only what a page needs there, and is no API.
+ * address, reads for the browser only what a page needs there, and passes installed programs on to the backend.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,21 +25,26 @@ test("sign-in opens the page Accounts names and returns to the store's address",
   expect(response.headers()["set-cookie"]).toMatch(/^apps_oauth_state_[^;]+; Path=\/v1\/auth; HttpOnly; SameSite=Lax/);
 });
 
-test("the store is no API: other calls get a 404 that names the backend, whoever signs them", async ({ request }) => {
-  const calls = [
-    ["GET", "/v1"], ["GET", "/v1/apps?q=briefcase"], ["GET", "/v1/me"], ["POST", "/v1/auth/exchange"], ["GET", "/v1/events/stream"],
-    ["GET", "/v1/apps/ring/media/0123"], ["GET", "/v1/auth/login"], ["GET", "/api/v1/apps"], ["GET", "/api/v1/me"], ["POST", "/api/v1/auth/login"],
-    ["GET", "/api/v1/apps/ring/media/../../../me"], ["POST", "/v1/auth/callback"],
-  ];
+test("installed programs reach the backend through this address, but never with the browser's sign-in", async ({ request }) => {
+  const apps = await request.get("/v1/apps?q=briefcase");
+  expect(apps.status()).toBe(200);
+  expect((await apps.json()).items.length).toBeGreaterThan(0);
+  for (const path of ["/openapi.json", "/.well-known/agent.json", "/.well-known/silicon-apps-keys.json"]) {
+    expect((await request.get(path)).status(), path).toBe(200);
+  }
+  expect((await request.get("/v1/me", { headers: { Authorization: "Bearer dev:mira:c:mira" } })).status()).toBe(200);
+  expect((await request.get("/v1/me", { headers: { Cookie: "apps_session=e2e-mira-session" } })).status()).toBe(401);
+  expect(await (await request.get("/.well-known/security.txt")).text()).toContain("Canonical:");
+});
+
+test("other /api calls get a 404 that names the backend, whoever signs them", async ({ request }) => {
+  const calls = [["GET", "/api/v1/apps"], ["GET", "/api/v1/me"], ["POST", "/api/v1/auth/login"]];
   for (const [method, path] of calls) {
     for (const headers of [{}, { Authorization: "Bearer dev:mira:c:mira" }, { Cookie: "apps_session=e2e-mira-session" }]) {
       const response = await request.fetch(path, { method, headers: headers as Record<string, string> });
       expect(response.status(), `${method} ${path}`).toBe(404);
       expect((await response.json()).error.message, path).toMatch(/^The Silicon Apps API is at http:\/\/127\.0\.0\.1:\d+\.$/);
     }
-  }
-  for (const path of ["/health", "/openapi.json", "/.well-known/agent.json", "/.well-known/silicon-apps-keys.json"]) {
-    expect((await request.get(path)).status(), path).toBe(404);
   }
 });
 

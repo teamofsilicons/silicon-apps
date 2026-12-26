@@ -42,7 +42,12 @@ Old store addresses keep working: `/store` and `/store?q=` go to `/` and `/searc
 ## The API and this address
 
 The store runs on Vercel and the Apps API on its own address, `https://backend.apps.teamofsilicons.com`. The store's
-server calls it there. This address is no API: `/v1/*` is a JSON 404 that names the backend.
+server calls it there.
+
+Installed programs know only this address and update themselves through it. So `proxy.ts` passes `/v1/*`,
+`/openapi.json` and `/.well-known/*` (the signing keys) on to the backend and gives its answer back unchanged. Two
+exceptions: `/.well-known/security.txt` is the store's own, and the browser's cookie never goes along, so programs sign
+in with their token. Other `/api/*` paths are a JSON 404 that names the backend.
 
 A page needs a few things from the API in the browser itself. They use the sign-in cookie, which belongs to this
 address, so `proxy.ts` passes exactly these on (GET only):
