@@ -10,7 +10,7 @@ use common::*;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, Shared, router};
+use silicon_apps_server::{Shared, router};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

@@ -30,7 +30,8 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
         "make-private",
         json!({"visibility":"private"}),
         Default::default(),
-    );
+    )
+    .await;
     let create = json!({"app_id":"briefcase","types":["release.promoted"],"delivery":{"mode":"webhook","url":"http://127.0.0.1:9/hooks/apps"},"description":"production releases"});
     let first = send(
         &app,
@@ -464,7 +465,7 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
         assert_eq!(status, "failed");
         // Even an operator resetting the queue cannot bypass the retirement fence.
         run(
-            &store,
+            store,
             "UPDATE subscription_deliveries SET status='pending',next_attempt_ms=0",
         )
         .await;
@@ -508,7 +509,8 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
         "after-cutover-details",
         json!({"name":"Updated Briefcase"}),
         Default::default(),
-    );
+    )
+    .await;
     let (base, server_task) = serve(state.clone()).await;
     let mut stream = Sse::open(
         &base,
@@ -549,7 +551,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
         "second-dev",
         json!({"version":"0.2.0","package_ids":["briefcase-linux-x86_64-pkg", "briefcase-windows-x86_64-pkg", "briefcase-macos-aarch64-pkg"]}),
         Default::default(),
-    );
+    ).await;
     assert_eq!(dev["channel"], "development");
     let (status, promoted) = call(
         &app,
@@ -816,7 +818,8 @@ async fn losing_access_stops_deliveries() {
         "lock-it",
         json!({"visibility":"private"}),
         Default::default(),
-    );
+    )
+    .await;
     let release = state.store.app("secretive").await.unwrap().releases[0]
         .id
         .clone();

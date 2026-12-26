@@ -117,7 +117,7 @@ async fn historical_incomplete_releases_cannot_be_promoted_or_published_but_stil
         let store = &state.store;
         let mut catalog = (*store.catalog().await.unwrap()).clone();
         catalog.apps.get_mut("ring").unwrap().releases[0].package_ids = vec![package];
-        put_catalog(&store, serde_json::to_string(&catalog).unwrap()).await;
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     let ready = send(
         &app,

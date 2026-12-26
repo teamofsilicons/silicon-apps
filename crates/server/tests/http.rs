@@ -58,7 +58,7 @@ async fn built_in_account_service_ids_are_unavailable_and_cannot_be_created() {
     }
     let store = &state.store;
     assert!(store.catalog().await.unwrap().apps.is_empty());
-    let pending: i64 = one(&store, "SELECT COUNT(*) FROM pending_secrets").await;
+    let pending: i64 = one(store, "SELECT COUNT(*) FROM pending_secrets").await;
     assert_eq!(pending, 0);
 }
 #[tokio::test]
@@ -160,7 +160,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
                 created_at: now(),
             });
         }
-        put_catalog(&store, serde_json::to_string(&catalog).unwrap()).await;
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     let app = router(state.clone());
     let now = chrono::Utc::now().timestamp();
@@ -280,7 +280,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
         let other = catalog.apps.get_mut("secret-app").unwrap();
         other.authors[0].uuid = "bob".into();
         other.admin_uuid = "bob".into();
-        put_catalog(&store, serde_json::to_string(&catalog).unwrap()).await;
+        put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     }
     let (status, body) = call(
         &app,
@@ -379,7 +379,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
             .as_object_mut()
             .unwrap()
             .remove("pfp_url");
-        put_catalog(&store, legacy.to_string()).await;
+        put_catalog(store, legacy.to_string()).await;
     }
     let app = router(state.clone());
     for (step, expected_id, expected_photo, expected_lookups) in [

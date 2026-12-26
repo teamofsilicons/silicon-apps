@@ -38,7 +38,7 @@ async fn icon_correction_preserves_user_edits_and_retries_atomically() {
         "an-author-changed-this".into(),
     );
     let saved = serde_json::to_string(&catalog).unwrap();
-    put_catalog(&store, &saved).await;
+    put_catalog(store, &saved).await;
     run(
         store,
         "INSERT INTO catalog_presentation_updates VALUES ('2026-11-taglines-and-logos','original')",
@@ -55,13 +55,13 @@ async fn icon_correction_preserves_user_edits_and_retries_atomically() {
 
     assert!(catalog_presentation::apply(store).await.is_err());
     assert_eq!(
-        serde_json::to_string(&store.catalog().await.unwrap()).unwrap(),
+        serde_json::to_string(&*store.catalog().await.unwrap()).unwrap(),
         saved
     );
     assert_eq!(pending().await, queued);
 
     catalog.apps.get_mut("write").unwrap().logo = old_write;
-    put_catalog(&store, serde_json::to_string(&catalog).unwrap()).await;
+    put_catalog(store, serde_json::to_string(&catalog).unwrap()).await;
     let result = catalog_presentation::apply(store).await.unwrap();
     assert_eq!(result["taglines"], 0);
     assert_eq!(result["logos"], 5);

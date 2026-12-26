@@ -124,7 +124,7 @@ async fn legacy_records_stay_grandfathered_and_malformed_uploads_are_atomic() {
     // Simulate a persisted pre-feature row: all new serde fields are absent.
     {
         let store = &state.store;
-        let raw: String = one(&store, "SELECT document FROM catalog WHERE id=1").await;
+        let raw: String = one(store, "SELECT document FROM catalog WHERE id=1").await;
         let mut catalog: Value = serde_json::from_str(&raw).unwrap();
         let item = catalog["apps"]["old-app"].as_object_mut().unwrap();
         for field in [
@@ -135,7 +135,7 @@ async fn legacy_records_stay_grandfathered_and_malformed_uploads_are_atomic() {
         ] {
             item.remove(field);
         }
-        put_catalog(&store, catalog.to_string()).await;
+        put_catalog(store, catalog.to_string()).await;
     }
     let path = "/v1/apps/old-app";
     let ready = send(

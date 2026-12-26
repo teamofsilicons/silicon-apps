@@ -7,7 +7,7 @@ use common::*;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use silicon_apps_server::{
-    AppState, Shared,
+    Shared,
     ratelimit::{ClientKey, PAGES_KEY_HEADER, VISITOR_HEADER},
     router,
 };

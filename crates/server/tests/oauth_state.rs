@@ -2,7 +2,7 @@
 //! breaks an attempt that is still on its way back from Silicon Accounts.
 mod common;
 use common::*;
-use silicon_apps_server::{AppState, router};
+use silicon_apps_server::router;
 
 async fn app(dir: &std::path::Path) -> axum::Router {
     let mut cfg = config(dir);

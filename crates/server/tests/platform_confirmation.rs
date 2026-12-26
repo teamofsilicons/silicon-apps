@@ -6,7 +6,7 @@ use axum::{
 use common::*;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, router};
+use silicon_apps_server::router;
 use tower::ServiceExt;
 
 async fn upload(

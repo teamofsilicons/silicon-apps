@@ -4,7 +4,7 @@ use common::*;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, router, store::Prepared};
+use silicon_apps_server::{router, store::Prepared};
 use std::{
     sync::{
         Arc, Mutex,
@@ -170,7 +170,8 @@ async fn fixture(mock: &Mock) -> (tempfile::TempDir, silicon_apps_server::Shared
                 secret: Some("fixture-secret".into()),
                 ..Default::default()
             },
-        );
+        )
+        .await;
     }
     silicon_apps_server::start_background(s.clone());
     let app = router(s.clone());
@@ -220,7 +221,7 @@ async fn listening(mut body: Body) -> JoinHandle<(Option<Value>, Body)> {
     task
 }
 
-fn change(s: &silicon_apps_server::Shared, author: &str, app: &str, key: &str) {
+async fn change(s: &silicon_apps_server::Shared, author: &str, app: &str, key: &str) {
     mutate(
         s,
         author,
@@ -229,7 +230,8 @@ fn change(s: &silicon_apps_server::Shared, author: &str, app: &str, key: &str) {
         key,
         json!({"name":key}),
         Prepared::default(),
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -247,8 +249,8 @@ async fn receivers_are_isolated_content_free_and_replay_after_reconnect() {
     let second = open(&app, BOB, "transport=ting").await;
     assert_ne!(second.headers()["X-Apps-Ting-Session"], id);
     let second = listening(second.into_body()).await;
-    change(&s, "alice", "alice-app", "private-alice-change");
-    change(&s, "bob", "bob-app", "private-bob-change");
+    change(&s, "alice", "alice-app", "private-alice-change").await;
+    change(&s, "bob", "bob-app", "private-bob-change").await;
     let (a, first) = first.await.unwrap();
     let (b, second) = second.await.unwrap();
     let (a, b) = (a.unwrap(), b.unwrap());
@@ -257,7 +259,7 @@ async fn receivers_are_isolated_content_free_and_replay_after_reconnect() {
     assert_eq!(mock.wire.sent.lock().unwrap().len(), 2);
     assert_eq!(mock.wire.proofs.load(Ordering::SeqCst), 1);
     drop(first);
-    change(&s, "alice", "alice-app", "change-during-reconnect");
+    change(&s, "alice", "alice-app", "change-during-reconnect").await;
     let resumed = open(
         &app,
         ALICE,
@@ -289,7 +291,7 @@ async fn failed_send_falls_back_without_losing_events_but_required_ting_closes()
     let (_dir, s, app) = fixture(&mock).await;
     mock.wire.fail.store(true, Ordering::SeqCst);
     let automatic = listening(open(&app, ALICE, "transport=auto").await.into_body()).await;
-    change(&s, "alice", "alice-app", "fallback-change");
+    change(&s, "alice", "alice-app", "fallback-change").await;
     let (value, _automatic) = automatic.await.unwrap();
     let value = value.unwrap();
     assert_eq!(value["data"]["name"], "fallback-change");
@@ -301,7 +303,7 @@ async fn failed_send_falls_back_without_losing_events_but_required_ting_closes()
     .await
     .into_body();
     let required = listening(required).await;
-    change(&s, "alice", "alice-app", "saved-despite-ting-failure");
+    change(&s, "alice", "alice-app", "saved-despite-ting-failure").await;
     assert!(required.await.unwrap().0.is_none());
     let mut resumed = open(
         &app,
@@ -335,7 +337,7 @@ async fn pausing_subscription_during_ting_delivery_discards_in_flight_events() {
         .into_body();
     mock.wire.hold.store(true, Ordering::SeqCst);
     let reading = listening(body).await;
-    change(&s, "alice", "alice-app", "never-delivered-after-pause");
+    change(&s, "alice", "alice-app", "never-delivered-after-pause").await;
     tokio::time::timeout(Duration::from_secs(3), mock.wire.arrived.notified())
         .await
         .unwrap();

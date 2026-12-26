@@ -5,7 +5,7 @@ use axum::{
 };
 use common::*;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, Shared, router, store::Prepared};
+use silicon_apps_server::{Shared, router, store::Prepared};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -214,7 +214,7 @@ async fn fixture() -> (
                 secret: Some("unused".into()),
                 ..Default::default()
             },
-        );
+        ).await;
     }
     for (name, issuer, user, scopes) in [
         ("read", "reader", Some(USER), vec!["storage:notes:read"]),

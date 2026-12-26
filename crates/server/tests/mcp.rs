@@ -4,7 +4,7 @@ mod common;
 use axum::{Router, http::StatusCode};
 use common::*;
 use serde_json::{Value, json};
-use silicon_apps_server::Shared;
+use silicon_apps_server::{Shared, router};
 
 async fn get(app: &Router, path: &str, token: Option<&str>) -> Value {
     let response = send(app, "GET", path, token, None, None, &[]).await;
@@ -44,7 +44,6 @@ async fn mails(state: &Shared) -> u32 {
 #[tokio::test]
 async fn publication_delivers_one_private_request_through_the_accounts_bridge() {
     use axum::{Json, http::HeaderMap, routing::post};
-    use silicon_apps_server::{AppState, start_background};
     use std::time::Duration;
     let (tx, mut rx) = tokio::sync::mpsc::channel(2);
     let bridge = Router::new().route(
@@ -73,7 +72,7 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
         true,
     )
     .await;
-    let app = silicon_apps_server::router(state.clone());
+    let app = router(state.clone());
     let pending = write(
         &app,
         "POST",
@@ -248,8 +247,11 @@ async fn mcp_only_publishing_and_safe_resolution() {
 
 #[tokio::test]
 async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
-    let (_dir, state, app) = fresh().await;
-    state.store.reviewers.extend(["alice".into(), "bob".into()]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = open_state(config(dir.path())).await;
+    let own = std::sync::Arc::get_mut(&mut state).unwrap();
+    own.store.reviewers.extend(["alice".into(), "bob".into()]);
+    let app = router(state.clone());
     for id in ["atlas", "beta-app", "zebra"] {
         seed_app(&state, "alice", id, &["writing"], "linux-x86_64", true).await;
     }

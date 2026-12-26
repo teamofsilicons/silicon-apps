@@ -5,7 +5,7 @@ use axum::{Json, Router, body::Body, http::Request, routing::post};
 use common::*;
 use serde_json::{Value, json};
 use silicon_apps_server::{
-    AppState, Shared,
+    Shared,
     config::Config,
     router,
     signing::{self, Keyring, ReleaseFields},
@@ -278,7 +278,8 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
             package: Some(second),
             ..Default::default()
         },
-    );
+    )
+    .await;
     let second_dev = mutate(
         &state,
         "alice",
@@ -287,7 +288,7 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
         "second-release",
         json!({"version":"0.2.0","package_ids":["ring-second", "ring-windows-x86_64-pkg", "ring-macos-aarch64-pkg"]}),
         Prepared::default(),
-    )["id"]
+    ).await["id"]
         .as_str()
         .unwrap()
         .to_owned();

@@ -313,7 +313,7 @@ pub async fn mutate(
 
 /// A published app by `author` with the required validated packages and a development
 /// release, without a runner. Returns (package_id, development release id).
-pub fn seed_app(
+pub async fn seed_app(
     state: &Shared,
     author: &str,
     app_id: &str,
@@ -332,7 +332,7 @@ pub fn seed_app(
             secret: Some("secret".into()),
             ..Default::default()
         },
-    );
+    ).await;
     mutate(
         state,
         author,
@@ -341,7 +341,8 @@ pub fn seed_app(
         &format!("{app_id}-tags"),
         json!({"tags":tags,"interface_api_documentation_url":"https://example.com/interface-api"}),
         Prepared::default(),
-    );
+    )
+    .await;
     let package_id = format!("{app_id}-{target}-pkg");
     let mut package_ids = vec![];
     let mut targets = vec![target];
@@ -377,7 +378,8 @@ pub fn seed_app(
                 package: Some(package),
                 ..Default::default()
             },
-        );
+        )
+        .await;
     }
     let release = mutate(
         state,
@@ -387,7 +389,8 @@ pub fn seed_app(
         &format!("{app_id}-release"),
         json!({"version":"0.1.0","package_ids":package_ids}),
         Prepared::default(),
-    );
+    )
+    .await;
     if publish {
         mutate(
             state,
@@ -397,7 +400,8 @@ pub fn seed_app(
             &format!("{app_id}-publish"),
             json!({}),
             Prepared::default(),
-        );
+        )
+        .await;
     }
     (package_id, release["id"].as_str().unwrap().to_owned())
 }
@@ -410,7 +414,7 @@ pub async fn serve(state: Shared) -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (base, task)
 }
-pub fn fresh() -> (tempfile::TempDir, Shared, Router) {
+pub async fn fresh() -> (tempfile::TempDir, Shared, Router) {
     let dir = tempfile::tempdir().unwrap();
     let state = open_state(config(dir.path())).await;
     let app = router(state.clone());

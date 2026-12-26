@@ -4,7 +4,7 @@ mod common;
 use axum::{body::Body, http::Request};
 use common::*;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, discovery, router, routes::ROUTES};
+use silicon_apps_server::{discovery, router, routes::ROUTES};
 use std::collections::BTreeSet;
 use tower::ServiceExt;
 

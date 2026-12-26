@@ -4,7 +4,7 @@ mod common;
 use axum::{body::Body, http::Request};
 use common::*;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, router};
+use silicon_apps_server::router;
 use std::time::Duration;
 use tower::ServiceExt;
 

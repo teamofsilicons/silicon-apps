@@ -7,7 +7,7 @@ use axum::{body::Body, http::Request};
 use common::*;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use silicon_apps_server::{AppState, Shared, config::HistoricalAppIds, router, store::hash};
+use silicon_apps_server::{Shared, config::HistoricalAppIds, router, store::hash};
 use tower::ServiceExt;
 
 /// `dm` belongs to alice (`dev:alice:c:alice`, UUID `alice`).
