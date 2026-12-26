@@ -55,6 +55,9 @@ optional:
   - APPS_HISTORICAL_APP_IDS
   - APPS_REVOKED_SIGNING_KEYS
   - APPS_FRIENDLINESS_REVIEWERS
+  - APPS_RUNNER_URL        # without the package checker everything works except uploading Linux packages
+  - APPS_RUNNER_TARGETS
+  - APPS_RUNNER_TOKEN
   - APPS_MAIL_URL
   - APPS_MAIL_TOKEN
   - APPS_RATE_LIMIT_READS_PER_MINUTE
