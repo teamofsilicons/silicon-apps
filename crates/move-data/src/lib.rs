@@ -2,6 +2,7 @@
 //! to Postgres and S3, then reads both sides again and compares them. The old
 //! folder is only read. See `deploy/pods/README.md`.
 
+pub mod complete;
 pub mod files;
 pub mod new;
 pub mod old;
@@ -25,6 +26,8 @@ pub struct Options {
     pub database_file: Option<PathBuf>,
     /// Compare only, copy nothing.
     pub check_only: bool,
+    /// Go on when the old folder does not have all files that the catalog names.
+    pub missing_is_known: bool,
 }
 pub struct Report {
     pub same: Vec<Same>,
@@ -32,7 +35,7 @@ pub struct Report {
     pub left: Vec<String>,
     /// Signatures valid before and after, and how many there are.
     pub signatures: [usize; 3],
-    /// Packages the catalog names, whose file the old folder had lost already.
+    /// Files the catalog names that the old folder had lost already.
     pub already_missing: Vec<String>,
     pub next_event: i64,
 }
@@ -54,6 +57,20 @@ pub async fn run(options: &Options, pool: &PgPool, files: &Files) -> Result<Repo
     let old = Old::open(&database_file)?;
     let last_event = old.last_event_number()?;
     let found = files::find(&options.from, &database_file)?;
+    if complete::check_backup(&options.from, &database_file, old.database_sha256())? {
+        println!("This is a backup, and all files on its list are here");
+    }
+    let missing = complete::missing(&old.all(table("catalog"))?, &found);
+    if let Some(first) = missing.first().filter(|_| !options.missing_is_known) {
+        for name in &missing {
+            println!("  missing: {name}");
+        }
+        bail!(
+            "{} files that the old catalog names are not in {}, the first is {first}. Is this folder complete, with `packages` and `media` in it? Nothing was copied. If the old server had lost these files too, start again with --missing-files-are-known",
+            missing.len(),
+            options.from.display()
+        );
+    }
 
     if !database::is_current(pool).await.map_err(postgres)? {
         bail!("the new database does not have the current tables. Run `apps-server migrate` first");
@@ -120,7 +137,15 @@ pub async fn run(options: &Options, pool: &PgPool, files: &Files) -> Result<Repo
         notes: old.notes.clone(),
         left: found.left,
         signatures: [before.valid(), after.valid(), before.signatures.len()],
-        already_missing: before.missing.into_iter().collect(),
+        already_missing: before
+            .missing
+            .into_iter()
+            .chain(
+                missing
+                    .into_iter()
+                    .filter(|name| name.starts_with("media/")),
+            )
+            .collect(),
         next_event: counted + 1,
     })
 }

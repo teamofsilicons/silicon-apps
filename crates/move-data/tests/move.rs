@@ -67,6 +67,8 @@ impl World {
             from: self.old().into(),
             database_file: None,
             check_only,
+            // The file of release r5 is lost in most tests.
+            missing_is_known: true,
         };
         run(&options, &self.pool, &self.files).await
     }
@@ -110,6 +112,7 @@ impl World {
     fn program(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_apps-move-data"));
         command
+            .arg("--missing-files-are-known")
             .arg("--from")
             .arg(self.old())
             .env("DATABASE_URL", &self.url)
@@ -412,6 +415,7 @@ fn fill(world: &mut World) {
     std::fs::write(old.join("signing-keys"), "local:secret-seed").unwrap();
     std::fs::write(old.join("backup-objects.json"), "{}").unwrap();
     std::fs::write(old.join("something-else"), "?").unwrap();
+    std::fs::write(old.join("apps.sqlite.before"), "?").unwrap();
 }
 
 /// Every file of a folder with its bytes, times and rights.
@@ -526,10 +530,11 @@ async fn everything_arrives_and_a_second_run_changes_nothing() {
         "a type without its picture",
         "signing-keys",
         "something-else: UNKNOWN",
+        "apps.sqlite.before: UNKNOWN",
     ] {
         assert!(report.left.iter().any(|l| l.contains(text)), "{text}");
     }
-    assert_eq!(report.left.len(), 8, "{:?}", report.left);
+    assert_eq!(report.left.len(), 9, "{:?}", report.left);
     let moves = "SELECT source, rows, checksum FROM data_moves ORDER BY source";
     let first: Vec<(String, i64, String)> =
         sqlx::query_as(moves).fetch_all(&world.pool).await.unwrap();
@@ -869,6 +874,132 @@ async fn an_older_database_moves_too() {
     assert_eq!(origins, ["", ""]);
 }
 
+/// The layout of `deploy/backup.py`: the unpacked archive with `apps.sqlite` and
+/// `manifest.json`, and the files below `objects` downloaded next to them.
+#[tokio::test]
+async fn a_backup_moves_too_and_must_be_complete() {
+    let Some(mut world) = world().await else {
+        return;
+    };
+    fill(&mut world);
+    let backup = tempfile::tempdir().unwrap();
+    let database = backup.path().join("apps.sqlite");
+    world
+        .sqlite()
+        .execute("VACUUM INTO ?1", [database.to_str().unwrap()])
+        .unwrap();
+    let mut objects = serde_json::Map::new();
+    for (path, (sha256, ..)) in photograph(world.old()) {
+        let name = path.strip_prefix(world.old()).unwrap().to_str().unwrap();
+        let last = name.rsplit('/').next().unwrap();
+        if path.is_dir() || last.trim_end_matches(".mime").len() != 64 {
+            continue;
+        }
+        let to = backup.path().join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let size = std::fs::copy(&path, &to).unwrap();
+        objects.insert(name.into(), json!({"size":size,"sha256":sha256}));
+    }
+    let list = json!({"version":1,"database_sha256":hash(&std::fs::read(&database).unwrap()),"objects":objects});
+    let manifest = backup.path().join("manifest.json");
+    std::fs::write(&manifest, list.to_string()).unwrap();
+    let options = |missing_is_known| Options {
+        from: backup.path().into(),
+        database_file: None,
+        check_only: false,
+        missing_is_known,
+    };
+    let go =
+        async |missing_is_known| run(&options(missing_is_known), &world.pool, &world.files).await;
+    let stops = async |text: &str| {
+        let message = format!("{:#}", go(true).await.err().unwrap());
+        assert!(message.contains(text), "{message}");
+    };
+    // The file of r5 is named by the catalog and is not there.
+    let message = format!("{:#}", go(false).await.err().unwrap());
+    assert!(
+        message.contains("1 files that the old catalog names are not in"),
+        "{message}"
+    );
+    assert_eq!(world.count("outbox").await, 0);
+
+    let one = |ending: &str| {
+        let name = objects.keys().find(|name| name.ends_with(ending)).unwrap();
+        backup.path().join(name)
+    };
+    let some_type = one(".mime");
+    let bytes = std::fs::read(&some_type).unwrap();
+    std::fs::write(&some_type, "image/xxx").unwrap();
+    stops("files of this backup are missing").await;
+    std::fs::write(&some_type, &bytes).unwrap();
+    let package = backup.path().join(
+        objects
+            .keys()
+            .find(|name| name.starts_with("packages/"))
+            .unwrap(),
+    );
+    let bytes = std::fs::read(&package).unwrap();
+    std::fs::remove_file(&package).unwrap();
+    stops("1 of ").await;
+    std::fs::write(&package, &bytes).unwrap();
+    std::fs::write(
+        &manifest,
+        json!({"version":1,"database_sha256":"other","objects":objects}).to_string(),
+    )
+    .unwrap();
+    stops("is not the database that").await;
+    assert_eq!(world.count("outbox").await, 0);
+
+    std::fs::write(&manifest, list.to_string()).unwrap();
+    let report = go(true).await.unwrap();
+    assert!(report.left.iter().any(|l| l.starts_with("manifest.json")));
+    assert_moved(&world).await;
+}
+
+/// A picture that the catalog links to counts as missing too.
+#[tokio::test]
+async fn a_missing_picture_stops_it() {
+    let Some(mut world) = world().await else {
+        return;
+    };
+    fill(&mut world);
+    let (there, gone) = (hash(b"the same picture"), hash(b"nowhere"));
+    let mut document: serde_json::Value = serde_json::from_str(
+        &world
+            .sqlite()
+            .query_row("SELECT document FROM catalog", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let links = |app: &str| {
+        json!([
+            format!("/v1/apps/{app}/media/{there}"),
+            format!("https://x.example/v1/apps/{app}/media/{gone}?a=b")
+        ])
+    };
+    document["apps"]["first"]["carousel"] = links("first");
+    world
+        .sqlite()
+        .execute("UPDATE catalog SET document=?1", [document.to_string()])
+        .unwrap();
+    let options = Options {
+        from: world.old().into(),
+        database_file: None,
+        check_only: false,
+        missing_is_known: false,
+    };
+    let error = run(&options, &world.pool, &world.files).await.err();
+    let message = format!("{:#}", error.unwrap());
+    // The picture, and the file of r5.
+    assert!(
+        message.contains("2 files that the old catalog"),
+        "{message}"
+    );
+    assert!(message.contains(&media_key("first", &gone)), "{message}");
+}
+
 /// A server that was killed leaves its last changes in a file next to the database.
 #[tokio::test]
 async fn changes_still_waiting_next_to_the_database_come_along() {
@@ -892,6 +1023,7 @@ async fn changes_still_waiting_next_to_the_database_come_along() {
         from: world.old().into(),
         database_file: Some(killed.path().join("apps.sqlite")),
         check_only: false,
+        missing_is_known: true,
     };
     let report = run(&options, &world.pool, &world.files).await.unwrap();
     assert!(

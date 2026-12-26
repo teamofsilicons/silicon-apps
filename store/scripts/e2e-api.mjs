@@ -139,7 +139,8 @@ db.prepare("INSERT INTO signing_keys(key_id, public_key, first_seen_at) VALUES (
 db.close();
 // 2. Tables, everything into Postgres and the files folder, then signatures for the seeded releases.
 run("creating the tables", bin, ["migrate"]);
-run("moving the fixture", move, ["--from", old]);
+// The fixture names packages without having their files.
+run("moving the fixture", move, ["--missing-files-are-known", "--from", old]);
 run("signing the releases", bin, ["migrate"]);
 // 3. The API, until it is stopped.
 child = spawn(bin, ["serve"], { env, stdio: ["ignore", "inherit", "inherit"] });

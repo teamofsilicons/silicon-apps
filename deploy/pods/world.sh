@@ -46,7 +46,7 @@ development=(
   -e APPS_DEV_AUTH=1 -e APPS_ACCOUNTS_APP_SECRET=test
   -e SILICON_APPS_BACKEND_URL=http://127.0.0.1:8081 -e SILICON_APPS_URL=http://127.0.0.1:8081
 )
-box=(--network "$network" --read-only --tmpfs /tmp:size=64m --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --memory 1g)
+box=(--network "$network" --read-only --tmpfs /tmp:size=2200m --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --memory 1g)
 copy() { # copy NUMBER
   must docker run -d --name "$run-$1" "${box[@]}" "${places[@]}" "${settings[@]}" "${development[@]}" -e "APPS_BIND=127.0.0.1:808$1" "$image" serve >/dev/null
 }

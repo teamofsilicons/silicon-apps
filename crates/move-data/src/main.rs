@@ -19,6 +19,10 @@ struct Arguments {
     /// Copy nothing, only compare both sides
     #[arg(long)]
     check_only: bool,
+    /// Go on when files that the catalog names are not in the old folder. Only
+    /// when you know that the old server had lost them too
+    #[arg(long)]
+    missing_files_are_known: bool,
 }
 
 /// Ctrl+C and a stop from outside also remove the scratch copy of the database.
@@ -44,6 +48,7 @@ async fn main() -> ExitCode {
         from: arguments.from,
         database_file: arguments.database_file,
         check_only: arguments.check_only,
+        missing_is_known: arguments.missing_files_are_known,
     };
     let work = async {
         let (pool, files) = target(|name| std::env::var(name).ok()).await?;
