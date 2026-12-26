@@ -19,7 +19,16 @@ if [ -z "$old" ]; then
   git cat-file -e "$commit" 2>/dev/null || must git fetch -q --depth 1 origin "$commit"
   scratch="$(mktemp -d)"; built="$run"; old="$run"
   git archive "$commit" | tar -x -C "$scratch" || exit 1
-  must docker build -q -t "$old" -f Dockerfile "$scratch" >/dev/null
+  cat > "$scratch/Dockerfile" <<'END'
+FROM rust:1.98-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked -p silicon-apps-server --bin apps-server && install -D target/release/apps-server /out/server
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=build /out/server /server
+ENTRYPOINT ["/server"]
+END
+  must docker build -q -t "$old" "$scratch" >/dev/null
 fi
 volume="$run-data"
 must docker volume create "$volume" >/dev/null
