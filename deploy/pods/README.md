@@ -5,14 +5,16 @@ Last updated: 2026-12-26
 A **pod** is one running copy of the server in its own small box. Any copy can answer any request and can stop at any
 moment, because no copy keeps anything for itself:
 
-- **Records** (apps, releases, events, sign-ins) are in Postgres.
+- **Records** (apps, releases, events, sign-ins) are in Postgres 18.
 - **Files** (packages, pictures, videos) are in one S3 bucket. A file is never replaced: its name holds the SHA-256 of its bytes.
-- **Settings** come from the environment. `deploy/pod.yaml` lists them all.
+- **Settings** come from the environment. `deploy/pod.yaml` lists them, except `TRUSTED_PROXY_NETWORKS`, which the infrastructure sets.
+- **The right to use the bucket** comes through Pod Identity. The AWS library finds it by itself, so there are no AWS keys anywhere.
 
 | File | What it is |
 | --- | --- |
 | `Dockerfile` | Two images: the server, and `move-data`, which runs once |
 | `deploy/pod.yaml` | What the infrastructure has to know |
+| `deploy/pods/test.sh` | All backend tests against a finished image, one command |
 | `deploy/pods/two-copies.sh` | The test that two copies work as one |
 | `migrations/postgres/` | The tables |
 | `crates/storage` | How the server and `move-data` reach Postgres and S3 |
@@ -34,6 +36,12 @@ bash deploy/pods/two-copies.sh
 It checks that copy 2 reads at once what copy 1 saved (sign-in too), that live streams and webhooks work over both copies, that a
 copy can stop in the middle of requests, and that nothing is lost when both start again.
 
+All backend tests against an image that is already built. It ends with 0 only when every part ran and passed, and a missing part is a failure:
+
+```sh
+bash deploy/pods/test.sh silicon-apps
+```
+
 The tests of the storage and the move:
 
 ```sh
@@ -52,6 +60,9 @@ scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storag
    docker run --rm --user "$(stat -c %u:%g OLD_FOLDER)" -v OLD_FOLDER:/old:ro -v SCRATCH_FOLDER:/tmp \
      -e DATABASE_URL -e APPS_FILES_BUCKET -e AWS_REGION silicon-apps-move-data --from /old
    ```
+
+   The address in `DATABASE_URL` ends with `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`. That file is in every pod. Outside a pod,
+   add it with `-v`. The right to write to the bucket comes from where this runs, never from a key.
 
    It ends with "Everything is the same on both sides", or with STOPPED and the place of the problem. After a stop, no row was
    changed. Start it again when the reason is gone: it goes on where it was, and nothing is there twice.
@@ -96,6 +107,7 @@ the new one in between is only there.
   stops the move: add a new key after it.
 - **The server may list its bucket.** Without that right, S3 says 403 instead of 404 for a file that is not there, and saving fails.
 - **Saved links are not rewritten.** Old addresses stay in the records as they are, and the server translates them when it reads them.
+- **Postgres 18 keeps its files elsewhere.** A volume for its image belongs at `/var/lib/postgresql`, no longer at `/var/lib/postgresql/data`.
 - **The order of rows.** Postgres sorts text by language, SQLite by bytes. The comparison asks Postgres for the order by bytes.
 - **An upload cut off by a stop is safe to send again** with the same `Idempotency-Key`.
 - **Development sign-in answers only on loopback.** That is why all containers of the two copies test share one network.

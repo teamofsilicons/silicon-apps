@@ -534,18 +534,8 @@ async fn everything_arrives_and_a_second_run_changes_nothing() {
     let first: Vec<(String, i64, String)> =
         sqlx::query_as(moves).fetch_all(&world.pool).await.unwrap();
     assert_eq!(first.len(), 19);
-    assert!(
-        first.contains(&(
-            "folder media".into(),
-            3,
-            first
-                .iter()
-                .find(|m| m.0 == "folder media")
-                .unwrap()
-                .2
-                .clone()
-        ))
-    );
+    let media = first.iter().find(|m| m.0 == "folder media").unwrap();
+    assert_eq!(media.1, 3);
 
     world.go(false).await.unwrap();
     world.go(true).await.unwrap();
@@ -581,8 +571,9 @@ async fn the_program_says_what_it_did_and_nothing_private() {
     println!("{text}");
     assert!(output.status.success(), "{text}");
     assert!(text.contains("Everything is the same on both sides."));
+    // Every made-up secret starts with `secret-`; a table name may hold the word.
     for private in [
-        "secret",
+        "secret-",
         "person@",
         "old-session",
         "old-state",

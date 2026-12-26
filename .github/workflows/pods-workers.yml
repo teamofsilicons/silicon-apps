@@ -43,6 +43,10 @@ jobs:
         run: |
           cargo check -p silicon-apps-storage -p silicon-apps-move-data --all-targets --locked
           scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked --no-fail-fast
+          docker build -t silicon-apps-move-data --target move-data .
+          docker run --rm --read-only --user 65532:65532 silicon-apps-move-data --version
+          docker build -t silicon-apps .
+          docker images | grep silicon-apps
       - name: Updater
         if: github.ref_name == 'pods/updater'
         run: cargo test -p silicon-apps-client --locked --no-fail-fast
