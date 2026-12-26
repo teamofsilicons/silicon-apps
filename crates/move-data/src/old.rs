@@ -155,7 +155,7 @@ impl Old {
                     bail!("the old database has no catalog, so it is not from Silicon Apps");
                 }
                 self.notes.push(format!(
-                    "The old database has no table {}. It is older, so this counts as empty.",
+                    "The old database has no table {}, so it counts as empty.",
                     table.name
                 ));
                 self.tables.push(Found {

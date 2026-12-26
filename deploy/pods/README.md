@@ -64,6 +64,20 @@ the two sides are different on purpose, and it stops instead of writing over new
 **Going back:** `move-data` only reads the old folder. Stop the new server and start the old one on the old folder. What people saved in
 the new one in between is only there.
 
+## Where everything on the old disk goes
+
+| In the old data folder | Where it goes |
+| --- | --- |
+| `apps.sqlite`, all 17 tables | The tables of the same name in Postgres |
+| `packages/SHA256` | `packages/SHA256` in the bucket, also packages that no release uses |
+| `media/APP/SHA256` with its `.mime` | `media/APP/SHA256` in the bucket, with the type from `.mime` as its content type |
+| `apps.sqlite-wal`, `apps.sqlite-shm`, `apps.sqlite-journal` | Parts of the database. Their changes are in the tables |
+| `signing-keys` | Nowhere. Only local development has it, a deployed server gets its keys from `APPS_SIGNING_KEYS` |
+| `backup-objects.json`, `backup-*`, `manifest.json` | Nowhere. Notes and scratch files of the old backup |
+| `.*.tmp` in `packages` and `media` | Nowhere. Uploads that never finished, the sender got an error |
+| A picture without `.mime`, a `.mime` without its picture | Nowhere, but each one is listed. The old server could not show them |
+| Anything else in the top folder | Nowhere, listed as UNKNOWN. Look at it before the old folder goes away |
+
 ## What `move-data` does
 
 - It makes a private copy of the SQLite database in `TMPDIR` and opens only this copy, because opening a SQLite database can create files
@@ -77,8 +91,10 @@ the new one in between is only there.
 
 ## What surprises people
 
-- **The first `migrate` may already write the signing keys.** `move-data` puts the old rows of the same keys in their place, but only while no
-  server has worked with the new data.
+- **The first `migrate` already writes the signing keys.** `move-data` puts the old rows of the same keys in their place, but only while no
+  server has worked with the new data. Give `migrate` the same `APPS_SIGNING_KEYS` as the old server. A key that the old server never had
+  stops the move: add a new key after it.
+- **The server may list its bucket.** Without that right, S3 says 403 instead of 404 for a file that is not there, and saving fails.
 - **Saved links are not rewritten.** Old addresses stay in the records as they are, and the server translates them when it reads them.
 - **The order of rows.** Postgres sorts text by language, SQLite by bytes. The comparison asks Postgres for the order by bytes.
 - **An upload cut off by a stop is safe to send again** with the same `Idempotency-Key`.

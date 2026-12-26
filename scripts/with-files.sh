@@ -5,7 +5,7 @@
 set -euo pipefail
 name="silicon-apps-files-$$-$RANDOM"
 trap 'docker rm -f -v "$name" >/dev/null 2>&1 || true' EXIT
-docker run -d --name "$name" -p 127.0.0.1::9090 adobe/s3mock:4.11.0 >/dev/null
+docker run -d --name "$name" -p 127.0.0.1::9090 adobe/s3mock:5.2.3 >/dev/null
 port="$(docker port "$name" 9090/tcp | head -1 | sed 's/.*://')"
 for _ in $(seq 1 120); do
   curl -fsS -o /dev/null "http://127.0.0.1:$port/" 2>/dev/null && ready=1 && break

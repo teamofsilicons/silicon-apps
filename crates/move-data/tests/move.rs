@@ -388,6 +388,12 @@ fn fill(world: &mut World) {
         [],
     )
     .unwrap();
+    // As in the one-time command for app pages.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS catalog_presentation_updates (revision TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
+         INSERT INTO catalog_presentation_updates VALUES('2026-11-taglines-and-logos','original'),('2026-11-18-maskable-icons','');",
+    )
+    .unwrap();
     db.close().unwrap();
 
     picture(world, "first", b"the same picture", "image/png");
@@ -452,6 +458,7 @@ async fn assert_moved(world: &World) {
         ("report_screenshots", 2),
         ("sessions", 2),
         ("oauth_pending", 2),
+        ("catalog_presentation_updates", 2),
     ] {
         assert_eq!(world.count(table).await, count, "{table}");
     }
@@ -526,7 +533,7 @@ async fn everything_arrives_and_a_second_run_changes_nothing() {
     let moves = "SELECT source, rows, checksum FROM data_moves ORDER BY source";
     let first: Vec<(String, i64, String)> =
         sqlx::query_as(moves).fetch_all(&world.pool).await.unwrap();
-    assert_eq!(first.len(), 18);
+    assert_eq!(first.len(), 19);
     assert!(
         first.contains(&(
             "folder media".into(),
@@ -848,7 +855,7 @@ async fn an_older_database_moves_too() {
     world
         .sqlite()
         .execute_batch(
-            "DROP TABLE report_screenshots; DROP TABLE app_user_storage;
+            "DROP TABLE report_screenshots; DROP TABLE app_user_storage; DROP TABLE catalog_presentation_updates;
              ALTER TABLE sessions DROP COLUMN refresh_key; ALTER TABLE oauth_pending DROP COLUMN origin;",
         )
         .unwrap();
@@ -857,6 +864,7 @@ async fn an_older_database_moves_too() {
     for text in [
         "no table report_screenshots",
         "no table app_user_storage",
+        "no table catalog_presentation_updates",
         "Table sessions has no column refresh_key",
         "Table oauth_pending has no column origin",
     ] {

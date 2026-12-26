@@ -268,4 +268,11 @@ pub const TABLES: &[Table] = &[
         key: 1,
         plain_key: false,
     },
+    // Only there when the one-time command for app pages ran.
+    Table {
+        name: "catalog_presentation_updates",
+        columns: &[text("revision"), text("applied_at")],
+        key: 1,
+        plain_key: true,
+    },
 ];

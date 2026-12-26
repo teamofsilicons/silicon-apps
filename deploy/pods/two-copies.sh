@@ -28,7 +28,7 @@ fi
 
 must docker run -d --name "$run-postgres" -e POSTGRES_PASSWORD=test --tmpfs /var/lib/postgresql/data postgres:17-alpine >/dev/null
 network="container:$run-postgres"
-must docker run -d --name "$run-files" --network "$network" adobe/s3mock:4.11.0 >/dev/null
+must docker run -d --name "$run-files" --network "$network" adobe/s3mock:5.2.3 >/dev/null
 must docker run -d --name "$run-client" --network "$network" python:3.13-alpine sleep infinity >/dev/null
 must docker cp deploy/pods/two_copies.py "$run-client:/two_copies.py" >/dev/null
 client() { docker exec "$run-client" python /two_copies.py "$@"; }

@@ -95,7 +95,7 @@ impl Files {
         }
     }
     /// Sign-in comes from the SDK's normal chain. `endpoint` is only for S3
-    /// services other than Amazon's, such as MinIO in tests.
+    /// services other than Amazon's, such as the one in tests.
     pub async fn s3(bucket: &str, endpoint: Option<&str>) -> Self {
         let shared = aws_config::load_from_env().await;
         let mut config = aws_sdk_s3::config::Builder::from(&shared);
