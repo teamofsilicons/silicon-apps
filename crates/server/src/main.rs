@@ -23,7 +23,11 @@ fn main() {
             .map_err(|e| ApiError::unavailable(format!("Could not start threads: {e}")))
     });
     match runtime {
-        Ok(runtime) => runtime.block_on(command()),
+        Ok(runtime) => {
+            runtime.block_on(command());
+            // A host name that nobody answers for must not hold up the end.
+            runtime.shutdown_background();
+        }
         Err(e) => fail(&e),
     }
 }
