@@ -28,6 +28,7 @@ import { StoreLinks } from "./links";
 import { REPORT_ID, ReportDialog, ReportNotice } from "./report";
 import { minimumLevel } from "@/lib/friendliness";
 import { SearchInput } from "./search-field";
+import { SessionNotice } from "./session-notice";
 import styles from "./sidebar.module.css";
 
 const ICON = { size: 16, strokeWidth: 2, "aria-hidden": true } as const;
@@ -80,7 +81,8 @@ function Sections({ path }: { path: string }) {
   );
 }
 
-export function Shell({ path, account, children }: { path: string; account: Account | null; children: ReactNode }) {
+/** `unchecked`: the visitor has a session that could not be confirmed (lib/session.ts), which the page says at its top. */
+export function Shell({ path, account, unchecked = false, children }: { path: string; account: Account | null; unchecked?: boolean; children: ReactNode }) {
   const minimum = minimumLevel(new URLSearchParams(path.split("?")[1]).get("min_level") ?? "");
   return (
     <StoreLinks>
@@ -111,6 +113,7 @@ export function Shell({ path, account, children }: { path: string; account: Acco
         }
         storageKey="store.sidebar-step"
       >
+        {unchecked && <SessionNotice />}
         <ReportNotice path={path} />
         {children}
       </AppShell>

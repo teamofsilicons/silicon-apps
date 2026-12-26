@@ -17,7 +17,7 @@ import { labFontVariables, siteFontVariable } from "./fonts";
 import { LiveEvents } from "@/components/shell/live-events";
 import { Shell } from "@/components/shell/shell";
 import { JsonLd, organizationLd, websiteLd } from "@/lib/seo";
-import { getAccount } from "@/lib/session";
+import { getVisitor } from "@/lib/session";
 import { CANONICAL_ORIGIN, OG_IMAGE, SITE_DESCRIPTION, SITE_NAME } from "@/lib/site";
 import { BOOT_SCRIPT } from "@/lib/boot";
 
@@ -52,7 +52,7 @@ async function currentPath(): Promise<string> {
 }
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
-  const [incoming, account, path] = await Promise.all([headers(), getAccount(), currentPath()]);
+  const [incoming, { account, unchecked }, path] = await Promise.all([headers(), getVisitor(), currentPath()]);
   const nonce = incoming.get("x-nonce") ?? undefined;
   return (
     <html lang="en" data-surface="site" className={process.env.NODE_ENV === "development" ? `${siteFontVariable} ${labFontVariables}` : siteFontVariable} suppressHydrationWarning>
@@ -60,7 +60,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         {/* Before anything paints or hydrates, through Next's own Script (beforeInteractive), with the request's nonce:
             an inline <script> in the layout's tree makes React 19 warn in development, since the client re-renders it. */}
         <Script id="store-boot" strategy="beforeInteractive" nonce={nonce} dangerouslySetInnerHTML={{ __html: BOOT_SCRIPT }} />
-        <Shell path={path} account={account}>{children}</Shell>
+        <Shell path={path} account={account} unchecked={unchecked}>{children}</Shell>
         {/* The account site's dev tools (type lab, text edits, inspectors, density), in `next dev` only. */}
         {process.env.NODE_ENV === "development" ? <DevTools /> : null}
         {/* Live catalog changes for a signed-in visitor (Ting through the Apps API): the page refreshes in place. */}

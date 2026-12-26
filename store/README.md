@@ -49,6 +49,9 @@ Installed programs know only this address and update themselves through it. So `
 exceptions: `/.well-known/security.txt` is the store's own, and the browser's cookie never goes along, so programs sign
 in with their token. Other `/api/*` paths are a JSON 404 that names the backend.
 
+When the API or Silicon Accounts can't confirm a visitor's session, the page still opens as for a signed-out visitor, with
+a notice at its top, and the cookie stays (`lib/session.ts`, and the second try without the cookie in `lib/api.ts`).
+
 A page needs a few things from the API in the browser itself. They use the sign-in cookie, which belongs to this
 address, so `proxy.ts` passes exactly these on (GET only):
 

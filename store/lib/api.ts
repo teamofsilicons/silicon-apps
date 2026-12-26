@@ -85,8 +85,13 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   } catch {
     payload = null;
   }
-  if (!response.ok) throw new ApiError(response.status, payload as ApiErrorBody | null);
-  return payload as T;
+  if (response.ok) return payload as T;
+  // While Silicon Accounts can't renew a session, the API refuses every call that carries it. What everybody may see is
+  // still there without it. The session's own check must fail (lib/session.ts), and a change is never sent twice.
+  if (method === "GET" && headersOut.Cookie && path !== "/v1/session" && [502, 503].includes(response.status)) {
+    return api<T>(path, { ...options, anonymous: true });
+  }
+  throw new ApiError(response.status, payload as ApiErrorBody | null);
 }
 
 /** A read that answers null on 404 instead of throwing (missing or not visible to this visitor). */
