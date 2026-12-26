@@ -1,0 +1,48 @@
+name: Pod work in progress
+
+# For the branches that later go into next/pods. Goes away before next/pods is merged.
+# Two slots, so at most two jobs run at a time. Nothing is uploaded and no secret is used.
+on:
+  push:
+    branches: [pods/server, pods/move, pods/updater]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-pods-${{ github.ref_name == 'pods/move' && 'move' || 'server' }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ github.ref_name }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.98.0"
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo fmt --all -- --check
+      - name: Server
+        if: github.ref_name == 'pods/server'
+        run: |
+          cargo check -p silicon-apps-server --all-targets --locked
+          scripts/with-postgres.sh cargo test -p silicon-apps-server --locked --no-fail-fast
+      - name: Storage and move-data
+        if: github.ref_name == 'pods/move'
+        run: |
+          cargo check -p silicon-apps-storage -p silicon-apps-move-data --all-targets --locked
+          scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked --no-fail-fast
+      - name: Updater
+        if: github.ref_name == 'pods/updater'
+        run: cargo test -p silicon-apps-client --locked --no-fail-fast

@@ -88,14 +88,53 @@ pub struct WithdrawnRelease {
     pub withdrawn_by: String,
 }
 
+/// The most apps one [`Client::updates`] question may name.
+pub const MAX_UPDATE_ITEMS: usize = 100;
+/// One installed app in a [`Client::updates`] question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateItem {
+    pub app_id: String,
+    pub channel: String,
+    pub target: String,
+    /// The release that is installed now.
+    pub release_id: String,
+}
+/// Only what is not up to date. Every other app in the question is current.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Updates {
+    /// Another release is the latest good one for this app, channel and target.
+    #[serde(default)]
+    pub changed: Vec<UpdateChange>,
+    /// Apps for which `resolve` would answer with this error.
+    #[serde(default)]
+    pub unavailable: Vec<UpdateError>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateChange {
+    pub app_id: String,
+    pub channel: String,
+    pub target: String,
+    pub release_id: String,
+    pub version: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateError {
+    pub app_id: String,
+    pub channel: String,
+    pub target: String,
+    pub error: ApiError,
+}
+
 /// An error answer from the Apps API, with its stable code. The text form is
 /// `code (HTTP status): message`, then the hint and details.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiError {
     pub status: u16,
     pub code: String,
     pub message: String,
+    #[serde(default)]
     pub hint: String,
+    #[serde(default)]
     pub details: Value,
 }
 impl std::fmt::Display for ApiError {
@@ -376,6 +415,33 @@ impl Client {
         let mut p = vec!["v1", "apps", app];
         p.extend_from_slice(rest);
         self.request(method, &p, &[], body, key).await
+    }
+    /// Ask once about many installed apps, at most [`MAX_UPDATE_ITEMS`]. The
+    /// answer names only the apps that need something. `None` means that this
+    /// server is older and answers one app at a time, with [`Client::resolve`].
+    pub async fn updates(&self, items: &[UpdateItem]) -> Result<Option<Updates>> {
+        let answer = self
+            .request(
+                "POST",
+                &["v1", "updates"],
+                &[],
+                Some(json!({"items":items})),
+                None,
+            )
+            .await;
+        match answer {
+            Ok(value) => serde_json::from_value(value)
+                .map(Some)
+                .context("invalid update answer returned by Silicon Apps"),
+            Err(error)
+                if error
+                    .downcast_ref::<ApiError>()
+                    .is_some_and(|e| matches!(e.status, 404 | 405)) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
     pub async fn resolve(&self, spec: &install::InstallSpec, target: &str) -> Result<Resolution> {
         let value = self.resolve_variant(spec, target, "cli").await?;

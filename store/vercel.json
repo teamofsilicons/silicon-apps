@@ -5,7 +5,11 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "next/pods": false
+      "next/pods": false,
+      "pods/server": false,
+      "pods/move": false,
+      "pods/updater": false,
+      "pods/api-test": false
     }
   }
 }
