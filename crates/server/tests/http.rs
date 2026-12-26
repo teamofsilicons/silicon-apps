@@ -611,7 +611,7 @@ async fn seed_private(state: &silicon_apps_server::Shared) {
             secret: Some("secret".into()),
             ..Default::default()
         },
-    );
+    ).await;
     let bytes = b"private package";
     let pkg = Package {
         id: "private-pkg".into(),
@@ -643,7 +643,8 @@ async fn seed_private(state: &silicon_apps_server::Shared) {
                 package: Some(fixture),
                 ..Default::default()
             },
-        );
+        )
+        .await;
     }
     change(
         "POST",
@@ -651,28 +652,31 @@ async fn seed_private(state: &silicon_apps_server::Shared) {
         "seed-release",
         json!({"version":"1.0.0","package_ids":["private-pkg", "private-windows-x86_64", "private-macos-aarch64"]}),
         Prepared::default(),
-    );
+    ).await;
     change(
         "PATCH",
         "apps/secret-app",
         "seed-interface-docs",
         json!({"interface_api_documentation_url":"https://example.com/docs"}),
         Prepared::default(),
-    );
+    )
+    .await;
     change(
         "POST",
         "apps/secret-app/publish",
         "seed-publish",
         json!({}),
         Prepared::default(),
-    );
+    )
+    .await;
     change(
         "PUT",
         "apps/secret-app/access",
         "seed-private",
         json!({"visibility":"private","domains":[],"account_ids":[]}),
         Prepared::default(),
-    );
+    )
+    .await;
 }
 #[tokio::test]
 async fn private_metadata_release_download_and_media_are_authorized_independently() {
@@ -870,7 +874,10 @@ async fn repeated_media_uploads_preserve_object_and_reject_conflicting_mime() {
     // its URL must keep the first Content-Type and the same immutable object.
     let bytes = b"\xff\xd8\xff\0ftypabcdefgh";
     let digest = hash(bytes);
-    let path = dir.path().join("media/secret-app").join(&digest);
+    let path = dir
+        .path()
+        .join("files")
+        .join(media_key("secret-app", &digest));
     let upload = |mime: &str, key: &str| {
         Request::builder()
             .method("POST")

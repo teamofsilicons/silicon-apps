@@ -452,6 +452,8 @@ fn the_api_refuses_to_start_with_an_invalid_historical_app_id() {
     let dir = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_apps-server"))
         .env_clear()
+        .env("DATABASE_URL", "postgres://127.0.0.1:1/nothing")
+        .env("APPS_FILES_DIR", dir.path().join("files"))
         .env("APPS_DATA_DIR", dir.path())
         .env("APPS_HISTORICAL_APP_IDS", "dm:zQo,abc:zQo")
         .output()
@@ -463,5 +465,5 @@ fn the_api_refuses_to_start_with_an_invalid_historical_app_id() {
         "invalid_historical_app_ids: APPS_HISTORICAL_APP_IDS: `abc` has 3 or more characters, so it is an ordinary new app ID; list only historical app IDs of 1 or 2 characters.",
         "{stderr}"
     );
-    assert!(!dir.path().join("apps.sqlite").exists());
+    assert!(!dir.path().join("files").exists());
 }
