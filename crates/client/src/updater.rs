@@ -1,18 +1,92 @@
 //! The sole updater: one locked process checks every installed channel once per minute.
 use crate::{
-    Client, Config, LocalState, auth,
+    Client, Config, LocalState, MAX_UPDATE_ITEMS, UpdateItem, Updates, auth,
     install::{self, InstallSpec},
     state,
 };
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, process::Stdio, time::Duration};
 
+/// The longest wait between two tries of a release that does not install.
+const LONGEST_RETRY_SECONDS: u64 = 6 * 60 * 60;
+/// The longest wait between two checks while the server gives no answer.
+const LONGEST_CHECK_SECONDS: u64 = 10 * 60;
+
+/// A release that did not install. Each try loads the whole package again, so
+/// the updater waits longer after every failure of the same release.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Failure {
+    release_id: String,
+    failures: u32,
+    /// Unix seconds.
+    retry_at: i64,
+}
+impl Failure {
+    /// `chance` is between 0 and 1 and spreads the computers out.
+    fn after(previous: Option<&Self>, release_id: &str, now: i64, chance: f64) -> Self {
+        let failures = previous
+            .filter(|p| p.release_id == release_id)
+            .map_or(0, |p| p.failures)
+            .saturating_add(1);
+        let wait = longer(60, failures, LONGEST_RETRY_SECONDS);
+        Self {
+            release_id: release_id.into(),
+            failures,
+            retry_at: now + spread(wait, chance).as_secs() as i64,
+        }
+    }
+    /// Whether this release has to wait. A newer release never does, and a
+    /// clock that was set back cannot make the wait longer.
+    fn waits(&self, release_id: &str, now: i64) -> bool {
+        self.release_id == release_id
+            && self.retry_at > now
+            && self.retry_at - now <= 2 * LONGEST_RETRY_SECONDS as i64
+    }
+}
+/// `seconds`, doubled for every failure, up to `longest`.
+fn longer(seconds: u64, failures: u32, longest: u64) -> u64 {
+    seconds
+        .saturating_mul(1u64 << failures.min(20))
+        .min(longest.max(seconds))
+}
+/// Up to a fifth shorter or longer, so that computers do not all ask together.
+fn spread(seconds: u64, chance: f64) -> Duration {
+    Duration::from_secs_f64(seconds as f64 * (0.8 + 0.4 * chance.clamp(0.0, 1.0)))
+}
+fn failures_file(state: &LocalState) -> std::path::PathBuf {
+    state.root.join("update-failures.json")
+}
+
+/// Check now and install what is new, also releases that failed before.
 pub async fn update(
     client: &Client,
     state: &LocalState,
     config: &Config,
     app: Option<&str>,
+) -> Result<Value> {
+    check(client, state, config, app, false).await
+}
+/// One question for all apps of this registry. `None`: the server is older and
+/// answers one app at a time.
+async fn ask(client: &Client, items: &[UpdateItem]) -> Result<Option<Updates>> {
+    let mut all = Updates::default();
+    for part in items.chunks(MAX_UPDATE_ITEMS) {
+        let Some(answer) = client.updates(part).await? else {
+            return Ok(None);
+        };
+        all.changed.extend(answer.changed);
+        all.unavailable.extend(answer.unavailable);
+    }
+    Ok(Some(all))
+}
+async fn check(
+    client: &Client,
+    state: &LocalState,
+    config: &Config,
+    app: Option<&str>,
+    automatic: bool,
 ) -> Result<Value> {
     install::flush_install_events(client, state).await?;
     let mut results = vec![];
@@ -20,10 +94,45 @@ pub async fn update(
     if let Some(app) = app {
         ensure!(items.contains_key(app), "{app} is not installed");
     }
+    let scope = auth::service_scope(client.base_url())?;
+    let question: Vec<UpdateItem> = items
+        .values()
+        .filter(|i| i.mcp.is_none() && i.server == scope)
+        .map(|i| UpdateItem {
+            app_id: i.app_id.clone(),
+            channel: i.channel.clone(),
+            target: i.target.clone(),
+            release_id: i.release_id.clone(),
+        })
+        .collect();
+    // One app is one question either way.
+    let answer = if app.is_none() && question.len() > 1 {
+        ask(client, &question).await?
+    } else {
+        None
+    };
+    // A damaged file only means trying again at once.
+    let before: BTreeMap<String, Failure> =
+        state::read_json(&failures_file(state)).unwrap_or_default();
+    let mut failures = before.clone();
+    failures.retain(|app, _| items.contains_key(app));
     for item in items
         .values()
         .filter(|i| app.is_none_or(|app| app == i.app_id))
     {
+        // The release this pass tries to install, once it is known.
+        let mut trying: Option<String> = None;
+        let now = chrono::Utc::now().timestamp();
+        let waiting = |release_id: &str| {
+            before
+                .get(&item.app_id)
+                .filter(|f| automatic && f.waits(release_id, now))
+                .map(|f| {
+                    json!({"app_id":item.app_id,"status":"waiting","failures":f.failures,
+                        "retry_at":chrono::DateTime::from_timestamp(f.retry_at, 0).map(|t| t.to_rfc3339()),
+                        "notice":format!("The last update did not install, so the next try waits. To try now, run silicon-apps update {}.",item.app_id)})
+                })
+        };
         let spec = InstallSpec {
             app_id: item.app_id.clone(),
             channel: item.channel.clone(),
@@ -45,8 +154,17 @@ pub async fn update(
                 if app.is_some(){crate::mcp::ensure_runtime(client,state,config).await?;}
                 return Ok(json!({"app_id":item.app_id,"status":"current","variant":"mcp","command":item.command,"runtime":crate::mcp::RUNTIME}));
             }
+            let current=||json!({"app_id":item.app_id,"status":"current","version":item.version});
+            if let Some(answer)=&answer {
+                let same=|app_id:&str,channel:&str,target:&str|app_id==item.app_id && channel==item.channel && target==item.target;
+                if let Some(problem)=answer.unavailable.iter().find(|p|same(&p.app_id,&p.channel,&p.target)) {return Err(problem.error.clone().into());}
+                let Some(change)=answer.changed.iter().find(|c|same(&c.app_id,&c.channel,&c.target)) else {return Ok(current());};
+                if let Some(receipt)=waiting(&change.release_id){return Ok(receipt);}
+            }
             let latest=client.resolve(&spec,&item.target).await?;
-            if latest.release.id==item.release_id {return Ok(json!({"app_id":item.app_id,"status":"current","version":item.version}));}
+            if latest.release.id==item.release_id {return Ok(current());}
+            if let Some(receipt)=waiting(&latest.release.id){return Ok(receipt);}
+            trying=Some(latest.release.id.clone());
             // A withdrawn release is replaced by the latest good one on its
             // channel, even when that one has a lower version.
             let withdrawn=latest.withdrawn.iter().find(|w|w.release_id==item.release_id).cloned();
@@ -61,12 +179,28 @@ pub async fn update(
             }
             Ok::<_,anyhow::Error>(result)
         }.await;
+        match (&result, &trying) {
+            (Ok(value), _) if value["status"] == "waiting" => {}
+            (Ok(_), _) => {
+                failures.remove(&item.app_id);
+            }
+            (Err(_), Some(release)) => {
+                let failure =
+                    Failure::after(before.get(&item.app_id), release, now, rand::random());
+                failures.insert(item.app_id.clone(), failure);
+            }
+            // The server did not answer: nothing was downloaded.
+            (Err(_), None) => {}
+        }
         results.push(match result {
             Ok(value) => value,
             Err(error) => {
                 json!({"app_id":item.app_id,"status":"failed","error":format!("{error:#}")})
             }
         });
+    }
+    if failures != before {
+        state::atomic_json(&failures_file(state), &failures)?;
     }
     Ok(json!({"items":results}))
 }
@@ -99,6 +233,8 @@ pub async fn run_with_overrides(
         &state.root.join("daemon.json"),
         &json!({"pid":std::process::id(),"started_at":chrono::Utc::now().to_rfc3339()}),
     )?;
+    // Checks in a row without an answer from the server.
+    let mut unanswered = 0u32;
     loop {
         let mut config = state.config()?;
         if let Some(url) = server {
@@ -114,8 +250,13 @@ pub async fn run_with_overrides(
         )
         .await
         {
-            Ok(client) => update(&client, state, &config, None).await,
+            Ok(client) => check(&client, state, &config, None, !once).await,
             Err(error) => Err(error),
+        };
+        unanswered = if result.is_ok() {
+            0
+        } else {
+            unanswered.saturating_add(1)
         };
         let value = match result {
             Ok(value) => json!({"at":chrono::Utc::now().to_rfc3339(),"result":value}),
@@ -158,7 +299,11 @@ pub async fn run_with_overrides(
         if once {
             return Ok(value);
         }
-        let delay = tokio::time::sleep(Duration::from_secs(config.update_interval_seconds.max(10)));
+        let interval = config.update_interval_seconds.max(10);
+        let delay = tokio::time::sleep(spread(
+            longer(interval, unanswered, LONGEST_CHECK_SECONDS),
+            rand::random(),
+        ));
         tokio::pin!(delay);
         loop {
             tokio::select! { _=&mut delay=>break, _=tokio::time::sleep(Duration::from_secs(1))=>{if stop.exists(){return Ok(json!({"status":"stopped"}));}}, _=tokio::signal::ctrl_c()=>return Ok(json!({"status":"stopped"})) }
@@ -733,6 +878,177 @@ pub fn telemetry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failing_release_waits_longer_each_time_and_a_new_one_does_not() {
+        let mut failure = Failure::after(None, "r1", 1_000, 0.5);
+        assert_eq!((failure.failures, failure.retry_at), (1, 1_120));
+        assert!(failure.waits("r1", 1_119));
+        assert!(!failure.waits("r1", 1_120));
+        assert!(!failure.waits("r2", 1_001));
+        let mut waits = vec![];
+        for _ in 0..12 {
+            failure = Failure::after(Some(&failure), "r1", 0, 0.5);
+            waits.push(failure.retry_at);
+        }
+        assert_eq!(&waits[..8], [240, 480, 960, 1920, 3840, 7680, 15360, 21600]);
+        assert_eq!(waits[11], 21600);
+        assert_eq!(Failure::after(Some(&failure), "r2", 0, 0.5).failures, 1);
+        // The clock was set back by a day.
+        assert!(!failure.waits("r1", -86_400));
+    }
+
+    /// What a small stand-in for the server was asked.
+    #[derive(Default)]
+    struct Asked {
+        updates: Vec<Value>,
+        resolves: Vec<String>,
+    }
+    type Seen = std::sync::Arc<std::sync::Mutex<Asked>>;
+    /// Every app has release `r1`, except the apps in `newer`, which have `r2`.
+    /// Nothing can be installed: the releases are not signed.
+    async fn stand_in(batch: bool, newer: &'static [&'static str]) -> (Client, Seen) {
+        use axum::{Json, Router, extract::Path, routing};
+        let seen = Seen::default();
+        let release = |app: &str| if newer.contains(&app) { "r2" } else { "r1" };
+        let (asked, resolved) = (seen.clone(), seen.clone());
+        let mut app = Router::new().route(
+            "/v1/apps/{app}/resolve",
+            routing::get(move |Path(app): Path<String>| {
+                resolved.lock().unwrap().resolves.push(app.clone());
+                let id = release(&app);
+                async move {
+                    Json(json!({"app_id":app,"release":{"id":id,"app_id":app,"channel":"production","version":"2.0.0"},
+                        "package":{"id":"p","target":"linux-x86_64","sha256":"0","size":1,"command":app},"download_path":"/package"}))
+                }
+            }),
+        );
+        if batch {
+            app = app.route(
+                "/v1/updates",
+                routing::post(move |Json(body): Json<Value>| {
+                    asked.lock().unwrap().updates.push(body.clone());
+                    async move {
+                        let mut changed = vec![];
+                        let mut unavailable = vec![];
+                        for item in body["items"].as_array().unwrap() {
+                            let app = item["app_id"].as_str().unwrap();
+                            if app == "hidden" {
+                                unavailable.push(json!({"app_id":app,"channel":item["channel"],"target":item["target"],
+                                    "error":{"status":404,"code":"not_found","message":"Not found."}}));
+                            } else if item["release_id"] != release(app) {
+                                changed.push(json!({"app_id":app,"channel":item["channel"],"target":item["target"],
+                                    "release_id":release(app),"version":"2.0.0"}));
+                            }
+                        }
+                        Json(json!({"changed":changed,"unavailable":unavailable}))
+                    }
+                }),
+            );
+        }
+        // The server's answer to a call that it does not know.
+        let app = app.fallback(|| async {
+            let error = json!({"code":"not_found","message":"The requested app or resource is unavailable."});
+            (axum::http::StatusCode::NOT_FOUND, Json(json!({"error":error})))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (
+            Client::new(&format!("http://{address}"), None).unwrap(),
+            seen,
+        )
+    }
+    fn installed(state: &LocalState, client: &Client, apps: &[String]) {
+        let server = auth::service_scope(client.base_url()).unwrap();
+        let all: serde_json::Map<String, Value> = apps
+            .iter()
+            .map(|app| {
+                (app.clone(), json!({"app_id":app,"channel":"production","version":"1.0.0","target":"linux-x86_64","command":app,
+                    "release_id":"r1","package_id":"p","sha256":"0","installed_at":"2026-01-01T00:00:00Z","server":server}))
+            })
+            .collect();
+        state::atomic_json(&state.root.join("installed.json"), &all).unwrap();
+    }
+    fn statuses(result: &Value) -> Vec<&str> {
+        let items = result["items"].as_array().unwrap();
+        items
+            .iter()
+            .map(|i| i["status"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn many_installed_apps_are_one_question() {
+        let (client, seen) = stand_in(true, &[]).await;
+        let home = tempfile::tempdir().unwrap();
+        let state = LocalState::new(home.path()).unwrap();
+        let mut apps: Vec<String> = (0..100).map(|n| format!("app-{n}")).collect();
+        apps.push("hidden".into());
+        installed(&state, &client, &apps);
+        let result = check(&client, &state, &Config::default(), None, true)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        // 101 apps: two questions of at most 100, and no app asked for alone.
+        assert_eq!(seen.updates.len(), 2);
+        assert!(seen.resolves.is_empty());
+        let statuses = statuses(&result);
+        assert_eq!(statuses.iter().filter(|s| **s == "current").count(), 100);
+        assert_eq!(statuses.iter().filter(|s| **s == "failed").count(), 1);
+        assert!(!failures_file(&state).exists());
+    }
+    #[tokio::test]
+    async fn an_older_server_is_asked_app_by_app() {
+        let (client, seen) = stand_in(false, &[]).await;
+        let home = tempfile::tempdir().unwrap();
+        let state = LocalState::new(home.path()).unwrap();
+        installed(&state, &client, &["one".into(), "two".into()]);
+        let result = check(&client, &state, &Config::default(), None, true)
+            .await
+            .unwrap();
+        assert_eq!(statuses(&result), ["current", "current"]);
+        assert_eq!(seen.lock().unwrap().resolves, ["one", "two"]);
+    }
+    #[tokio::test]
+    async fn a_failed_update_waits_but_a_person_can_try_again() {
+        for batch in [true, false] {
+            let (client, seen) = stand_in(batch, &["broken"]).await;
+            let home = tempfile::tempdir().unwrap();
+            let state = LocalState::new(home.path()).unwrap();
+            installed(&state, &client, &["broken".into(), "fine".into()]);
+            let config = Config::default();
+            let run = |automatic| check(&client, &state, &config, None, automatic);
+            assert_eq!(statuses(&run(true).await.unwrap()), ["failed", "current"]);
+            let saved: BTreeMap<String, Failure> =
+                state::read_json(&failures_file(&state)).unwrap();
+            assert_eq!((saved.len(), saved["broken"].failures), (1, 1));
+            let tries = |app: &str| {
+                let seen = seen.lock().unwrap();
+                seen.resolves.iter().filter(|a| *a == app).count()
+            };
+            let before = tries("broken");
+            let waiting = run(true).await.unwrap();
+            assert_eq!(statuses(&waiting), ["waiting", "current"]);
+            assert_eq!(waiting["items"][0]["failures"], 1);
+            // With the new question not even the release is read again.
+            assert_eq!(tries("broken") - before, usize::from(!batch));
+            assert_eq!(statuses(&run(false).await.unwrap()), ["failed", "current"]);
+            let saved: BTreeMap<String, Failure> =
+                state::read_json(&failures_file(&state)).unwrap();
+            assert_eq!(saved["broken"].failures, 2);
+        }
+    }
+    #[test]
+    fn pauses_are_spread_and_stay_within_a_fifth() {
+        assert_eq!(spread(60, 0.0).as_secs(), 48);
+        assert_eq!(spread(60, 1.0).as_secs(), 72);
+        assert_eq!(longer(60, 0, LONGEST_CHECK_SECONDS), 60);
+        assert_eq!(longer(60, 3, LONGEST_CHECK_SECONDS), 480);
+        assert_eq!(longer(60, u32::MAX, LONGEST_CHECK_SECONDS), 600);
+        // A longer interval that somebody set is never shortened.
+        assert_eq!(longer(3600, 5, LONGEST_CHECK_SECONDS), 3600);
+    }
     #[tokio::test]
     async fn supervisor_restart_cannot_clear_a_stop_request() {
         let home = tempfile::tempdir().unwrap();
