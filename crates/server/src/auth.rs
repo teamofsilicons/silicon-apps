@@ -578,7 +578,12 @@ pub async fn handle_auth(
             .pkce(&pkce)
             .scopes(["profile", "email"]);
         let mut url = provider(s).await?.authorization_endpoint.clone();
-        url.set_query(s.accounts.authorize_url(&params).query());
+        let request = s
+            .accounts
+            .authorize_url(&params)
+            .await
+            .map_err(accounts_error)?;
+        url.set_query(request.query());
         return Ok((
             [(
                 "Set-Cookie",
