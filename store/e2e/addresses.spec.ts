@@ -51,7 +51,8 @@ test("other /api calls get a 404 that names the backend, whoever signs them", as
 test("an app's pictures load through the store, from their address at the API", async ({ request }) => {
   const page = await (await request.get("/apps/briefcase")).text();
   const pictures = [...new Set([...page.matchAll(/<img [^>]*src="([^"]*\/media\/[^"]*)"/g)].map(match => match[1]))];
-  expect(pictures.length).toBeGreaterThanOrEqual(4);
+  // Its three screenshots. Briefcase's icon is one of the store's own files (public/icons).
+  expect(pictures).toHaveLength(3);
   for (const picture of pictures) {
     expect(picture).toMatch(/^\/api\/v1\/apps\/briefcase\/media\/[a-f0-9]{64}$/);
     const response = await request.get(picture);
@@ -63,8 +64,9 @@ test("an app's pictures load through the store, from their address at the API", 
 
 test("coming back from Silicon Accounts still reaches the API at the address Accounts knows", async ({ request }) => {
   const response = await request.get("/v1/auth/callback?state=unknown&code=x", { maxRedirects: 0 });
-  expect(response.status()).toBe(400);
-  expect((await response.json()).error.message).toContain("sign-in");
+  // The API's own answer to a sign-in that this browser did not start.
+  expect(response.status()).toBe(403);
+  expect((await response.json()).error.code).toBe("oauth_state_mismatch");
 });
 
 test("the developer site's earlier host redirects", async ({ request }) => {

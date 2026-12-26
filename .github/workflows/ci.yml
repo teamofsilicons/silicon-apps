@@ -79,9 +79,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.98.0"
-      - name: Build the API that the browser tests run against
+      - name: Build the API that the browser tests run against, and what gives it their sample data
         working-directory: .
-        run: cargo build -p silicon-apps-server --bin apps-server --locked --target-dir target/integration
+        run: cargo build -p silicon-apps-server -p silicon-apps-move-data --locked --target-dir target/integration
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: store/package.json
