@@ -204,14 +204,16 @@ async fn event(body: &mut Body) -> Option<Value> {
     .await
     .expect("event stream stalled")
 }
-// Poll through the opening comment and initial catch-up before committing an event.
+// Let the opening comment and the initial catch-up pass before committing an event: the
+// catch-up would find that event itself, without Ting. It asks the database, so it takes a moment.
 async fn listening(mut body: Body) -> JoinHandle<(Option<Value>, Body)> {
     let (ready, wait) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let value = {
             let future = event(&mut body);
             tokio::pin!(future);
-            assert!(futures_util::poll!(&mut future).is_pending());
+            let caught_up = tokio::time::timeout(Duration::from_secs(1), &mut future);
+            assert!(caught_up.await.is_err(), "nothing has happened yet");
             ready.send(()).unwrap();
             future.await
         };
