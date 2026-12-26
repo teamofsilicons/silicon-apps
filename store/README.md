@@ -140,7 +140,7 @@ the ports, and `E2E_DEV=1` tests `next dev` instead of the build.
 The store is on the account site's design (silicon-accounts web, branch `compact`), as Silicon Starter and Silicon
 Organizations are:
 
-- **Silicon UI from npm**: `@teamofsilicons/silicon-ui@0.5.0`, unpatched (0.5.0 carries the account site's former
+- **Silicon UI from npm**: `@teamofsilicons/silicon-ui@0.10.0`, unpatched (since 0.5.0 it carries the account site's former
   local patch, teamofsilicons/silicon-ui#28 to #40). `@teamofsilicons/silicon-ui/styles.css` loads
   first, then `styles/tokens.css`.
 - **Tokens** (`styles/tokens.css`, the account site's, copied through Starter): Allo on trial as the site's face (2026-11-18: Josh Puckett's variable font, SIL OFL 1.1, self-hosted from `assets/fonts/allo` with its licence and loaded on every page by `app/fonts.ts`; its roundness axis set to 20 of 100 in `styles/base.css`, on every element, since the `font` shorthand resets it; the system font is the fallback), where it was the system font, the type roles
