@@ -718,8 +718,13 @@ pub async fn handle_auth(
                 .await
         }
         "auth/refresh" => {
-            app.refresh(crate::store::str_field(&body, "refresh_token")?)
-                .await
+            let token = crate::store::str_field(&body, "refresh_token")?;
+            // A program names its renewal. When the answer gets lost it sends the same one again,
+            // and Accounts repeats its answer instead of ending the sign-in.
+            match headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()) {
+                Some(key) => app.refresh_with_key(token, key).await,
+                None => app.refresh(token).await,
+            }
         }
         _ => return Err(ApiError::missing()),
     }

@@ -24,10 +24,39 @@ pub fn from_saved(url: &str) -> String {
         _ => url.into(),
     }
 }
+/// The spelling to write to disk: for the official backends the earlier one, see [`from_saved`].
+/// Two versions can share one home, because Silicon's installer brings its own copy, and programs
+/// before 0.4.2 refuse sign-ins and installs that name another address than theirs.
+pub fn to_saved(url: &str) -> String {
+    match url.trim().trim_end_matches('/') {
+        APPS_BACKEND => APPS_PAGES.into(),
+        ACCOUNTS_BACKEND => ACCOUNTS_PAGES.into(),
+        _ => url.into(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_data_names_the_official_backends_as_every_version_knows_them() {
+        assert_eq!(to_saved(APPS_BACKEND), "https://apps.teamofsilicons.com");
+        assert_eq!(
+            to_saved("https://backend.accounts.teamofsilicons.com/"),
+            "https://accounts.teamofsilicons.com"
+        );
+        for official in [APPS_BACKEND, ACCOUNTS_BACKEND] {
+            assert_eq!(from_saved(&to_saved(official)), official);
+        }
+        for other in [
+            "https://apps.example.com/tenant/",
+            "http://127.0.0.1:4310",
+            "",
+        ] {
+            assert_eq!(to_saved(other), other);
+        }
+    }
 
     #[test]
     fn only_the_earlier_official_addresses_become_the_new_ones() {

@@ -79,6 +79,45 @@ async fn a_home_from_before_the_move_stays_with_the_same_services() {
     assert_eq!(theirs[0].key_id, "theirs");
 }
 
+/// Programs before 0.4.2 refuse another spelling than theirs, and two versions can share a home:
+/// Silicon's installer brings its own copy of `silicon-apps`.
+#[test]
+fn an_older_program_in_the_same_home_can_read_what_this_one_saves() {
+    let home = tempfile::tempdir().unwrap();
+    let state = LocalState::new(home.path()).unwrap();
+    let config = Config::default();
+    state.save_config(&config).unwrap();
+    let items = serde_json::from_value(
+        json!({"ring":installed(DEFAULT_URL),"other":installed("https://apps.example.com")}),
+    )
+    .unwrap();
+    state.save_installed(&items).unwrap();
+    let tokens = serde_json::from_value(
+        json!({"access_token":"access","refresh_token":"refresh","expires_in":3600}),
+    )
+    .unwrap();
+    auth::save(&state, &config, tokens).unwrap();
+
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(state.root.join(name)).unwrap()).unwrap()
+    };
+    for name in ["config.json", "session.json"] {
+        assert_eq!(read(name)["server"], OLD_APPS, "{name}");
+        assert_eq!(read(name)["accounts_url"], OLD_ACCOUNTS, "{name}");
+    }
+    assert_eq!(read("installed.json")["ring"]["server"], OLD_APPS);
+    assert_eq!(
+        read("installed.json")["other"]["server"],
+        "https://apps.example.com"
+    );
+    // This program calls the backends themselves all the same.
+    assert_eq!(state.config().unwrap().server, DEFAULT_URL);
+    assert_eq!(state.installed().unwrap()["ring"].server, DEFAULT_URL);
+    let session = auth::read(&state).unwrap().unwrap();
+    assert_eq!(session.server, DEFAULT_URL);
+    assert_eq!(session.accounts_url, endpoints::ACCOUNTS_BACKEND);
+}
+
 #[tokio::test]
 async fn another_accounts_backend_still_needs_its_own_sign_in() {
     let home = tempfile::tempdir().unwrap();

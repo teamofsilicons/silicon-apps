@@ -201,6 +201,79 @@ async fn daemon_once_exits_unsuccessfully_when_an_app_cannot_be_updated() {
 }
 
 #[tokio::test]
+async fn an_ended_sign_in_stops_neither_public_commands_nor_updates() {
+    use axum::{Json, Router, http::StatusCode, routing};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let renewals = Arc::new(AtomicUsize::new(0));
+    let asked = renewals.clone();
+    let app = Router::new()
+        .route(
+            "/v1/auth/refresh",
+            routing::post(move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":{"code":"accounts_error","message":"Used before.","hint":""}})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/apps",
+            routing::get(|headers: axum::http::HeaderMap| async move {
+                assert!(!headers.contains_key("Authorization"));
+                Json(json!({"items":[{"app_id":"briefcase"}]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let state = LocalState::new(home.path()).unwrap();
+    let config = silicon_apps_client::Config {
+        server: server.clone(),
+        ..Default::default()
+    };
+    silicon_apps_client::auth::save(
+        &state,
+        &config,
+        serde_json::from_value(json!({"access_token":"old","refresh_token":"used","expires_in":0}))
+            .unwrap(),
+    )
+    .unwrap();
+    let run = async |arguments: &[&str]| {
+        apps(home.path())
+            .args(["--apps-backend-url", &server])
+            .args(arguments)
+            .output()
+            .await
+            .unwrap()
+    };
+    let updater = run(&["daemon", "run", "--once"]).await;
+    assert_eq!(updater.status.code(), Some(0));
+    let updater: Value = serde_json::from_slice(&updater.stdout).unwrap();
+    assert_eq!(updater["result"]["items"], json!([]));
+    assert!(
+        updater["sign_in"]
+            .as_str()
+            .unwrap()
+            .contains("silicon-apps login")
+    );
+    let search = run(&["search", "briefcase"]).await;
+    assert_eq!(search.status.code(), Some(0));
+    let search: Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(search["items"][0]["app_id"], "briefcase");
+    let status = run(&["login", "status"]).await;
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["authenticated"], false);
+    assert_eq!(renewals.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn validation_returns_all_schema_and_semantic_errors_together() {
     let home = tempfile::tempdir().unwrap();
     let package = tempfile::tempdir().unwrap();

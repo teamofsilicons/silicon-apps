@@ -126,7 +126,10 @@ impl LocalState {
     }
     pub fn save_config(&self, config: &Config) -> Result<()> {
         self.initialize()?;
-        atomic_json(&self.root.join("config.json"), config)
+        let mut config = config.clone();
+        config.server = endpoints::to_saved(&config.server);
+        config.accounts_url = endpoints::to_saved(&config.accounts_url);
+        atomic_json(&self.root.join("config.json"), &config)
     }
     pub fn installed(&self) -> Result<BTreeMap<String, Installed>> {
         let mut items: BTreeMap<String, Installed> = read_json(&self.root.join("installed.json"))?;
@@ -137,7 +140,11 @@ impl LocalState {
     }
     pub fn save_installed(&self, items: &BTreeMap<String, Installed>) -> Result<()> {
         self.initialize()?;
-        atomic_json(&self.root.join("installed.json"), items)
+        let mut items = items.clone();
+        for item in items.values_mut() {
+            item.server = endpoints::to_saved(&item.server);
+        }
+        atomic_json(&self.root.join("installed.json"), &items)
     }
     pub fn lock(&self, name: &str) -> Result<LocalLock> {
         ensure!(
