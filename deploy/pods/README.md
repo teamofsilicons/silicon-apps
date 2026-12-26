@@ -94,6 +94,7 @@ the new one in between is only there.
 - It makes a private copy of the SQLite database in `TMPDIR` and opens only this copy, because opening a SQLite database can create files
   next to it. The scratch folder needs room for the whole database. Changes that a killed server left in `apps.sqlite-wal` come along.
 - It copies the files first, then all rows in one transaction, then reads both sides again and compares every value and every byte.
+- What was found the same is written down in the table `data_moves`, with the number of rows and one checksum for each table and folder.
 - `--check-only` copies nothing and only compares. `--database-file` names a database outside the folder, such as one from a backup.
 - It ends with an error when it finds a table, a column or a file in `packages` or `media` that it does not know, a damaged file, or a
   text that Postgres cannot hold. It never repairs or changes a value.
