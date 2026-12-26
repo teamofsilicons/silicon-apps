@@ -10,14 +10,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: apps-pods-${{ github.ref_name == 'pods/server' && 'server' || 'move' }}
+  group: apps-pods-${{ github.ref_name == 'pods/move' && 'move' || 'server' }}
   cancel-in-progress: true
 
 jobs:
   check:
     name: ${{ github.ref_name }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -47,12 +47,21 @@ jobs:
           docker run --rm --read-only --user 65532:65532 silicon-apps-move-data --version
           docker build -t silicon-apps .
           docker images | grep silicon-apps
+      # Every part runs, whatever happened before, so that one run shows all faults.
       - name: Everything joined
         if: github.ref_name == 'pods/updater'
         run: |
-          cargo check --workspace --all-targets --locked
           failed=0
-          scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked --no-fail-fast || failed=1
-          scripts/with-postgres.sh cargo test -p silicon-apps-client -p silicon-apps-cli --locked --no-fail-fast || failed=1
-          scripts/with-postgres.sh cargo test -p silicon-apps-server --locked --no-fail-fast --lib --test updates --test discovery || failed=1
+          part() { echo "== $*"; "$@" || { echo "FAIL $*"; failed=1; }; }
+          docker build -q -t silicon-apps . > image.log 2>&1 & image=$!
+          part scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked --no-fail-fast
+          part scripts/with-postgres.sh cargo test -p silicon-apps-server --locked --no-fail-fast
+          part scripts/with-postgres.sh cargo test -p silicon-apps-client --locked --no-fail-fast
+          part scripts/with-postgres.sh cargo test -p silicon-apps-cli --locked --no-fail-fast
+          part cargo test -p silicon-apps-package --locked --no-fail-fast
+          part wait "$image"; tail -40 image.log
+          part docker build -q -t silicon-apps-move-data --target move-data .
+          part docker run --rm --read-only --user 65532:65532 silicon-apps-move-data --version
+          docker images | grep silicon-apps
+          part bash deploy/pods/two-copies.sh silicon-apps
           exit $failed
