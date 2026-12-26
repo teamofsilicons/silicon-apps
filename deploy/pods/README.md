@@ -17,6 +17,7 @@ moment, because no copy keeps anything for itself:
 | `deploy/pods/test.sh` | All backend tests against a finished image, one command |
 | `deploy/pods/two-copies.sh` | The test that two copies work as one |
 | `deploy/pods/old-to-new.sh` | The whole way from the old server to the new one, with made-up data |
+| `deploy/pods/measure.sh` | How much one small copy needs and how fast it is, to compare two commits. Not a test |
 | `migrations/postgres/` | The tables |
 | `crates/storage` | How the server and `move-data` reach Postgres and S3 |
 | `crates/move-data` | Copies the old SQLite database and files, and compares |
