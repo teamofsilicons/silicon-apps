@@ -616,7 +616,7 @@ class WorkerPlatformTests(unittest.TestCase):
         unit = installer.binfmt_unit()
         lines = unit.splitlines()
         for line in ('Type=oneshot', 'RemainAfterExit=yes', 'After=docker.service', 'Requires=docker.service',
-                     'RequiresMountsFor=/proc/sys/fs/binfmt_misc', 'Before=silicon-apps-runner.service', 'WantedBy=multi-user.target'):
+                     'RequiresMountsFor=%s' % installer.BINFMT_MISC, 'Before=silicon-apps-runner.service', 'WantedBy=multi-user.target'):
             self.assertIn(line, lines)
         self.assertIn('ExecStart=' + ' '.join(['/usr/bin/docker'] + installer.binfmt_command()[1:]), lines)
         check = next(line for line in lines if line.startswith('ExecStartPost=/bin/sh -c '))
