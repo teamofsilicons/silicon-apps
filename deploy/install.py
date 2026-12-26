@@ -540,13 +540,15 @@ def register_emulators(attempts=10):
 
 def binfmt_unit():
     """Oneshot unit that re-registers ARM emulation at boot, before the worker starts. Registrations
-    are kernel state that a reboot clears. `$$` is systemd's escape for a literal dollar sign."""
+    are kernel state that a reboot clears, and that the kernel drops as soon as nobody has binfmt_misc
+    mounted. At boot it is only an automount: without RequiresMountsFor the container would be the only
+    one, and its registrations would end with it. `$$` is systemd's escape for a literal dollar sign."""
     check = ('for n in %s; do i=0; until head -n 1 %s/$$n 2>/dev/null | grep -qx enabled && '
              'grep -Eq "^flags: [A-Z]*F" %s/$$n; do i=$$((i+1)); if [ $$i -ge 10 ]; then '
              'echo "$$n is not registered with the F flag" >&2; exit 1; fi; sleep 1; done; done'
              % (' '.join(EMULATORS), BINFMT_MISC, BINFMT_MISC))
     return ('[Unit]\nDescription=Silicon Apps QEMU emulation for linux-aarch64 and linux-armv7hf validation\n'
-            'After=docker.service\nRequires=docker.service\nBefore=' + RUNNER_SERVICE + '.service\n'
+            'After=docker.service\nRequires=docker.service\nRequiresMountsFor=%s\nBefore=%s.service\n' % (BINFMT_MISC, RUNNER_SERVICE) +
             '[Service]\nType=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=180\n'
             'ExecStart=' + ' '.join(binfmt_command('/usr/bin/docker')) + '\n'
             "ExecStartPost=/bin/sh -c '" + check + "'\n"
