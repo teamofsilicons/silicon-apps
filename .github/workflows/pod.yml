@@ -80,4 +80,4 @@ jobs:
       - if: ${{ !cancelled() }}
         run: deploy/pods/say-why.sh bash deploy/pods/test.sh silicon-apps
       - if: ${{ !cancelled() }}
-        run: deploy/pods/say-why.sh bash deploy/pods/old-to-new.sh silicon-apps silicon-apps-move-data
+        run: deploy/pods/say-why.sh bash deploy/pods/old-to-new.sh silicon-apps silicon-apps  # /move-data from the server's image, as in the cluster

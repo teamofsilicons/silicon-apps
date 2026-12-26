@@ -1,8 +1,8 @@
 # Two small images for ARM Linux from one file:
-#   docker build -t silicon-apps .                              the server
-#   docker build -t silicon-apps-move-data --target move-data . copies the old data, runs once
+#   docker build -t silicon-apps .                              the server, and /move-data, which copies the old data once
+#   docker build -t silicon-apps-move-data --target move-data . only /move-data
 # Both lines with a Debian name change together, and pod.yml tests with the Rust version of the first one.
-# The move is not in the server's image: it needs the old folder and is over after one day.
+# The cluster runs /move-data from the server's image, because it knows only one image for each app.
 FROM rust:1-trixie AS source
 WORKDIR /src
 COPY . .
@@ -19,5 +19,6 @@ RUN cargo build --release --locked -p silicon-apps-server --bin apps-server && i
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /out/server /server
+COPY --from=build-move-data /out/move-data /move-data
 EXPOSE 8080
 ENTRYPOINT ["/server"]

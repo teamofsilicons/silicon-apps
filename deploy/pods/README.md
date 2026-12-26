@@ -12,7 +12,7 @@ moment, because no copy keeps anything for itself:
 
 | File | What it is |
 | --- | --- |
-| `Dockerfile` | Two images: the server, and `move-data`, which runs once |
+| `Dockerfile` | The server's image. `/move-data`, which runs once, is in it too, and also in a small image of its own |
 | `deploy/pod.yaml` | What the infrastructure has to know |
 | `deploy/pods/test.sh` | All backend tests against a finished image, one command |
 | `deploy/pods/two-copies.sh` | The test that two copies work as one |
@@ -49,8 +49,8 @@ The whole way from the old server to the new one, with made-up data. It builds t
 moves everything, starts two new copies, and compares their answers with the old ones:
 
 ```sh
-docker build -t silicon-apps . && docker build -t silicon-apps-move-data --target move-data .
-bash deploy/pods/old-to-new.sh silicon-apps silicon-apps-move-data
+docker build -t silicon-apps .
+bash deploy/pods/old-to-new.sh silicon-apps silicon-apps
 ```
 
 The tests of the storage and the move:
@@ -117,7 +117,7 @@ box=(--rm --network host --read-only --cap-drop ALL -v CERTIFICATES:/certificate
 
 docker run "${box[@]}" --tmpfs /tmp -e APPS_SIGNING_KEYS -e APPS_REVOKED_SIGNING_KEYS REGISTRY/silicon-apps:COMMIT migrate
 docker run "${box[@]}" --user "$(stat -c %u:%g /data/old)" -v /data/old:/old:ro -v /data/scratch:/tmp \
-  REGISTRY/silicon-apps-move-data:COMMIT --from /old | tee move-data.txt
+  --entrypoint /move-data REGISTRY/silicon-apps:COMMIT --from /old | tee move-data.txt
 docker run "${box[@]}" --tmpfs /tmp -e APPS_SIGNING_KEYS -e APPS_REVOKED_SIGNING_KEYS REGISTRY/silicon-apps:COMMIT migrate
 ```
 

@@ -72,4 +72,4 @@ stop_seconds: 30
 live_connections: true     # event streams, with a sign of life at least every 30 seconds
 workers: []                # the package checker is a separate x86 server, not a worker of this image
 jobs: []
-data_today: sqlite         # and files, both copied by the move-data image
+data_today: sqlite         # and files, both copied by /move-data in the server's image
