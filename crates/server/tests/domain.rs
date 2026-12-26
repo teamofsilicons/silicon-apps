@@ -120,10 +120,10 @@ async fn publish(s: &mut Store, w: &Identity, id: &str) {
     )
     .await
     .unwrap();
-    let packages: Vec<_> = REQUIRED_RELEASE_TARGETS
-        .into_iter()
-        .map(|target| package(s, w, id, target).await["id"].clone())
-        .collect();
+    let mut packages = vec![];
+    for target in REQUIRED_RELEASE_TARGETS {
+        packages.push(package(s, w, id, target).await["id"].clone());
+    }
     change(
         s,
         Some(w),
@@ -1289,10 +1289,10 @@ async fn a_new_app_needs_a_tagline_to_publish() {
             .any(|e| e["field"] == "tagline"),
         "{readiness}"
     );
-    let packages: Vec<_> = REQUIRED_RELEASE_TARGETS
-        .into_iter()
-        .map(|target| package(&mut s, &alice, "untagged", target).await["id"].clone())
-        .collect();
+    let mut packages = vec![];
+    for target in REQUIRED_RELEASE_TARGETS {
+        packages.push(package(&mut s, &alice, "untagged", target).await["id"].clone());
+    }
     change(
         &mut s,
         Some(&alice),
