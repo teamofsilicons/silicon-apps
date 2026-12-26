@@ -1,5 +1,12 @@
 # Native production deployment
 
+**The API moved.** Since 26 December 2026 it runs in pods in AWS `ap-south-1` (Mumbai), see
+[pods/README.md](pods/README.md). What this page says about the API host, Caddy, its secret and its backups describes the
+old server in `us-east-2`.
+
+**The package checker is still installed as described here**, on its own server. Since 27 December 2026 that server is
+in Mumbai too: only the pods can reach its port, and it can only reach the internet, over HTTPS.
+
 The API runs on one ARM64 host at `backend.apps.teamofsilicons.com`, beside one
 separate x86_64 validation host, both in AWS `us-east-2`. The store's pages run
 on Vercel at `apps.teamofsilicons.com` and are not part of this deployment; see
@@ -58,9 +65,6 @@ publish a catalog app.
    that version after cutover as well. The secret argument is an ARN; never put
    secret values in SSM command text.
    `deploy/ssm.py INSTANCE SCRIPT` executes a reviewed, secret-free command file.
-
-The package checker alone needs neither the API's build nor a bucket: `deploy/package.py --worker` makes a small
-archive, and `install.py --role worker --parameter NAME --region REGION` reads the runner token from Parameter Store.
 
 The installer reads runtime values with the instance's own role and writes
 root-readable environment files. Complete releases live at
@@ -225,8 +229,8 @@ Emulation is registered for those two architectures only, by the official
 emulator once, so every validation container can use it without the emulator
 in its image, network or filesystem. Registrations are kernel state that a
 reboot clears, so the installer adds `silicon-apps-binfmt.service`, a oneshot
-unit that registers again at boot from the local pinned image
-(`--pull=never`), checks that both entries are enabled with the F flag, and
+unit that waits until `binfmt_misc` is really mounted, registers again at boot
+from the local pinned image (`--pull=never`), checks that both entries are enabled with the F flag, and
 runs before the worker. The worker unit requires it: if emulation cannot be
 registered the worker stays down, and uploads get the retryable "worker
 unavailable" answer instead of ARM packages failing validation.
@@ -257,6 +261,17 @@ On the worker host the installer, in order:
    they only let ARM programs run under QEMU. The installer prints each
    target's result under `platforms`.
 
+The worker needs neither the API's build nor a bucket. `deploy/package.py --worker` makes a small archive with the
+installer, the runner and its test. On the server, as root:
+
+```sh
+python3 deploy/install.py --role worker --archive ARCHIVE --sha256 SHA256 --revision REVISION \
+  --parameter PARAMETER_NAME --region REGION
+```
+
+`--parameter` names a Parameter Store parameter that holds only the runner token. The server's role may read that one
+parameter and nothing else, because the server runs other people's programs.
+
 Isolation flags, limits and tokens are unchanged. Keep the pinned images on the
 host: the runner and the boot unit never pull, so `docker image prune -a` would
 make validation fail. To move to a newer runtime, resolve the new index's four
@@ -265,8 +280,9 @@ update `WORKER_IMAGES` and its comment, and release the worker.
 
 After a successful worker install, run `deploy/verify-worker.py --target T` on
 the worker with a checksum-verified package for each Linux target, then add the
-verified targets to the API secret's `APPS_RUNNER_TARGETS` (comma separated)
-and restart the API. A target the API lists but the worker has not verified
+verified targets to the API's `APPS_RUNNER_TARGETS` (comma separated)
+and restart the API. Restart the worker's server once as well and test again: the
+emulation must come back by itself. A target the API lists but the worker has not verified
 must not be enabled; `production.json` records the targets actually live.
 
 ## Release signing key
