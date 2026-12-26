@@ -92,14 +92,14 @@ With no Apps API running, pages say the catalog is not answering. For a full loc
 build the API from the repository root, then start the fixture API on port 4510 and the store against it:
 
 ```sh
-CARGO_TARGET_DIR=target/integration cargo build -p silicon-apps-server --bin apps-server   # repository root
-node scripts/e2e-api.mjs                                                                   # store/, keeps running
+CARGO_TARGET_DIR=target/integration cargo build -p silicon-apps-server -p silicon-apps-move-data   # repository root
+pnpm e2e:api                                                                               # store/, keeps running, needs Docker
 SILICON_APPS_BACKEND_URL=http://127.0.0.1:4510 SILICON_APPS_URL=http://127.0.0.1:8710 pnpm dev            # store/, another terminal
 ```
 
 `scripts/e2e-api.mjs` wipes and re-creates `../.dev/store-e2e-fixture`, runs the API with `APPS_DEV_AUTH=1` (fixture
 accounts, loopback only), seeds it with `scripts/seed-fixture.mjs` (public, private and draft apps, signed and
-withdrawn releases, reviews, pictures) and restarts it so it signs the seeded releases. To browse as a fixture account,
+withdrawn releases, reviews, pictures), moves that into Postgres and signs the seeded releases. To browse as a fixture account,
 set the cookie `apps_session=e2e-mira-session` (c:mira, who can see the private Team Vault), `e2e-nova-session`
 (si:nova) or `e2e-ada-session` (c:ada).
 
