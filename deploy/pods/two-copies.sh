@@ -26,7 +26,7 @@ if [ -z "$image" ]; then
   must docker build -q -t "$image" . >/dev/null
 fi
 
-must docker run -d --name "$run-postgres" -e POSTGRES_PASSWORD=test --tmpfs /var/lib/postgresql/data postgres:17-alpine >/dev/null
+must docker run -d --name "$run-postgres" -e POSTGRES_PASSWORD=test --tmpfs /var/lib/postgresql postgres:18-alpine >/dev/null
 network="container:$run-postgres"
 must docker run -d --name "$run-files" --network "$network" adobe/s3mock:5.2.3 >/dev/null
 must docker run -d --name "$run-client" --network "$network" python:3.13-alpine sleep infinity >/dev/null
