@@ -17,6 +17,7 @@ pub mod signing;
 pub mod store;
 pub mod subscriptions;
 pub mod ting;
+pub mod updates;
 pub mod user_storage;
 
 use axum::{
@@ -535,6 +536,9 @@ async fn dispatch(
         return Ok(Json(discovery::capabilities(&s, &q).await?).into_response());
     }
     let raw = read_body(&s, &method, path, &headers, body).await?;
+    if path == "updates" {
+        return Ok(Json(updates::handle(&s, &headers, &client, &raw).await?).into_response());
+    }
     if path.starts_with("auth/") {
         return auth::handle_auth(&s, path, &method, &q, &headers, &raw).await;
     }

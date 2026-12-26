@@ -3,39 +3,21 @@
 //! only the account the operator reserved it for may claim it.
 use serde_json::{Value, json};
 use silicon_apps_server::{
-    AppState,
     config::{Config, HistoricalAppIds},
     router,
 };
 use std::path::Path;
 use tokio::process::Command;
 
+#[path = "../../server/tests/common/mod.rs"]
+mod common;
+
 fn config(dir: &Path) -> Config {
     Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.to_owned(),
-        dev_auth: true,
-        organizations_url: None,
-        accounts_url: "http://127.0.0.1:1".into(),
-        accounts_app_secret: None,
-        accounts_service_token: None,
-        ting_url: None,
-        public_url: "http://127.0.0.1:4311".into(),
-        pages_url: "http://127.0.0.1:4311".into(),
-        pages_key: None,
-        allowed_origins: vec!["http://127.0.0.1:4311".into()],
-        runner_url: None,
-        runner_token: None,
-        runner_targets: vec![],
-        mail_url: None,
-        mail_token: None,
-        import_accounts: false,
         historical_app_ids: HistoricalAppIds::parse("dm:alice").unwrap(),
         rate_limit_reads_per_minute: 0,
         rate_limit_writes_per_minute: 0,
-        rate_limit_streams: 10,
-        signing_keys: None,
-        revoked_signing_keys: vec![],
+        ..common::config(dir)
     }
 }
 /// Exit code, stdout JSON and stderr JSON of one `silicon-apps --json` run.
@@ -69,7 +51,7 @@ async fn run(home: &Path, server: &str, token: Option<&str>, args: &[&str]) -> (
 async fn availability_and_create_leave_historical_ids_to_the_server() {
     let data = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let state = AppState::new(config(data.path())).unwrap();
+    let state = common::open_state(config(data.path())).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let app = router(state.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();

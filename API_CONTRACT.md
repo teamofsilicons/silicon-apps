@@ -55,6 +55,15 @@ Runtime `GET`/`PATCH /v1/apps/{app_id}/storage/users/{user_uuid}` and `POST .../
 - `GET /apps/{app_id}/releases?channel=production|development` → `{items:[Release]}`; app visibility enforced.
 - `POST /apps/{app_id}/releases/{release_id}/promote` body `{version:"2.0.0"}` → Release; creates immutable production release using development package bytes, versions independent per channel.
 - `GET /apps/{app_id}/resolve?channel=production|development&version=1.2.3&target=macos-aarch64` → `{app_id,release:Release,package:Package,download_path:"/v1/apps/.../packages/.../download"}`. Default channel production, optional version, target required.
+- `POST /updates` asks once about up to 100 installed apps, instead of `resolve` for each of them. It changes nothing: no `Idempotency-Key`, and no sign-in for public apps. The answer names only the apps that need something; every app that is not named is current. `changed` holds the release that `resolve` would now install, `unavailable` the error that `resolve` would answer with. A private app the caller cannot see looks like a missing one. Each app counts as one read towards the rate limit.
+  ```json
+  {"items":[{"app_id":"ring","channel":"production","target":"macos-aarch64","release_id":"r1"},
+            {"app_id":"remind","channel":"production","target":"macos-aarch64","release_id":"r7"}]}
+  ```
+  With a new release of `ring` and nothing new for `remind`:
+  ```json
+  {"changed":[{"app_id":"ring","channel":"production","target":"macos-aarch64","release_id":"r2","version":"1.4.0"}],"unavailable":[]}
+  ```
 - `GET /apps/{app_id}/packages/{package_id}/download` → raw gzip. Visibility is rechecked for every download.
 - `POST /apps/{app_id}/installs` body `{release_id,package_id}` → `{installs:n}`. Anonymous allowed with Idempotency-Key. Count only after client completes install.
 
