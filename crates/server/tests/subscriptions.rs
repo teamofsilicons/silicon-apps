@@ -4,7 +4,7 @@
 mod common;
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     http::{HeaderMap, StatusCode},
     routing::post,
 };
@@ -13,7 +13,10 @@ use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use silicon_apps_server::subscriptions::check_url;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -345,7 +348,7 @@ async fn patch(app: &axum::Router, id: &str, body: Value, key: &str) -> Response
     .await
 }
 fn rand_key() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static N: AtomicU64 = AtomicU64::new(0);
     format!("key-{:08}", N.fetch_add(1, Ordering::SeqCst))
 }
@@ -790,6 +793,78 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     .await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(hook.seen.lock().unwrap().len(), before);
+    task.abort();
+}
+
+#[tokio::test]
+async fn only_the_beginning_of_a_receivers_answer_is_read() {
+    const PART: &[u8] = &[b'x'; 16 * 1024];
+    let (_dir, state, app) = fresh().await;
+    let (_package, release) =
+        seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true).await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = sent.clone();
+    let hook = post(move || {
+        let counted = counted.clone();
+        async move {
+            let endless = futures_util::stream::repeat_with(move || {
+                counted.fetch_add(PART.len(), Ordering::SeqCst);
+                Ok::<_, std::io::Error>(Bytes::from_static(PART))
+            });
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Body::from_stream(endless),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let hook = Router::new().route("/hook", hook);
+    let task = tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
+    silicon_apps_server::start_background(state.clone());
+    let subscription = json!({"app_id":"briefcase","types":["release.promoted"],"delivery":{"mode":"webhook","url":url}});
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/v1/subscriptions",
+        Some(BOB),
+        subscription,
+        Some("bob-endless"),
+    )
+    .await;
+    assert_eq!(status, 201, "{created}");
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/apps/briefcase/releases/{release}/promote"),
+        Some(ALICE),
+        json!({"version":"1.0.0"}),
+        Some("promote-endless"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let path = format!(
+        "/v1/subscriptions/{}/deliveries",
+        created["subscription"]["id"].as_str().unwrap()
+    );
+    // Well before the 10 seconds after which a delivery is given up.
+    let mut delivery = Value::Null;
+    for _ in 0..100 {
+        let listed = send(&app, "GET", &path, Some(BOB), None, None, &[]).await;
+        delivery = listed.body["items"][0].clone();
+        if delivery["attempts"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(delivery["attempts"], 1, "{delivery}");
+    assert_eq!(delivery["last_status"], 500);
+    let error = delivery["last_error"].as_str().unwrap();
+    assert!(error.ends_with(&"x".repeat(300)), "{error}");
+    assert!(!error.ends_with(&"x".repeat(301)));
+    // What the two ends of a connection hold on their way is a few megabytes.
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(sent < 32 * 1024 * 1024, "{sent} bytes were sent");
     task.abort();
 }
 

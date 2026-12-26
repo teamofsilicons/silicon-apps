@@ -966,6 +966,19 @@ async fn resolve(url: &url::Url, local: bool) -> std::result::Result<Vec<SocketA
     Ok(addresses)
 }
 
+/// The first words of an answer, for the owner of the subscription. Reads at
+/// most 64 KB of it.
+async fn beginning(mut answer: reqwest::Response) -> String {
+    const MOST: usize = 64 * 1024;
+    let mut bytes = vec![];
+    while bytes.len() < MOST
+        && let Ok(Some(chunk)) = answer.chunk().await
+    {
+        bytes.extend_from_slice(&chunk[..chunk.len().min(MOST - bytes.len())]);
+    }
+    String::from_utf8_lossy(&bytes).chars().take(300).collect()
+}
+
 async fn attempt(s: &Shared, due: &Due) -> std::result::Result<u16, (Option<u16>, String)> {
     let (sub, event) = async {
         let mut db = s.store.db().await?;
@@ -1078,13 +1091,7 @@ async fn attempt(s: &Shared, due: &Due) -> std::result::Result<u16, (Option<u16>
     if status.is_success() {
         return Ok(status.as_u16());
     }
-    let text: String = response
-        .text()
-        .await
-        .unwrap_or_default()
-        .chars()
-        .take(300)
-        .collect();
+    let text = beginning(response).await;
     Err((
         Some(status.as_u16()),
         format!(
