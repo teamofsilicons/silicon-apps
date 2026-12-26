@@ -18,9 +18,14 @@ on:
         required: false
         type: string
       reuse_commit:
-        description: Exact source commit of reused archives (required with reuse_run)
+        description: Exact source commit to build, or of the reused archives (required with reuse_run)
         required: false
         type: string
+      systems:
+        description: Which systems to package
+        type: choice
+        options: [all, linux]
+        default: all
 
 permissions:
   contents: read
@@ -28,24 +33,12 @@ permissions:
 
 jobs:
   build:
-    if: ${{ !inputs.stage_release }}
+    if: ${{ !inputs.stage_release && inputs.systems != 'linux' }}
     name: Package ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            target: linux-x86_64
-            rust_target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04
-            target: linux-i686
-            rust_target: i686-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: linux-aarch64
-            rust_target: aarch64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: linux-armv7hf
-            rust_target: armv7-unknown-linux-gnueabihf
           - os: macos-15-intel
             target: macos-x86_64
             rust_target: x86_64-apple-darwin
@@ -84,18 +77,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install 32-bit Linux build support
-        if: matrix.target == 'linux-i686'
-        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
-      - name: Install ARMv7 cross compiler and emulator
-        if: matrix.target == 'linux-armv7hf'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabihf qemu-user
-          echo 'CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc' >> "$GITHUB_ENV"
-          echo 'CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc' >> "$GITHUB_ENV"
-          echo 'AR_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-ar' >> "$GITHUB_ENV"
-          echo 'APPS_VERIFY_RUNNER=["qemu-arm","-L","/usr/arm-linux-gnueabihf"]' >> "$GITHUB_ENV"
       - name: Make python3 available to the portable build helper on Windows
         if: runner.os == 'Windows'
         run: |
@@ -149,6 +130,133 @@ jobs:
             dist/apps-*.verification.json
           if-no-files-found: error
           retention-days: 30
+
+  # A program only starts where glibc is at least as new as what it was built with. Ubuntu 22.04 makes programs that start
+  # with glibc 2.34 or newer: also on Debian 12, Ubuntu 22.04 and Amazon Linux 2023. verify-release.py refuses anything newer.
+  linux:
+    if: ${{ !inputs.stage_release }}
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04
+            target: linux-i686
+            rust_target: i686-unknown-linux-gnu
+            packages: gcc-multilib
+          - os: ubuntu-24.04-arm
+            target: linux-aarch64
+            rust_target: aarch64-unknown-linux-gnu
+          - os: ubuntu-24.04
+            target: linux-armv7hf
+            rust_target: armv7-unknown-linux-gnueabihf
+            packages: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+    runs-on: ${{ matrix.os }}
+    container: ubuntu:22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install what the build needs
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git python3 $PACKAGES
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.reuse_commit || github.sha }}
+      - name: Load the current verifier without changing the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.98.0"
+          targets: ${{ matrix.rust_target }}
+      - name: Set up the ARMv7 cross compiler and emulator
+        if: matrix.target == 'linux-armv7hf'
+        run: |
+          echo 'CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc' >> "$GITHUB_ENV"
+          echo 'CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc' >> "$GITHUB_ENV"
+          echo 'AR_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-ar' >> "$GITHUB_ENV"
+          echo 'APPS_VERIFY_OBJDUMP=arm-linux-gnueabihf-objdump' >> "$GITHUB_ENV"
+          echo 'APPS_VERIFY_RUNNER=["qemu-arm","-L","/usr/arm-linux-gnueabihf"]' >> "$GITHUB_ENV"
+      - name: Download exact archives from the original build
+        id: download
+        if: inputs.reuse_run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reuse_run }}
+          name: apps-${{ matrix.target }}-${{ inputs.reuse_commit }}
+          path: dist
+      - name: Build package
+        if: inputs.reuse_run == '' || steps.download.outcome == 'failure'
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+        run: bash scripts/build-release.sh --target "$PACKAGE_TARGET" --output dist
+      - name: Verify required discovery commands and retain their complete output
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+          APPS_SOURCE_COMMIT: ${{ inputs.reuse_commit || github.sha }}
+        run: python3 .release-tools/scripts/verify-release.py --target "$PACKAGE_TARGET" --directory dist
+      - name: Retain verified archive, checksum and verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: apps-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            dist/apps-*.tar.gz
+            dist/apps-*.tar.gz.sha256
+            dist/apps-*.verification.json
+          if-no-files-found: error
+          retention-days: 30
+
+  older-linux:
+    name: Start ${{ matrix.targets }} on older systems
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            targets: linux-x86_64 linux-i686
+          - os: ubuntu-24.04-arm
+            targets: linux-aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: apps-linux-*
+          path: dist
+      - name: Start each program in fresh containers
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          # Bare images have no list of trusted certificates, and the program needs one: lend them this machine's.
+          certificates=(-v /etc/ssl/certs/ca-certificates.crt:/certificates.crt:ro -e SSL_CERT_FILE=/certificates.crt)
+          for target in $TARGETS; do
+            folder="$RUNNER_TEMP/$target"; mkdir -p "$folder"
+            tar -xzf dist/apps-"$target"-*/apps-*-"$target".tar.gz -C "$folder"
+            images="debian:12 ubuntu:22.04 amazonlinux:2023"; platform=()
+            if [ "$target" = linux-i686 ]; then images="debian:12"; platform=(--platform linux/386); fi
+            for image in $images; do
+              docker run --rm "${platform[@]}" "${certificates[@]}" -v "$folder:/program:ro" -e SILICON_HOME=/tmp "$image" sh -ec '
+                /program/bin/silicon-apps --version
+                /program/bin/silicon-apps login status --json | grep -q "\"authenticated\": *false"'
+              echo "$target starts on $image"
+            done
+          done
 
   stage:
     if: ${{ inputs.stage_release }}
