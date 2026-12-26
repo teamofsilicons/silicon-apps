@@ -86,11 +86,12 @@ def main():
     print(f'\n{"cases":12} | passed | failed | no sense | not covered')
     for kind in *KINDS, 'also':
         print(f'{kind:12} | {count[kind, "passed"]:6} | {count[kind, "failed"]:6} | {count[kind, "makes no sense"]:8} | {count[kind, "not covered"]:11}')
-    failed, passed = [r for r in results if r[2] == 'failed'], sum(1 for r in results if r[2] == 'passed')
-    for route, kind, _, words in failed:
-        print(f'FAILED {route or ""} | {kind} | {words}')
-    print(f'\nWith {len(COPIES)} {"copy" if len(COPIES) == 1 else "copies"}: {len(routes)} routes, {passed} cases passed, {len(failed)} failed, in {time.time() - began:.0f} seconds.', flush=True)
-    return 0 if passed and not failed else 1
+    failed, uncovered, passed = ([r for r in results if r[2] == state] for state in ('failed', 'not covered', 'passed'))
+    for route, kind, state, words in failed + uncovered:
+        print(f'{state.upper()} {route or ""} | {kind} | {words}')
+    print(f'\nWith {len(COPIES)} {"copy" if len(COPIES) == 1 else "copies"}: {len(routes)} routes, {len(passed)} cases passed, {len(failed)} failed, {len(uncovered)} not covered, in {time.time() - began:.0f} seconds.', flush=True)
+    # A case that could not run proves nothing, so it does not count as passed.
+    return 0 if passed and not failed and not uncovered else 1
 
 
 if __name__ == '__main__':
