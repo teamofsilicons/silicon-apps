@@ -106,6 +106,13 @@ impl Old {
         old.find_tables()?;
         Ok(old)
     }
+    /// The SHA-256 of the database file, or `None` when it has changes next to it.
+    pub fn database_sha256(&self) -> Option<&str> {
+        match &self.parts {
+            [Some(sha256), None, None] => Some(sha256),
+            _ => None,
+        }
+    }
     /// The old database must be the same from the first to the last moment.
     pub fn check_unchanged(&self) -> Result<()> {
         for (ending, before) in PARTS.iter().zip(&self.parts) {

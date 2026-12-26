@@ -34,11 +34,19 @@ pub struct Found {
 /// What was measured from the bytes, by name.
 pub type Measured = BTreeMap<String, FileInfo>;
 
-fn is_sha256(name: &str) -> bool {
+pub fn is_sha256(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 fn is_leftover(name: &str) -> bool {
     name.starts_with('.') && name.ends_with(".tmp")
+}
+/// A SQLite database or one of the files that SQLite puts next to it. An old
+/// copy such as `apps.sqlite.before` is something else.
+fn is_database(name: &str, database: &str) -> bool {
+    !database.is_empty()
+        && name
+            .strip_prefix(database)
+            .is_some_and(|ending| matches!(ending, "" | "-wal" | "-shm" | "-journal"))
 }
 /// The entries of a folder by name. `None` when there is no such folder.
 fn entries(folder: &Path) -> Result<Option<BTreeMap<String, std::fs::FileType>>> {
@@ -72,9 +80,7 @@ pub fn find(folder: &Path, database: &Path) -> Result<Found> {
         found.left.push(match name.as_str() {
             "packages" | "media" => continue,
             "signing-keys" => format!("{name}: private keys come from the server's settings"),
-            name if name.starts_with("apps.sqlite")
-                || (!database.is_empty() && name.starts_with(database)) =>
-            {
+            name if is_database(name, "apps.sqlite") || is_database(name, database) => {
                 format!("{name}: its rows are copied, not the file")
             }
             name if name == "backup-objects.json"
@@ -83,6 +89,7 @@ pub fn find(folder: &Path, database: &Path) -> Result<Found> {
             {
                 format!("{name}: belongs to the old backup")
             }
+            "telemetry" => format!("{name}: from a very old version, nothing reads it any more"),
             name => format!("{name}: UNKNOWN, look at it before the old folder goes away"),
         });
     }
