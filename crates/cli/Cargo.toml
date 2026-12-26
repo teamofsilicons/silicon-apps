@@ -27,3 +27,4 @@ sqlx.workspace = true
 tower.workspace = true
 url.workspace = true
 reqwest.workspace = true
+silicon-apps-package.workspace = true
