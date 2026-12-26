@@ -63,27 +63,106 @@ server image once and tests exactly that image. When the old server is gone for 
 
 ## The real move, in this order
 
-1. **Try it first.** Build with `docker build -t silicon-apps-move-data --target move-data .` and run steps 3 and 4 with a backup copy and
-   a test database. The old server can keep running for that.
-2. **Stop the old server.** What it saves after this moment would not come along.
-3. `apps-server migrate` creates the tables.
-4. Copy, compare, and read what it prints:
+Names in capitals stand for real values. Everything runs on one ARM machine with Docker that reaches Postgres and S3, or as a job in the
+cluster with the same images, settings and folders. The old server itself will do if it has Docker.
 
-   ```sh
-   docker run --rm --user "$(stat -c %u:%g OLD_FOLDER)" -v OLD_FOLDER:/old:ro -v SCRATCH_FOLDER:/tmp \
-     -e DATABASE_URL -e APPS_FILES_BUCKET -e AWS_REGION silicon-apps-move-data --from /old
-   ```
+**1. The images.** Nothing uploads them yet. Build both from the same commit on an ARM machine, and push them if they run somewhere else:
 
-   The address in `DATABASE_URL` ends with `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`. That file is in every pod. Outside a pod,
-   add it with `-v`. The right to write to the bucket comes from where this runs, never from a key.
+```sh
+git clone https://github.com/teamofsilicons/silicon-apps && cd silicon-apps && git checkout COMMIT
+docker build -t REGISTRY/silicon-apps:COMMIT .
+docker build -t REGISTRY/silicon-apps-move-data:COMMIT --target move-data .
+```
 
-   It ends with "Everything is the same on both sides", or with STOPPED and the place of the problem. After a stop, no row was
-   changed. Start it again when the reason is gone: it goes on where it was, and nothing is there twice.
-5. `apps-server migrate` again. It adds the server's signing keys and signs releases that have no signature yet.
-6. Start the new server.
+**2. Stop the old server.** What it saves after this moment would not come along.
 
-Steps 3 and 5 are the same command. Run `move-data` for the last time before step 5 and before the new server starts: afterwards
-the two sides are different on purpose, and it stops instead of writing over new data.
+```sh
+sudo systemctl stop silicon-apps-backup.timer silicon-apps-api
+```
+
+**3. Get the old folder** to `/data/old`, one of two ways:
+
+- *From the disk.* Copy all of `/var/lib/silicon-apps`, also the files that begin with `apps.sqlite-`: they can hold the last changes.
+  `sudo cp -a /var/lib/silicon-apps /data/old`, or use a snapshot of the disk.
+- *From a backup.* An hourly backup lacks what happened after it. So take one more after the stop, on the old server:
+  `sudo systemctl start silicon-apps-backup.service`. Then download the newest one.
+  The script needs Python with `botocore`, and checks every file:
+
+  ```sh
+  python3 deploy/restore_backup.py --bucket BACKUP_BUCKET --region REGION --profile PROFILE \
+    --key backups/STAMP.tar.gz --output /data/old
+  ```
+
+  Without that script, unpack the archive and put the files next to it. `/data/old` then holds `apps.sqlite`, `manifest.json`, `packages`
+  and `media`, and `move-data` checks that every file on the list in `manifest.json` is there:
+
+  ```sh
+  mkdir -m 700 /data/old && cd /data/old
+  aws s3 cp s3://BACKUP_BUCKET/backups/STAMP.tar.gz - | tar -xzf - apps.sqlite manifest.json
+  aws s3 cp --recursive --only-show-errors s3://BACKUP_BUCKET/backups/objects/ .
+  ```
+
+**4. Move.** `DATABASE_URL` and `APPS_SIGNING_KEYS` come from the secret store into the shell, they are never typed. The signing keys are the
+ones of the old server, also `APPS_REVOKED_SIGNING_KEYS` if it had that. Never run `migrate` without them: outside a pod it can take that for
+local development and make up a key. `DATABASE_URL` ends with `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`, and `CERTIFICATES`
+is a folder with that file.
+
+```sh
+set -o pipefail
+: "${DATABASE_URL:?is missing}" "${APPS_SIGNING_KEYS:?is missing}"
+export DATABASE_URL APPS_SIGNING_KEYS APPS_FILES_BUCKET=FILES_BUCKET AWS_REGION=REGION
+mkdir -p /data/scratch && sudo chown --reference=/data/old /data/scratch
+box=(--rm --network host --read-only --cap-drop ALL -v CERTIFICATES:/certificates:ro -e DATABASE_URL -e APPS_FILES_BUCKET -e AWS_REGION)
+
+docker run "${box[@]}" --tmpfs /tmp -e APPS_SIGNING_KEYS -e APPS_REVOKED_SIGNING_KEYS REGISTRY/silicon-apps:COMMIT migrate
+docker run "${box[@]}" --user "$(stat -c %u:%g /data/old)" -v /data/old:/old:ro -v /data/scratch:/tmp \
+  REGISTRY/silicon-apps-move-data:COMMIT --from /old | tee move-data.txt
+docker run "${box[@]}" --tmpfs /tmp -e APPS_SIGNING_KEYS -e APPS_REVOKED_SIGNING_KEYS REGISTRY/silicon-apps:COMMIT migrate
+```
+
+Go on to the next line only when the one before ended well. The second `migrate` signs releases that have no signature yet.
+
+**5. Start the new server.** From the second `migrate` on, the two sides are different on purpose. `move-data` then stops instead of writing
+over new data.
+
+### What a good end looks like
+
+`move-data` ends with exit code 0, `yes` in every line, and this last sentence:
+
+```text
+                                         old       new  same
+folder packages                          214       214  yes
+folder media                              96        96  yes
+table catalog                              1         1  yes
+...
+Valid release signatures: 180 before, 180 after, of 180
+The next event gets number 5121
+
+Everything is the same on both sides.
+```
+
+- Read the part "Not copied" above the table. Whatever says UNKNOWN there needs a look before the old folder goes away.
+- Anything else ends with exit code 1 and `STOPPED:` with the place and the reason. Do not start the new server then. Rows are written all
+  together or not at all: before the line "Comparing both sides" there are none, after it all of them. Files that are already in the bucket
+  are used again. Remove the reason and start the same command again, nothing is there twice.
+- "files that the old catalog names are not in /old" means that the copy is not complete, and it lists them all. Copy again. Use `--missing-files-are-known` only
+  when the old server had lost these files too: they are listed then, and stay lost.
+
+### What it needs
+
+- **Scratch space:** as much as `apps.sqlite` and `apps.sqlite-wal` together, in `/data/scratch`. Files are not copied there. It is empty
+  again at the end.
+- **Memory:** a machine with 2 GB free should do. That is an estimate too, it was not measured.
+- **Time:** it reads every old file three times, uploads it once and downloads it once, 8 files at a time. I expect 1 to 2 minutes for each GB.
+  That is an estimate, it was never measured on AWS.
+- **Rights on FILES_BUCKET:** `s3:ListBucket` on the bucket, `s3:GetObject` and `s3:PutObject` on `packages/*` and `media/*`. With an own KMS
+  key also `kms:GenerateDataKey` and `kms:Decrypt`. It never deletes, so it needs no right to. The server needs the same rights.
+- **Rights on BACKUP_BUCKET,** only for the way over a backup: `s3:ListBucket` and `s3:GetObject`, for the script also
+  `s3:ListBucketVersions` and `s3:GetObjectVersion`.
+- **Postgres:** the user that also runs `migrate`, on an empty database.
+- **Where the AWS rights come from:** the role of the machine or of the pod. `--network host` lets the container reach the role of an EC2
+  machine. On your own computer: `eval "$(aws configure export-credentials --format env)"`, and add
+  `-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN` to `box`. The program does not read AWS profiles.
 
 **Going back:** `move-data` only reads the old folder. Stop the new server and start the old one on the old folder. What people saved in
 the new one in between is only there.
@@ -98,6 +177,7 @@ the new one in between is only there.
 | `apps.sqlite-wal`, `apps.sqlite-shm`, `apps.sqlite-journal` | Parts of the database. Their changes are in the tables |
 | `signing-keys` | Nowhere. Only local development has it, a deployed server gets its keys from `APPS_SIGNING_KEYS` |
 | `backup-objects.json`, `backup-*`, `manifest.json` | Nowhere. Notes and scratch files of the old backup |
+| `telemetry` | Nowhere. No version reads it any more |
 | `.*.tmp` in `packages` and `media` | Nowhere. Uploads that never finished, the sender got an error |
 | A picture without `.mime`, a `.mime` without its picture | Nowhere, but each one is listed. The old server could not show them |
 | Anything else in the top folder | Nowhere, listed as UNKNOWN. Look at it before the old folder goes away |
@@ -108,7 +188,9 @@ the new one in between is only there.
   next to it. The scratch folder needs room for the whole database. Changes that a killed server left in `apps.sqlite-wal` come along.
 - It copies the files first, then all rows in one transaction, then reads both sides again and compares every value and every byte.
 - What was found the same is written down in the table `data_moves`, with the number of rows and one checksum for each table and folder.
-- `--check-only` copies nothing and only compares. `--database-file` names a database outside the folder, such as one from a backup.
+- `--check-only` copies nothing and only compares. `--database-file` names a database outside the folder.
+- Before it copies anything, it checks that every package and picture that the catalog names is in the folder. When `manifest.json` of a backup
+  is next to the database, everything on that list must be there with the right size, and the database must be the one of that backup.
 - It ends with an error when it finds a table, a column or a file in `packages` or `media` that it does not know, a damaged file, or a
   text that Postgres cannot hold. It never repairs or changes a value.
 - It lists what it leaves out: private signing keys (they come from the settings), uploads that never finished, a picture without its
