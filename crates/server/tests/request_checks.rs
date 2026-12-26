@@ -1,5 +1,5 @@
 //! Requests are refused before their body is read: uploads by who sends them,
-//! everything else at the route's own size limit.
+//! everything else at the route's own size limit. Accepted uploads wait on disk.
 mod common;
 use axum::{
     Router,
@@ -184,4 +184,124 @@ async fn a_refused_upload_answers_over_a_real_connection() {
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["error"]["code"], "author_required");
     }
+}
+
+/// Part of an upload that records how much of it the server keeps in memory.
+struct Held(Vec<u8>, Arc<AtomicUsize>);
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.1.fetch_sub(self.0.len(), Ordering::SeqCst);
+    }
+}
+fn package_upload(target: &str, key: &str, body: Body) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(format!("/v1/apps/test-app/packages/{target}"))
+        .header("Authorization", format!("Bearer {ALICE}"))
+        .header("Content-Type", "application/gzip")
+        .header("Idempotency-Key", key)
+        .body(body)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_arriving_upload_is_not_kept_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, app) = alices_app(dir.path()).await;
+    for path in ["packages/macos-aarch64", "media"] {
+        let held = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let (now, peak) = (held.clone(), most.clone());
+        let body = Body::from_stream(futures_util::stream::iter(0..64).map(move |_| {
+            let total = now.fetch_add(CHUNK, Ordering::SeqCst) + CHUNK;
+            peak.fetch_max(total, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(Bytes::from_owner(Held(vec![7; CHUNK], now.clone())))
+        }));
+        let mut request = package_upload("macos-aarch64", "kept-on-disk", body);
+        *request.uri_mut() = format!("/v1/apps/test-app/{path}").parse().unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        // All of it arrived and was checked, and it is not a package or an image.
+        assert!(response.status().is_client_error());
+        let most = most.load(Ordering::SeqCst);
+        assert!(most <= 2 * CHUNK, "{path}: {most} bytes were held at once");
+        assert_eq!(held.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_arrives_complete_after_waiting_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, app) = alices_app(dir.path()).await;
+    let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+    image.extend((0..3 * MIB + 17).map(|i| (i * 31 % 251) as u8));
+    let chunks: Vec<_> = image
+        .chunks(CHUNK - 3)
+        .map(Bytes::copy_from_slice)
+        .collect();
+    let stream = futures_util::stream::iter(chunks).map(Ok::<_, std::io::Error>);
+    let mut request = package_upload("", "whole-image", Body::from_stream(stream));
+    *request.uri_mut() = "/v1/apps/test-app/media".parse().unwrap();
+    request
+        .headers_mut()
+        .insert("Content-Type", "image/png".parse().unwrap());
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let saved: Value = serde_json::from_slice(&body).unwrap();
+    let request = Request::builder()
+        .uri(format!(
+            "/v1/apps/test-app/media/{}",
+            saved["id"].as_str().unwrap()
+        ))
+        .header("Authorization", format!("Bearer {ALICE}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let stored = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(stored == image, "the stored image differs from the upload");
+}
+
+#[tokio::test]
+async fn uploads_over_a_limit_are_refused_by_their_announced_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, app) = alices_app(dir.path()).await;
+    // Untouched zeros announce their size and take no real memory.
+    let zeros = |size: usize| Body::from(vec![0u8; size]);
+    let send = |target: &str, key: &str, body: Body| {
+        tokio::spawn(app.clone().oneshot(package_upload(target, key, body)))
+    };
+    // The isolated runner takes 128 MiB for Linux; other packages can be 512 MiB.
+    for (target, size) in [("linux-x86_64", 128 * MIB), ("macos-aarch64", 512 * MIB)] {
+        let response = send(target, "over-the-limit", zeros(size + 1)).await;
+        assert_eq!(response.unwrap().unwrap().status(), 413, "{target}");
+    }
+    // Without an announced size, an upload counts as the largest one allowed. Two
+    // of those may arrive at once from one account.
+    let arriving = || Body::from_stream(futures_util::stream::pending::<std::io::Result<Bytes>>());
+    let waiting: Vec<_> = (0..2)
+        .map(|i| send("macos-aarch64", &format!("still-arriving-{i}"), arriving()))
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(waiting.iter().all(|upload| !upload.is_finished()));
+    let response = send("macos-aarch64", "one-too-many", zeros(MIB)).await;
+    let response = response.unwrap().unwrap();
+    assert_eq!(response.status(), 429);
+    assert_eq!(response.headers()["Retry-After"], "30");
+    // Uploads that stop make room again, and nothing else waits for them.
+    for upload in waiting {
+        upload.abort();
+        let _ = upload.await;
+    }
+    let next = send("macos-aarch64", "room-again", arriving());
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!next.is_finished());
+    let gate = tokio::time::timeout(std::time::Duration::from_secs(5), state.store.gate());
+    assert!(gate.await.expect("a change waits for an upload").is_ok());
+    next.abort();
 }

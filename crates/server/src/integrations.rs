@@ -146,6 +146,25 @@ pub struct AuthorUploadSignature {
     pub signature: String,
     pub signer_id: String,
 }
+/// The runner's JSON request, with the package written straight into it: a
+/// separate base64 copy of a large package would double the memory it needs.
+fn runner_request(
+    app_id: &str,
+    target: &str,
+    digest: &str,
+    manifest: &silicon_apps_package::Manifest,
+    bytes: &[u8],
+) -> String {
+    let mut request =
+        json!({"app_id":app_id,"target":target,"package_sha256":digest,"manifest":manifest})
+            .to_string();
+    request.pop();
+    request.reserve_exact(bytes.len().div_ceil(3) * 4 + 32);
+    request.push_str(",\"package_base64\":\"");
+    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut request);
+    request.push_str("\"}");
+    request
+}
 /// The steps of one validation, on the app's event stream.
 struct Steps<'a> {
     s: &'a Shared,
@@ -387,7 +406,8 @@ pub async fn validate_package(
             .http
             .post(format!("{}/validate", url.trim_end_matches('/')))
             .bearer_auth(token)
-            .json(&json!({"app_id":app_id,"target":target,"package_sha256":digest,"package_base64":base64::engine::general_purpose::STANDARD.encode(bytes),"manifest":manifest}))
+            .header("Content-Type", "application/json")
+            .body(runner_request(app_id, target, &digest, &manifest, bytes))
             .send()
             .await;
         let response = match response {

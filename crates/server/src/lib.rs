@@ -18,6 +18,7 @@ pub mod store;
 pub mod subscriptions;
 pub mod ting;
 pub mod updates;
+mod uploads;
 pub mod user_storage;
 
 use axum::{
@@ -56,6 +57,7 @@ pub struct AppState {
     /// The Accounts sign-in configuration, and when it was read.
     pub accounts_provider: Mutex<Option<(std::time::Instant, Arc<auth::Provider>)>>,
     pub http: reqwest::Client,
+    pub uploads: uploads::Uploads,
     pub identity_cache: Mutex<BTreeMap<String, (std::time::Instant, Identity)>>,
     pub limiter: ratelimit::Limiter,
     /// Signs every release package Apps serves.
@@ -210,6 +212,7 @@ impl AppState {
             stopping: watch::channel(false).0,
             closing: watch::channel(false).0,
             own,
+            uploads: Default::default(),
         }))
     }
     /// Wait until there is news, but at most `pause`. False: this copy stops,
@@ -384,30 +387,42 @@ pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<&str> {
         })
 }
 /// Read the request body, up to the most its route accepts. Packages and media
-/// are large, so their sender must be allowed to upload before any of it is read.
+/// are large, so their sender must be allowed to upload before any of it is read,
+/// and they wait on disk until it is their turn.
 async fn read_body(
     s: &Shared,
     method: &Method,
     path: &str,
     headers: &HeaderMap,
     body: &mut Body,
-) -> Result<Bytes> {
+) -> Result<(Bytes, Option<uploads::Waiting>)> {
     const MIB: usize = 1024 * 1024;
     let p: Vec<_> = path.split('/').collect();
     let (limit, too_large) = match (method.as_str(), p.as_slice()) {
-        ("POST", ["apps", _, "packages", _]) => {
-            authorize_upload(s, method, path, &p, headers).await?;
+        ("POST", ["apps", _, "packages", target]) => {
+            let account = authorize_upload(s, method, path, &p, headers).await?;
+            // The isolated runner that checks Linux packages accepts no more than this.
+            let limit = if target.starts_with("linux-") {
+                128
+            } else {
+                512
+            };
             let error = ApiError::new(
                 axum::http::StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
                 "The request body is larger than this route accepts.",
-                "Send at most 512 MiB for one package.",
+                format!("Send at most {limit} MiB for one package for {target}."),
             );
-            (512 * MIB, error)
+            let limit = (limit * MIB) as u64;
+            let waiting = s.uploads.receive(&account, body, limit, error).await?;
+            return Ok((Bytes::new(), Some(waiting)));
         }
         ("POST", ["apps", _, "media"]) => {
-            authorize_upload(s, method, path, &p, headers).await?;
-            (MAX_MEDIA_BYTES, ApiError::bad(MEDIA_SIZE))
+            let account = authorize_upload(s, method, path, &p, headers).await?;
+            let limit = MAX_MEDIA_BYTES as u64;
+            let error = ApiError::bad(MEDIA_SIZE);
+            let waiting = s.uploads.receive(&account, body, limit, error).await?;
+            return Ok((Bytes::new(), Some(waiting)));
         }
         ("POST", ["reports"]) => (
             reports::MAX_REQUEST_BYTES,
@@ -423,7 +438,7 @@ async fn read_body(
         ),
     };
     match Limited::new(body, limit).collect().await {
-        Ok(body) => Ok(body.to_bytes()),
+        Ok(body) => Ok((body.to_bytes(), None)),
         Err(_) => Err(too_large),
     }
 }
@@ -436,22 +451,23 @@ fn discard(mut body: Body) {
         async move { while let Some(Ok(_)) = body.frame().await {} },
     ));
 }
-/// Whether this request may upload to its app, from its headers alone. The
-/// mutation checks everything again once the body has arrived, because access
-/// can change during a long upload.
+/// The account behind this request, if it may upload to its app, from its headers
+/// alone. The mutation checks everything again once the body has arrived, because
+/// access can change during a long upload.
 async fn authorize_upload(
     s: &Shared,
     method: &Method,
     path: &str,
     p: &[&str],
     headers: &HeaderMap,
-) -> Result<()> {
+) -> Result<String> {
     auth::check_csrf(s, headers)?;
     idempotency_key(headers)?;
     let token = auth::bearer(s, headers).await?;
     let who = auth::authoring_identity(s, token.as_deref(), method, path).await?;
     let app = s.store.app(p[1]).await?;
-    store::authorize_retry(&app, who.as_ref(), method.as_str(), p)
+    store::authorize_retry(&app, who.as_ref(), method.as_str(), p)?;
+    Ok(who.ok_or_else(ApiError::auth)?.uuid)
 }
 async fn handle(
     State(s): State<Shared>,
@@ -535,7 +551,7 @@ async fn dispatch(
     if path == "capabilities" {
         return Ok(Json(discovery::capabilities(&s, &q).await?).into_response());
     }
-    let raw = read_body(&s, &method, path, &headers, body).await?;
+    let (mut raw, waiting) = read_body(&s, &method, path, &headers, body).await?;
     if path == "updates" {
         return Ok(Json(updates::handle(&s, &headers, &client, &raw).await?).into_response());
     }
@@ -789,6 +805,9 @@ async fn dispatch(
     let key = idempotency_key(&headers)?;
     // From here on every query uses the connection of the gate.
     let mut gate = s.store.gate().await?;
+    if let Some(waiting) = waiting {
+        raw = waiting.load().await?;
+    }
     let actor_uuid = who
         .as_ref()
         .map(|i| i.uuid.clone())
