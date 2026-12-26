@@ -41,12 +41,15 @@ jobs:
       - name: Storage and move-data
         if: github.ref_name == 'pods/move'
         run: |
-          cargo check -p silicon-apps-storage -p silicon-apps-move-data --all-targets --locked
-          scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked --no-fail-fast
-          docker build -t silicon-apps-move-data --target move-data .
-          docker run --rm --read-only --user 65532:65532 silicon-apps-move-data --version
-          docker build -t silicon-apps .
+          failed=0
+          part() { echo "== $*"; "$@" || { echo "FAIL $*"; failed=1; }; }
+          part docker build -q -t silicon-apps .
+          part docker build -q -t silicon-apps-move-data --target move-data .
           docker images | grep silicon-apps
+          part bash deploy/pods/two-copies.sh silicon-apps
+          part bash deploy/pods/old-to-new.sh silicon-apps silicon-apps-move-data
+          part scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked --no-fail-fast
+          exit $failed
       # Every part runs, whatever happened before, so that one run shows all faults.
       - name: Everything joined
         if: github.ref_name == 'pods/updater'
