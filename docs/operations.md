@@ -378,3 +378,4 @@ Replays of ordinary catalog mutations are durable. Create/rotate/webhook respons
 - Persistent data recovery and the installed updater’s behavior after a host reboot.
 
 These checks depend on operator-provisioned services and hardware. Local unit tests, fixture browser tests and a successful web build remain useful evidence, but do not substitute for these external outcomes.
+
