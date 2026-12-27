@@ -15,4 +15,4 @@ jobs:
     uses: teamofsilicons/silicon-infrastructure/.github/workflows/website.yml@main
     with:
       branch: website
-      paths: store scripts # everything the build reads
+      paths: store scripts/install.sh scripts/install.ps1 # everything the build reads (store/scripts/build-installers.mjs)

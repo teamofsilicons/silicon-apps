@@ -5,9 +5,25 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
+
+# The newest glibc a Linux program may need. Debian 12 has 2.36, Ubuntu 22.04 has 2.35, Amazon Linux 2023 has 2.34.
+NEWEST_GLIBC = (2, 34)
+
+
+def needed_glibc(program):
+    """The glibc version the program can't start without. Weak names don't count: it can do without them."""
+    objdump = os.environ.get('APPS_VERIFY_OBJDUMP', 'objdump')
+    names = subprocess.run([objdump, '-T', str(program)], capture_output=True, text=True, check=True).stdout
+    needed = [tuple(map(int, found.groups())) for line in names.splitlines()
+              if '*UND*' in line and not re.match(r'[0-9a-f]+\s+w', line)
+              and (found := re.search(r'GLIBC_(\d+)\.(\d+)', line))]
+    if not needed:
+        raise SystemExit('Could not read which glibc the program needs')
+    return max(needed)
 
 
 def main():
@@ -36,6 +52,9 @@ def main():
             with package.extractfile(member) as source:
                 binary.write_bytes(source.read())
         binary.chmod(0o755)
+        glibc = needed_glibc(binary) if args.target.startswith('linux-') else None
+        if glibc and glibc > NEWEST_GLIBC:
+            raise SystemExit('The program needs glibc %d.%d; it may need %d.%d at most' % (*glibc, *NEWEST_GLIBC))
         environment = os.environ.copy()
         for name in ('APPS_TOKEN', 'SILICON_ACCOUNTS_BACKEND_URL'):
             environment.pop(name, None)
@@ -65,6 +84,7 @@ def main():
                     'commands': ['--help', 'accounts --json', 'login status --json'],
                     'authenticated': status['authenticated'], 'app_id': account['app_id'],
                     'runtime': runner or ['native-or-host-compatible'],
+                    'needs_glibc': glibc and '%d.%d' % glibc,
                     'source_commit': os.environ.get('APPS_SOURCE_COMMIT', os.environ.get('GITHUB_SHA')),
                     'verifier_commit': os.environ.get('GITHUB_SHA'),
                     'command_results': command_results}

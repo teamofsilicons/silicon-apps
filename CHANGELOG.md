@@ -1,5 +1,10 @@
 # Changelog
 
+## CLI 0.4.3
+
+- The Linux programs also start on older systems: Debian 12, Ubuntu 22.04, Amazon Linux 2023 and everything else with
+  glibc 2.34 or newer. Up to 0.4.2 they needed glibc 2.38. Nothing else changes.
+
 ## CLI and client 0.4.2, package library 0.2.4
 
 - Calls the services at their own addresses, `backend.apps.teamofsilicons.com` and `backend.accounts.teamofsilicons.com`.
