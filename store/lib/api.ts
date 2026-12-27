@@ -51,6 +51,13 @@ async function callerHeaders(anonymous: boolean): Promise<Record<string, string>
   return out;
 }
 
+/** Why a call got no answer, for the log: ENOTFOUND, ECONNREFUSED, TimeoutError. Never an address or a header. */
+function unreachable(error: unknown): string {
+  if (!(error instanceof Error)) return "unknown";
+  const code = (error.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" ? code : error.name;
+}
+
 export async function api<T>(path: string, options: Options = {}): Promise<T> {
   const method = options.method || "GET";
   const headersOut: Record<string, string> = {
@@ -65,9 +72,8 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
     headersOut["Content-Type"] = "application/json";
     body = JSON.stringify(options.body ?? {});
   }
-  let response: Response;
-  try {
-    response = await fetch(`${appsBackendUrl()}${path}`, {
+  const send = () =>
+    fetch(`${appsBackendUrl()}${path}`, {
       method,
       headers: headersOut,
       body,
@@ -75,7 +81,18 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
       redirect: "manual",
       signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
     });
-  } catch {
+  let response: Response;
+  try {
+    // A read that could not connect is tried once more. One that ran out of time is not: the visitor waited already.
+    response = await send().catch(async (error: unknown) => {
+      const reason = unreachable(error);
+      if (method !== "GET" || reason === "TimeoutError") throw error;
+      console.warn(`The Apps API could not be reached (${reason}), trying once more.`);
+      await new Promise(done => setTimeout(done, 200));
+      return send();
+    });
+  } catch (error) {
+    console.error(`The Apps API could not be reached (${unreachable(error)}).`);
     throw new ApiError(0, null, "We could not reach the Apps service. Try again in a moment.");
   }
   const text = await response.text();
@@ -85,8 +102,13 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   } catch {
     payload = null;
   }
-  if (!response.ok) throw new ApiError(response.status, payload as ApiErrorBody | null);
-  return payload as T;
+  if (response.ok) return payload as T;
+  // While Silicon Accounts can't renew a session, the API refuses every call that carries it. What everybody may see is
+  // still there without it. The session's own check must fail (lib/session.ts), and a change is never sent twice.
+  if (method === "GET" && headersOut.Cookie && path !== "/v1/session" && [502, 503].includes(response.status)) {
+    return api<T>(path, { ...options, anonymous: true });
+  }
+  throw new ApiError(response.status, payload as ApiErrorBody | null);
 }
 
 /** A read that answers null on 404 instead of throwing (missing or not visible to this visitor). */
