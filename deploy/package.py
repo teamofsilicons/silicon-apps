@@ -86,9 +86,27 @@ def copy_tracked(folder, stage):
         shutil.copy2(source, destination)
 
 
+WORKER_FILES = ('deploy/install.py', 'deploy/verify-worker.py', 'runner/requirements.txt', 'runner/server.py')
+
+
+def worker_bundle(output, revision):
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / (revision + '-worker.tar.gz')
+    if archive.exists():
+        raise SystemExit('An immutable archive already exists for this revision.')
+    with tempfile.TemporaryDirectory(prefix='apps-bundle-') as directory:
+        stage = pathlib.Path(directory)
+        for filename in WORKER_FILES:
+            copy_tracked(filename, stage)
+        manifest = write_archive(stage, archive, {'revision': revision})
+    print(json.dumps({'revision': revision, 'archive': str(archive.resolve()), 'sha256': sha(archive),
+                      'size': archive.stat().st_size, 'files': manifest['files']}, indent=2))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--caddy', required=True, type=pathlib.Path, help='caddy_2.11.7_linux_arm64.tar.gz')
+    p.add_argument('--worker', action='store_true', help='Only what the package checker needs, without the API and Caddy')
+    p.add_argument('--caddy', type=pathlib.Path, help='caddy_2.11.7_linux_arm64.tar.gz')
     p.add_argument('--api', type=pathlib.Path, default=ROOT / 'target/aarch64-unknown-linux-gnu/release/apps-server')
     p.add_argument('--output', default=ROOT / '.dev/production', type=pathlib.Path)
     a = p.parse_args()
@@ -98,7 +116,9 @@ def main():
     if git('status', '--porcelain', '--untracked-files=all', '--', 'deploy', 'runner'):
         raise SystemExit('Untracked files under deploy/ or runner/ would not be part of the revision; commit or remove them.')
     revision = git('rev-parse', 'HEAD')
-    if sha(a.caddy) != CADDY_SHA256:
+    if a.worker:
+        return worker_bundle(a.output, revision)
+    if not a.caddy or sha(a.caddy) != CADDY_SHA256:
         raise SystemExit('Caddy ' + CADDY_VERSION + ' Linux ARM64 archive checksum mismatch.')
     if not a.api.is_file():
         raise SystemExit('Build the Linux ARM64 API first (cargo zigbuild ... --bin apps-server) or pass --api.')

@@ -540,13 +540,15 @@ def register_emulators(attempts=10):
 
 def binfmt_unit():
     """Oneshot unit that re-registers ARM emulation at boot, before the worker starts. Registrations
-    are kernel state that a reboot clears. `$$` is systemd's escape for a literal dollar sign."""
+    are kernel state that a reboot clears, and that the kernel drops as soon as nobody has binfmt_misc
+    mounted. At boot it is only an automount: without RequiresMountsFor the container would be the only
+    one, and its registrations would end with it. `$$` is systemd's escape for a literal dollar sign."""
     check = ('for n in %s; do i=0; until head -n 1 %s/$$n 2>/dev/null | grep -qx enabled && '
              'grep -Eq "^flags: [A-Z]*F" %s/$$n; do i=$$((i+1)); if [ $$i -ge 10 ]; then '
              'echo "$$n is not registered with the F flag" >&2; exit 1; fi; sleep 1; done; done'
              % (' '.join(EMULATORS), BINFMT_MISC, BINFMT_MISC))
     return ('[Unit]\nDescription=Silicon Apps QEMU emulation for linux-aarch64 and linux-armv7hf validation\n'
-            'After=docker.service\nRequires=docker.service\nBefore=' + RUNNER_SERVICE + '.service\n'
+            'After=docker.service\nRequires=docker.service\nRequiresMountsFor=%s\nBefore=%s.service\n' % (BINFMT_MISC, RUNNER_SERVICE) +
             '[Service]\nType=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=180\n'
             'ExecStart=' + ' '.join(binfmt_command('/usr/bin/docker')) + '\n'
             "ExecStartPost=/bin/sh -c '" + check + "'\n"
@@ -597,32 +599,52 @@ def self_check():
     return results
 
 
+def read_secret(args):
+    """The runtime values as an object. A Parameter Store parameter holds the runner token alone."""
+    if args.parameter:
+        if not re.fullmatch(r'/[A-Za-z0-9_./-]{1,1010}', args.parameter):
+            raise ValueError('Invalid Parameter Store name.')
+        answer = json.loads(capture(['aws', '--region', args.region, 'ssm', 'get-parameter', '--name', args.parameter,
+                                     '--with-decryption', '--output', 'json']))
+        return {'APPS_RUNNER_TOKEN': answer['Parameter']['Value']}
+    command = ['aws', '--region', args.region, 'secretsmanager', 'get-secret-value', '--secret-id', args.secret]
+    if args.secret_version_id:
+        if not re.fullmatch(r'[A-Za-z0-9-]{32,64}', args.secret_version_id):
+            raise ValueError('Invalid reviewed secret version ID.')
+        command += ['--version-id', args.secret_version_id]
+    command += ['--output', 'json']
+    response = json.loads(capture(command))
+    if args.secret_version_id and (response.get('VersionId') != args.secret_version_id
+                                   or 'AWSCURRENT' not in response.get('VersionStages', [])):
+        raise ValueError('Reviewed secret version is no longer current; stop and review the change.')
+    return json.loads(response['SecretString'])
+
+
 def main():
     parser = argparse.ArgumentParser()
-    for name in ('archive', 'sha256', 'revision', 'secret', 'bucket'):
+    for name in ('archive', 'sha256', 'revision'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--secret', help='Secrets Manager secret with the runtime values')
+    parser.add_argument('--parameter', help='Worker only, instead of --secret: Parameter Store name that holds just the runner token')
+    parser.add_argument('--bucket', help='API only: bucket for the catalog backups')
     parser.add_argument('--role', choices=['api', 'worker'], required=True)
     parser.add_argument('--secret-version-id', help='Pin the reviewed AWSCURRENT Secrets Manager version ID')
     parser.add_argument('--region', default='us-east-2')
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit('Run as root on the designated Apps host.')
+    if args.role == 'api' and (args.parameter or not args.secret or not args.bucket):
+        raise ValueError('The API needs --secret and --bucket, and takes no --parameter.')
+    if args.role == 'worker' and bool(args.secret) == bool(args.parameter):
+        raise ValueError('The worker needs either --secret or --parameter.')
+    if args.parameter and args.secret_version_id:
+        raise ValueError('--secret-version-id belongs to --secret.')
     existing_recovery = ROOT / 'cutover-recovery.json'
     if args.role == 'api' and (existing_recovery.exists() or existing_recovery.is_symlink()):
         raise ValueError('An earlier Apps cutover needs recovery; inspect its receipt before another install.')
-    if not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', args.bucket) or not re.fullmatch(r'[a-z]{2}-[a-z]+-\d+', args.region):
+    if args.bucket and not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', args.bucket) or not re.fullmatch(r'[a-z]{2}-[a-z]+-\d+', args.region):
         raise ValueError('Invalid backup bucket or AWS region.')
-    secret_command = ['aws', '--region', args.region, 'secretsmanager', 'get-secret-value', '--secret-id', args.secret]
-    if args.secret_version_id:
-        if not re.fullmatch(r'[A-Za-z0-9-]{32,64}', args.secret_version_id):
-            raise ValueError('Invalid reviewed secret version ID.')
-        secret_command += ['--version-id', args.secret_version_id]
-    secret_command += ['--output', 'json']
-    secret_response = json.loads(capture(secret_command))
-    if args.secret_version_id and (secret_response.get('VersionId') != args.secret_version_id
-                                   or 'AWSCURRENT' not in secret_response.get('VersionStages', [])):
-        raise ValueError('Reviewed secret version is no longer current; stop and review the change.')
-    secret = json.loads(secret_response['SecretString'])
+    secret = read_secret(args)
     environment_file(secret)  # Validate all values before changing a live service.
     token = secret.get('APPS_RUNNER_TOKEN', '')
     if len(token) < 32 or not token.isascii() or any(c.isspace() for c in token):
