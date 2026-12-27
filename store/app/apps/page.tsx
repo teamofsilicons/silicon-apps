@@ -14,7 +14,6 @@ import { minimumLevel } from "@/lib/friendliness";
 import { listAll } from "@/lib/catalog";
 import { categorize, CHAPTER_LIMIT } from "@/lib/categories";
 import { pageMetadata } from "@/lib/seo";
-import type { App } from "@/lib/types";
 import styles from "./apps.module.css";
 
 export const metadata: Metadata = pageMetadata({
@@ -25,7 +24,8 @@ export const metadata: Metadata = pageMetadata({
 
 export default async function AllAppsPage({ searchParams }: { searchParams: Promise<{ min_level?: string }> }) {
   const minimum = minimumLevel((await searchParams).min_level);
-  const apps = await listAll("", "all", false, "relevance", minimum).catch((): App[] => []);
+  // A catalog that doesn't answer goes to app/error.tsx: "0 apps" would be wrong, and search engines would keep it.
+  const apps = await listAll("", "all", false, "relevance", minimum);
   const categories = categorize(apps);
   return (
     <Page wide>

@@ -5,6 +5,8 @@
  *   CARGO_TARGET_DIR=target/integration cargo build -p silicon-apps-server -p silicon-apps-move-data   (repository root)
  *   pnpm build && pnpm test:e2e                                                                         (store/, needs Docker for Postgres)
  *
+ * A second store runs one port above the first, with a backend address where nothing answers (outage.spec.ts).
+ *
  * E2E_STORE_PORT and E2E_API_PORT pick the ports (8710 and 4510). E2E_DEV=1 runs `next dev` instead of the build.
  * Servers already listening on those ports are reused outside CI (the suite works against a used fixture too).
  */
@@ -41,5 +43,12 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
     },
+    ...(process.env.E2E_DEV ? [] : [{
+      command: "node .next/standalone/server.js",
+      url: `http://127.0.0.1:${storePort + 1}/robots.txt`,
+      env: { PORT: String(storePort + 1), HOSTNAME: "127.0.0.1", SILICON_APPS_BACKEND_URL: `http://127.0.0.1:${apiPort + 9}`, SILICON_APPS_URL: `http://127.0.0.1:${storePort + 1}` },
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    }]),
   ],
 });

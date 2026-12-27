@@ -242,5 +242,7 @@ insert.run("e2e-mira-session", "dev:mira:c:mira", 4102444800);
 insert.run("e2e-nova-session", "dev:nova:si:nova", 4102444800);
 // Signed out by the e2e suite's sign-out test, so it never ends the sessions other tests use.
 insert.run("e2e-ada-session", "dev:ada:c:ada", 4102444800);
+// Expired, and the stand-in Accounts renews nothing: the API answers 503 to it and keeps it.
+db.prepare("INSERT OR REPLACE INTO sessions(id, access_token, refresh_token, expires_at) VALUES (?, ?, ?, ?)").run("e2e-stuck-session", "dev:stuck:c:stuck", "e2e-stuck-refresh", 1);
 db.close();
-console.log(JSON.stringify({ seeded: apps.length, data_dir: dataDir, media: Object.keys(media).length, sessions: ["e2e-mira-session", "e2e-nova-session", "e2e-ada-session"] }));
+console.log(JSON.stringify({ seeded: apps.length, data_dir: dataDir, media: Object.keys(media).length, sessions: ["e2e-mira-session", "e2e-nova-session", "e2e-ada-session", "e2e-stuck-session"] }));
