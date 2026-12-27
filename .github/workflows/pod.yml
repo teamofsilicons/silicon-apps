@@ -3,28 +3,11 @@ name: Check the pod
 # Tests the backend, builds its image once, and runs all backend tests against exactly this image.
 # Anybody can open a pull request here, so this never gets a secret or a right to write.
 on:
-  # Both lists are the same: only what changes the backend. The server does not use crates/client or crates/cli.
   pull_request:
-    paths:
-      - "crates/server/**"
-      - "crates/storage/**"
-      - "crates/move-data/**"
-      - "crates/package/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "migrations/**"
-      - "vendor/**"
-      - "scripts/install.sh"
-      - "scripts/install.ps1"
-      - "scripts/with-*.sh"
-      - "deploy/pod.yaml"
-      - "deploy/pods/**"
-      - ".github/workflows/pod.yml"
-      - "!**/*.md"
   push:
     branches: [main]
+    # Only what changes the backend. The server does not use crates/client or crates/cli.
+    # The job "What changed" reads this list for pull requests.
     paths:
       - "crates/server/**"
       - "crates/storage/**"
@@ -53,8 +36,36 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request must always start this workflow: a locked main would wait for ever for checks that never start.
+  changed:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      test: ${{ steps.look.outputs.test }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - id: look
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Only what `paths` above names needs a test. When in doubt, everything is tested.
+          mapfile -t paths < <(yq '.on.push.paths[]' .github/workflows/pod.yml | sed -e 's/^[^!]/:(glob)&/' -e 's/^!/:(exclude,glob)/')
+          test=true
+          if [ -n "$BASE" ] && [ ${#paths[@]} -gt 0 ] && git diff --quiet --no-renames "$BASE...HEAD" -- "${paths[@]}"; then
+            test=false
+          fi
+          echo "test=$test" | tee -a "$GITHUB_OUTPUT"
+
   pod:
     name: Backend on ARM Linux
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.test != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -81,3 +92,20 @@ jobs:
         run: deploy/pods/say-why.sh bash deploy/pods/test.sh silicon-apps
       - if: ${{ !cancelled() }}
         run: deploy/pods/say-why.sh bash deploy/pods/old-to-new.sh silicon-apps silicon-apps  # /move-data from the server's image, as in the cluster
+
+  # The check that main can require. It always ends: green when nothing here had to be tested, red when a job above failed
+  # or was stopped. GitHub alone counts a job as passed that was skipped because another one failed.
+  passed:
+    name: Pod checks
+    needs: [changed, pod]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOBS"
+          jq -e 'if .changed.outputs.test == "false" then .changed.result == "success"
+            else all(.result == "success") end' <<< "$JOBS"

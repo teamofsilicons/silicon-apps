@@ -2,10 +2,9 @@ name: Check Silicon Apps
 
 on:
   pull_request:
-    paths-ignore: ["docs/**", "**/README.md"]
   push:
     branches: [main, master]
-    paths-ignore: ["docs/**", "**/README.md"]
+    paths-ignore: ["docs/**", "**/README.md"] # the job "What changed" reads this list for pull requests
   workflow_dispatch:
 
 permissions:
@@ -16,8 +15,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A pull request must always start this workflow: a locked main would wait for ever for checks that never start.
+  changed:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      test: ${{ steps.look.outputs.test }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - id: look
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Only what `paths-ignore` above names needs no test. When in doubt, everything is tested.
+          mapfile -t paths < <(yq '.on.push["paths-ignore"][]' .github/workflows/ci.yml | sed 's/^/:(exclude,glob)/')
+          test=true
+          if [ -n "$BASE" ] && [ ${#paths[@]} -gt 0 ] && git diff --quiet --no-renames "$BASE...HEAD" -- . "${paths[@]}"; then
+            test=false
+          fi
+          echo "test=$test" | tee -a "$GITHUB_OUTPUT"
+
   rust:
     name: Rust check and tests
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.test != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -35,6 +62,8 @@ jobs:
 
   web:
     name: Web build and browser behavior
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.test != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -107,6 +136,8 @@ jobs:
 
   native-client:
     name: Native client contracts (${{ matrix.os }})
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.test != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -155,10 +186,13 @@ jobs:
 
   runner:
     name: Worker safety tests (${{ matrix.os }})
+    needs: changed
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        # Linux always runs. If the whole job were skipped, its name would change, and main requires the one with ubuntu.
+        os: ${{ fromJSON(needs.changed.outputs.test == 'false' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15", "windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -184,3 +218,20 @@ jobs:
       - name: Deployment rollback and bundle integrity
         if: runner.os == 'Linux'
         run: python -m unittest discover -s deploy -p 'test_*.py' -v
+
+  # The check that main can require. It always ends: green when nothing here had to be tested, red when a job above failed
+  # or was stopped. GitHub alone counts a job as passed that was skipped because another one failed.
+  passed:
+    name: Silicon Apps checks
+    needs: [changed, rust, web]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOBS"
+          jq -e 'if .changed.outputs.test == "false" then .changed.result == "success"
+            else all(.result == "success") end' <<< "$JOBS"
