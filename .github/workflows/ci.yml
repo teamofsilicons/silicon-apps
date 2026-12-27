@@ -5,7 +5,7 @@ on:
     branches: [staging]
     paths-ignore: ["docs/**", "**/README.md"]
   push:
-    branches: [main, master]
+    branches: [staging, master]
     paths-ignore: ["docs/**", "**/README.md"]
   workflow_dispatch:
 
