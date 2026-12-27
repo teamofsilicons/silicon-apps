@@ -5,6 +5,7 @@ name: Check the pod
 on:
   # Both lists are the same: only what changes the backend. The server does not use crates/client or crates/cli.
   pull_request:
+    branches: [staging]
     paths:
       - "crates/server/**"
       - "crates/storage/**"
