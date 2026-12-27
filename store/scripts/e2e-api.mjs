@@ -19,7 +19,7 @@
  *   E2E_DATA_DIR     the fixture data directory (wiped on start)      [../.dev/store-e2e-fixture]
  *
  * The API runs with APPS_DEV_AUTH=1 (fixture accounts, loopback only) and a stand-in Accounts (on the port two above
- * its own) that answers only its configuration document, so /v1/auth/login redirects to Accounts without a real one. Never point this at a
+ * its own) that answers only its configuration document, so /auth/login redirects to Accounts without a real one. Never point this at a
  * real data directory: the directory is deleted and re-created.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -59,7 +59,7 @@ const pages = "https://accounts.example.test";
 const standIn = createServer((request, response) => {
   const found = request.url === "/.well-known/openid-configuration";
   response.writeHead(found ? 200 : 404, { "Content-Type": "application/json" });
-  response.end(JSON.stringify(found ? { issuer: pages, authorization_endpoint: `${pages}/authorize`, token_endpoint: `${pages}/v1/oauth/token`, jwks_uri: `${pages}/.well-known/jwks.json` } : {}));
+  response.end(JSON.stringify(found ? { issuer: pages, authorization_endpoint: `${pages}/authorize`, token_endpoint: `${pages}/oauth/token`, jwks_uri: `${pages}/.well-known/jwks.json` } : {}));
 });
 standIn.listen(port + 2, "127.0.0.1");
 standIn.unref();

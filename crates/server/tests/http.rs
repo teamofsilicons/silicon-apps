@@ -37,7 +37,7 @@ async fn built_in_account_service_ids_are_unavailable_and_cannot_be_created() {
         let (status, body) = call(
             &app,
             "GET",
-            &format!("/v1/apps/availability/{id}"),
+            &format!("/apps/availability/{id}"),
             None,
             json!({}),
             None,
@@ -48,7 +48,7 @@ async fn built_in_account_service_ids_are_unavailable_and_cannot_be_created() {
         let (status, body) = call(
             &app,
             "POST",
-            "/v1/apps",
+            "/apps",
             Some("dev:alice:c:alice"),
             json!({"app_id":id,"name":"Reserved"}),
             Some(&format!("create-{id}")),
@@ -65,7 +65,7 @@ async fn built_in_account_service_ids_are_unavailable_and_cannot_be_created() {
 async fn production_auth_verifies_signature_issuer_audience_expiry_and_active_account() {
     let key = SigningKey::from_bytes(&[7u8; 32]);
     let x = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
-    let provider=Router::new().route("/.well-known/openid-configuration",get(openid)).route("/.well-known/jwks.json",get(move||{let x=x.clone();async move{Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}})).route("/v1/userinfo",get(||async{Json(json!({"uuid":"alice","kind":"carbon","id":"c:renamed","display_name":"Alice","pfp_url":"https://accounts.example/v1/photos/alice","email":"alice@example.com","email_verified":true,"verified_emails":["alice@example.com","alice@secondary.example"]}))}));
+    let provider=Router::new().route("/.well-known/openid-configuration",get(openid)).route("/.well-known/jwks.json",get(move||{let x=x.clone();async move{Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}})).route("/userinfo",get(||async{Json(json!({"uuid":"alice","kind":"carbon","id":"c:renamed","display_name":"Alice","pfp_url":"https://accounts.example/photos/alice","email":"alice@example.com","email_verified":true,"verified_emails":["alice@example.com","alice@secondary.example"]}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
@@ -76,15 +76,15 @@ async fn production_auth_verifies_signature_issuer_audience_expiry_and_active_ac
     let app = router(open_state(cfg).await);
     let now = chrono::Utc::now().timestamp();
     let token = signed(&key, &issuer, "silicon-apps", now + 600);
-    let (status, body) = call(&app, "GET", "/v1/me", Some(&token), json!({}), None).await;
+    let (status, body) = call(&app, "GET", "/me", Some(&token), json!({}), None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["id"], "c:renamed");
-    assert_eq!(body["pfp_url"], "https://accounts.example/v1/photos/alice");
-    let (status, session) = call(&app, "GET", "/v1/session", Some(&token), json!({}), None).await;
+    assert_eq!(body["pfp_url"], "https://accounts.example/photos/alice");
+    let (status, session) = call(&app, "GET", "/session", Some(&token), json!({}), None).await;
     assert_eq!(status, 200, "{session}");
     assert_eq!(
         session["account"]["pfp_url"],
-        "https://accounts.example/v1/photos/alice"
+        "https://accounts.example/photos/alice"
     );
     assert_eq!(
         body["verified_emails"],
@@ -102,7 +102,7 @@ async fn production_auth_verifies_signature_issuer_audience_expiry_and_active_ac
         ),
         "dev:alice:c:alice".into(),
     ] {
-        let (status, body) = call(&app, "GET", "/v1/me", Some(&bad), json!({}), None).await;
+        let (status, body) = call(&app, "GET", "/me", Some(&bad), json!({}), None).await;
         assert_eq!(status, 401, "{body}");
     }
     task.abort();
@@ -123,17 +123,17 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let provider = Router::new()
         .route("/.well-known/openid-configuration", get(openid))
         .route("/.well-known/jwks.json", get(move || {let x=x.clone();async move {Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}}))
-        .route("/v1/userinfo", get(move || {let active=current.clone();async move {
+        .route("/userinfo", get(move || {let active=current.clone();async move {
             if !active.load(Ordering::SeqCst) {
                 return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"invalid_token","message":"Token family revoked"}}))).into_response();
             }
             Json(json!({"uuid":"alice","kind":"carbon","id":"c:alice","display_name":"Alice"})).into_response()
         }}))
-        .route("/v1/me", get(move || {let mismatched=mismatched.clone();async move {
+        .route("/me", get(move || {let mismatched=mismatched.clone();async move {
             Json(json!({"uuid":if mismatched.load(Ordering::SeqCst) {"bob"} else {"alice"},"kind":"carbon","id":"c:alice","emails":[{"email":"alice@secondary.example","verified_at":"2026-10-08T00:00:00Z"},{"email":"unverified@example.com"}]}))
         }}))
-        .route("/v1/internal/apps", get(|| async {Json(json!({"apps":[]}))}))
-        .route("/v1/internal/apps/sync", axum::routing::post(|| async {Json(json!({"status":"ok"}))}));
+        .route("/internal/apps", get(|| async {Json(json!({"apps":[]}))}))
+        .route("/internal/apps/sync", axum::routing::post(|| async {Json(json!({"status":"ok"}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
@@ -166,30 +166,30 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let now = chrono::Utc::now().timestamp();
     let token = signed(&key, &issuer, "developer", now + 600);
     for path in [
-        "/v1/me",
-        "/v1/session",
-        "/v1/apps?mine=true",
-        "/v1/apps/secret-app",
-        "/v1/apps/secret-app/history",
+        "/me",
+        "/session",
+        "/apps?mine=true",
+        "/apps/secret-app",
+        "/apps/secret-app/history",
     ] {
         let (status, body) = call(&app, "GET", path, Some(&token), json!({}), None).await;
         assert_eq!(status, 200, "{path}: {body}");
     }
-    let (status, body) = call(&app, "GET", "/v1/me", Some(&token), json!({}), None).await;
+    let (status, body) = call(&app, "GET", "/me", Some(&token), json!({}), None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["verified_emails"], json!(["alice@secondary.example"]));
-    let (status, body) = call(&app, "GET", "/v1/invites", Some(&token), json!({}), None).await;
+    let (status, body) = call(&app, "GET", "/invites", Some(&token), json!({}), None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
     assert_eq!(body["items"][0]["id"], "secondary-invite");
     mismatched_profile.store(true, Ordering::SeqCst);
-    let (status, body) = call(&app, "GET", "/v1/invites", Some(&token), json!({}), None).await;
+    let (status, body) = call(&app, "GET", "/invites", Some(&token), json!({}), None).await;
     assert_eq!(status, 401, "{body}");
     mismatched_profile.store(false, Ordering::SeqCst);
     let (status, body) = call(
         &app,
         "PATCH",
-        "/v1/apps/secret-app",
+        "/apps/secret-app",
         Some(&token),
         json!({"name":"Managed in common portal"}),
         Some("developer-update"),
@@ -200,7 +200,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let (status, body) = call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some(&token),
         json!({"app_id":"portal-app","name":"Portal App"}),
         Some("developer-create"),
@@ -209,12 +209,12 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["app"]["authors"][0]["uuid"], "alice");
     for (method, path) in [
-        ("PUT", "/v1/apps/secret-app/review"),
-        ("DELETE", "/v1/apps/secret-app/review"),
-        ("POST", "/v1/apps/secret-app/installs"),
-        ("POST", "/v1/reports"),
-        ("POST", "/v1/platforms"),
-        ("GET", "/v1/apps/secret-app/resolve"),
+        ("PUT", "/apps/secret-app/review"),
+        ("DELETE", "/apps/secret-app/review"),
+        ("POST", "/apps/secret-app/installs"),
+        ("POST", "/reports"),
+        ("POST", "/platforms"),
+        ("GET", "/apps/secret-app/resolve"),
     ] {
         let (status, body) = call(
             &app,
@@ -231,7 +231,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let (status, body) = call(
         &app,
         "POST",
-        "/v1/apps/secret-app/publish/extra",
+        "/apps/secret-app/publish/extra",
         Some(&token),
         json!({}),
         Some("forbidden-developer"),
@@ -252,7 +252,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
         let (status, body) = call(
             &app,
             "GET",
-            "/v1/apps?mine=true",
+            "/apps?mine=true",
             Some(&bad),
             json!({}),
             None,
@@ -265,7 +265,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let (status, body) = call(
         &app,
         "PATCH",
-        "/v1/apps/secret-app",
+        "/apps/secret-app",
         Some(&token),
         json!({"name":"Revoked"}),
         Some("developer-revoked"),
@@ -285,7 +285,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let (status, body) = call(
         &app,
         "PATCH",
-        "/v1/apps/secret-app",
+        "/apps/secret-app",
         Some(&token),
         json!({"name":"Not mine"}),
         Some("developer-not-owner"),
@@ -295,7 +295,7 @@ async fn developer_portal_tokens_manage_owned_apps_but_not_store_actions_or_othe
     let (status, body) = call(
         &app,
         "GET",
-        "/v1/apps/secret-app/history",
+        "/apps/secret-app/history",
         Some(&token),
         json!({}),
         None,
@@ -317,7 +317,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
     let lookup_count = lookups.clone();
     let lookup_mode = mode.clone();
     let provider = Router::new()
-        .route("/v1/apps/silicon-apps/users/alice", get(move || {
+        .route("/apps/silicon-apps/users/alice", get(move || {
             let mode = profile_mode.clone();
             async move {
                 let mode = mode.load(Ordering::SeqCst);
@@ -326,10 +326,10 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
                 }
                 let mut user = json!({"uuid":"alice","id":"c:renamed","display_name":if mode == 2 { "" } else { "Alice Current" },"status":"active"});
                 match mode {
-                    0 => user["pfp_url"] = json!("https://accounts.example/v1/photos/first"),
-                    3 => user["pfp_url"] = json!("https://accounts.example/v1/photos/second"),
+                    0 => user["pfp_url"] = json!("https://accounts.example/photos/first"),
+                    3 => user["pfp_url"] = json!("https://accounts.example/photos/second"),
                     4 => user["pfp_url"] = json!(""),
-                    5 | 8 => user["pfp_url"] = json!("https://accounts.example/v1/photos/third"),
+                    5 | 8 => user["pfp_url"] = json!("https://accounts.example/photos/third"),
                     6 | 9 => {
                         user["status"] = json!(if mode == 6 { "access_removed" } else { "deleted" });
                         user["pfp_url"] = json!("https://accounts.example/private-withheld-photo");
@@ -339,7 +339,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
                 Json(json!({"user":user})).into_response()
             }
         }))
-        .route("/v1/accounts/alice", get(move || {
+        .route("/accounts/alice", get(move || {
             let calls = lookup_count.clone();
             let mode = lookup_mode.clone();
             async move {
@@ -386,32 +386,32 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
         (
             0,
             "c:renamed",
-            Some("https://accounts.example/v1/photos/first"),
+            Some("https://accounts.example/photos/first"),
             0,
         ),
         (
             1,
             "c:fallback",
-            Some("https://accounts.example/v1/photos/first"),
+            Some("https://accounts.example/photos/first"),
             1,
         ),
         (
             2,
             "c:renamed",
-            Some("https://accounts.example/v1/photos/first"),
+            Some("https://accounts.example/photos/first"),
             1,
         ),
         (
             3,
             "c:renamed",
-            Some("https://accounts.example/v1/photos/second"),
+            Some("https://accounts.example/photos/second"),
             1,
         ),
         (4, "c:renamed", None, 1),
         (
             5,
             "c:renamed",
-            Some("https://accounts.example/v1/photos/third"),
+            Some("https://accounts.example/photos/third"),
             1,
         ),
         (6, "c:fallback", None, 2),
@@ -419,7 +419,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
         (
             8,
             "c:renamed",
-            Some("https://accounts.example/v1/photos/third"),
+            Some("https://accounts.example/photos/third"),
             3,
         ),
         (9, "c:renamed", None, 4),
@@ -430,7 +430,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
             *when = std::time::Instant::now() - std::time::Duration::from_secs(301);
         }
         let (status, first_profile) =
-            call(&app, "GET", "/v1/authors/alice", None, json!({}), None).await;
+            call(&app, "GET", "/authors/alice", None, json!({}), None).await;
         assert_eq!(status, 200, "{first_profile}");
         assert_eq!(
             first_profile["pfp_url"],
@@ -442,7 +442,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
             json!(expected_photo),
             "step {step}"
         );
-        let (status, body) = call(&app, "GET", "/v1/apps/secret-app", None, json!({}), None).await;
+        let (status, body) = call(&app, "GET", "/apps/secret-app", None, json!({}), None).await;
         assert_eq!(status, 200, "{body}");
         let author = &body["authors"][0];
         assert_eq!(author["id"], expected_id);
@@ -450,7 +450,7 @@ async fn author_refresh_recovers_photos_without_login_and_respects_profile_conse
         assert_eq!(author["pfp_url"], json!(expected_photo), "step {step}");
         assert!(author.get("authors").is_none());
         assert!(author.get("items").is_none());
-        let (status, profile) = call(&app, "GET", "/v1/authors/alice", None, json!({}), None).await;
+        let (status, profile) = call(&app, "GET", "/authors/alice", None, json!({}), None).await;
         assert_eq!(status, 200, "{profile}");
         assert_eq!(profile["uuid"], "alice");
         assert_eq!(profile["id"], expected_id);
@@ -496,14 +496,14 @@ async fn malformed_routes_are_rejected_before_contacting_accounts_or_creating_hi
     let before = state.store.app("secret-app").await.unwrap().history.len();
     let app = router(state.clone());
     for (method, path) in [
-        ("DELETE", "/v1/apps/secret-app/webhook/rotate"),
-        ("POST", "/v1/apps/secret-app/webhook"),
-        ("PUT", "/v1/apps/secret-app/webhook/unrecognized"),
-        ("PUT", "/v1/apps/secret-app/media"),
-        ("DELETE", "/v1/apps/secret-app/packages/linux-x86_64"),
-        ("POST", "/v1/apps/secret-app/publish/unrecognized"),
-        ("GET", "/v1/apps/secret-app/authors/unrecognized"),
-        ("GET", "/v1/apps/availability/example/unrecognized"),
+        ("DELETE", "/apps/secret-app/webhook/rotate"),
+        ("POST", "/apps/secret-app/webhook"),
+        ("PUT", "/apps/secret-app/webhook/unrecognized"),
+        ("PUT", "/apps/secret-app/media"),
+        ("DELETE", "/apps/secret-app/packages/linux-x86_64"),
+        ("POST", "/apps/secret-app/publish/unrecognized"),
+        ("GET", "/apps/secret-app/authors/unrecognized"),
+        ("GET", "/apps/availability/example/unrecognized"),
     ] {
         let (status, body) = call(
             &app,
@@ -530,7 +530,7 @@ async fn http_mutations_require_keys_hide_drafts_and_do_not_accept_forged_identi
     let (status, _) = call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some("dev:alice:c:alice"),
         json!({"app_id":"test-app","name":"Test"}),
         None,
@@ -540,7 +540,7 @@ async fn http_mutations_require_keys_hide_drafts_and_do_not_accept_forged_identi
     let (status, created) = call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some("dev:alice:c:alice"),
         json!({"app_id":"test-app","name":"Test"}),
         Some("create-one"),
@@ -553,12 +553,12 @@ async fn http_mutations_require_keys_hide_drafts_and_do_not_accept_forged_identi
             .unwrap()
             .starts_with("sa_app_")
     );
-    let (status, body) = call(&app, "GET", "/v1/apps/test-app", None, json!({}), None).await;
+    let (status, body) = call(&app, "GET", "/apps/test-app", None, json!({}), None).await;
     assert_eq!(status, 404, "{body}");
     let (status, body) = call(
         &app,
         "GET",
-        "/v1/apps?mine=true",
+        "/apps?mine=true",
         Some("dev:alice:c:alice"),
         json!({}),
         None,
@@ -568,7 +568,7 @@ async fn http_mutations_require_keys_hide_drafts_and_do_not_accept_forged_identi
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
     assert!(body.to_string().find("sa_app_").is_none());
     let req = Request::builder()
-        .uri("/v1/me")
+        .uri("/me")
         .header("X-Account-UUID", "alice")
         .header("X-Account-ID", "c:alice")
         .body(Body::empty())
@@ -685,18 +685,18 @@ async fn private_metadata_release_download_and_media_are_authorized_independentl
     seed_private(&state).await;
     let app = router(state);
     for path in [
-        "/v1/apps/secret-app",
-        "/v1/apps/secret-app/releases",
-        "/v1/apps/secret-app/reviews",
-        "/v1/apps/secret-app/packages/private-pkg/download",
-        "/v1/apps/secret-app/resolve?target=linux-x86_64&channel=development",
-        "/v1/apps/secret-app/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "/apps/secret-app",
+        "/apps/secret-app/releases",
+        "/apps/secret-app/reviews",
+        "/apps/secret-app/packages/private-pkg/download",
+        "/apps/secret-app/resolve?target=linux-x86_64&channel=development",
+        "/apps/secret-app/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     ] {
         let (status, body) = call(&app, "GET", path, Some("dev:bob:c:bob"), json!({}), None).await;
         assert_eq!(status, 404, "{path}: {body}");
     }
     let request = Request::builder()
-        .uri("/v1/apps/secret-app/packages/private-pkg/download")
+        .uri("/apps/secret-app/packages/private-pkg/download")
         .header("Authorization", "Bearer dev:alice:c:alice")
         .body(Body::empty())
         .unwrap();
@@ -713,7 +713,7 @@ async fn csrf_is_enforced_and_telemetry_is_gone() {
     let app = router(open_state(config(dir.path())).await);
     let request = Request::builder()
         .method("POST")
-        .uri("/v1/platforms")
+        .uri("/platforms")
         .header("Authorization", "Bearer dev:alice:c:alice")
         .header("Cookie", "apps_session=anything")
         .header("Origin", "https://evil.example")
@@ -725,7 +725,7 @@ async fn csrf_is_enforced_and_telemetry_is_gone() {
     let (status, body) = call(
         &app,
         "POST",
-        "/v1/telemetry",
+        "/telemetry",
         Some("dev:alice:c:alice"),
         json!({"step":"page_view","progress":"complete"}),
         Some("telemetry-key"),
@@ -735,10 +735,10 @@ async fn csrf_is_enforced_and_telemetry_is_gone() {
     // Installed CLIs and the store still send X-Apps-Telemetry. Any value, or
     // none, is accepted and ignored, on reads and on writes.
     for value in [Some("on"), Some("off"), Some("anything else"), None] {
-        let mut read = Request::builder().uri("/v1/apps");
+        let mut read = Request::builder().uri("/apps");
         let mut write = Request::builder()
             .method("POST")
-            .uri("/v1/platforms")
+            .uri("/platforms")
             .header("Authorization", "Bearer dev:alice:c:alice")
             .header("Content-Type", "application/json")
             .header(
@@ -813,19 +813,19 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
     for (host, expected) in [
         (
             "developer.example.test",
-            "https://developer.example.test/v1/auth/callback",
+            "https://developer.example.test/auth/callback",
         ),
         (
             "attacker.example.test",
-            "https://apps.example.test/v1/auth/callback",
+            "https://apps.example.test/auth/callback",
         ),
         (
             "backend.apps.example.test",
-            "https://apps.example.test/v1/auth/callback",
+            "https://apps.example.test/auth/callback",
         ),
     ] {
         let req = Request::builder()
-            .uri("/v1/auth/login?return_to=%2Fdeveloper")
+            .uri("/auth/login?return_to=%2Fdeveloper")
             .header("Host", host)
             .body(Body::empty())
             .unwrap();
@@ -845,7 +845,7 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
         let (status, _) = call(
             &app,
             "GET",
-            &format!("/v1/auth/callback?state={state}&code=stolen"),
+            &format!("/auth/callback?state={state}&code=stolen"),
             None,
             json!({}),
             None,
@@ -856,7 +856,7 @@ async fn oauth_login_uses_only_configured_origins_and_binds_state_to_browser() {
     let (status, _) = call(
         &app,
         "GET",
-        "/v1/auth/login?return_to=https%3A%2F%2Fevil.example",
+        "/auth/login?return_to=https%3A%2F%2Fevil.example",
         None,
         json!({}),
         None,
@@ -881,7 +881,7 @@ async fn repeated_media_uploads_preserve_object_and_reject_conflicting_mime() {
     let upload = |mime: &str, key: &str| {
         Request::builder()
             .method("POST")
-            .uri("/v1/apps/secret-app/media")
+            .uri("/apps/secret-app/media")
             .header("Authorization", "Bearer dev:alice:c:alice")
             .header("Content-Type", mime)
             .header("Idempotency-Key", key)
@@ -925,7 +925,7 @@ async fn repeated_media_uploads_preserve_object_and_reject_conflicting_mime() {
     let response = app
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/apps/secret-app/media/{digest}"))
+                .uri(format!("/apps/secret-app/media/{digest}"))
                 .header("Authorization", "Bearer dev:alice:c:alice")
                 .body(Body::empty())
                 .unwrap(),
@@ -970,7 +970,7 @@ async fn failed_package_validation_is_durable_idempotent_and_conflicting_retries
     call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some("dev:alice:c:alice"),
         json!({"app_id":"test-app","name":"Test"}),
         Some("create-package-app"),
@@ -979,7 +979,7 @@ async fn failed_package_validation_is_durable_idempotent_and_conflicting_retries
     let upload = |bytes: &'static str| {
         Request::builder()
             .method("POST")
-            .uri("/v1/apps/test-app/packages/linux-x86_64")
+            .uri("/apps/test-app/packages/linux-x86_64")
             .header("Authorization", "Bearer dev:alice:c:alice")
             .header("Content-Type", "application/gzip")
             .header("Idempotency-Key", "invalid-package-once")
@@ -1025,7 +1025,7 @@ async fn tam_counts_distinct_authenticated_accounts_across_selected_targets() {
             call(
                 &app,
                 "POST",
-                "/v1/platforms",
+                "/platforms",
                 Some("dev:alice:c:alice"),
                 json!({"target":target}),
                 Some(key)
@@ -1038,7 +1038,7 @@ async fn tam_counts_distinct_authenticated_accounts_across_selected_targets() {
     let (status, result) = call(
         &app,
         "GET",
-        "/v1/targets?targets=linux-x86_64,macos-aarch64",
+        "/targets?targets=linux-x86_64,macos-aarch64",
         None,
         json!({}),
         None,
@@ -1055,7 +1055,7 @@ async fn ambiguous_accounts_registration_recovers_same_secret_after_restart() {
     let documents = Arc::new(Mutex::new(Vec::<Value>::new()));
     let submitted = documents.clone();
     let registered = documents.clone();
-    let provider=Router::new().route("/v1/internal/apps",get(move||{let registered=registered.clone();async move{Json(json!({"apps":if registered.lock().unwrap().is_empty(){vec![]}else{vec![json!({"app_id":"recover-app"})]}}))}})).route("/v1/internal/apps/sync",axum::routing::post(move|Json(body):Json<Value>|{let submitted=submitted.clone();async move{let mut docs=submitted.lock().unwrap();docs.push(body);if docs.len()==1{(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":{"code":"lost_response","message":"Simulated response loss after commit"}})))}else{(StatusCode::OK,Json(json!({"synced":1})))}}}));
+    let provider=Router::new().route("/internal/apps",get(move||{let registered=registered.clone();async move{Json(json!({"apps":if registered.lock().unwrap().is_empty(){vec![]}else{vec![json!({"app_id":"recover-app"})]}}))}})).route("/internal/apps/sync",axum::routing::post(move|Json(body):Json<Value>|{let submitted=submitted.clone();async move{let mut docs=submitted.lock().unwrap();docs.push(body);if docs.len()==1{(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":{"code":"lost_response","message":"Simulated response loss after commit"}})))}else{(StatusCode::OK,Json(json!({"synced":1})))}}}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
@@ -1069,7 +1069,7 @@ async fn ambiguous_accounts_registration_recovers_same_secret_after_restart() {
     let (status, _) = call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some("dev:alice:c:alice"),
         payload.clone(),
         Some("recover-original-key"),
@@ -1084,7 +1084,7 @@ async fn ambiguous_accounts_registration_recovers_same_secret_after_restart() {
     let (status, created) = call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some("dev:alice:c:alice"),
         payload,
         Some("recover-original-key"),
@@ -1107,7 +1107,7 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
     let provider = Router::new()
         .route("/.well-known/openid-configuration", get(openid))
         .route("/.well-known/jwks.json", get(move || {let x=x.clone();async move {Json(json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"test-key","x":x}]}))}}))
-        .route("/v1/userinfo", get(|headers: axum::http::HeaderMap| async move {
+        .route("/userinfo", get(|headers: axum::http::HeaderMap| async move {
             let token=headers["authorization"].to_str().unwrap().trim_start_matches("Bearer ");
             let claims:Value=serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();
             Json(json!({"uuid":claims["sub"],"kind":"carbon","id":"c:alice","display_name":"Alice"}))
@@ -1132,7 +1132,7 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
         call(
             &app,
             "GET",
-            "/v1/apps/secret-app",
+            "/apps/secret-app",
             Some(&old),
             json!({}),
             None
@@ -1151,7 +1151,7 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
     let new = "f858d0b5-98ba-4a4d-8ce5-114e93136f23";
     renumber_accounts(&state.store, &[("alice", new)]).await;
     assert_eq!(
-        call(&app, "GET", "/v1/me", Some(&old), json!({}), None)
+        call(&app, "GET", "/me", Some(&old), json!({}), None)
             .await
             .0,
         401
@@ -1166,7 +1166,7 @@ async fn account_uuid_backfill_preserves_signed_private_catalog_and_denies_old_j
     let (status, body) = call(
         &app,
         "GET",
-        "/v1/apps/secret-app",
+        "/apps/secret-app",
         Some(&fresh),
         json!({}),
         None,
@@ -1193,7 +1193,7 @@ async fn a_program_can_repeat_a_renewal_under_the_same_name() {
     let names = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
     let observed = names.clone();
     let provider = Router::new().route(
-        "/v1/oauth/token",
+        "/oauth/token",
         post(
             move |headers: HeaderMap,
                   Form(form): Form<std::collections::HashMap<String, String>>| {
@@ -1222,7 +1222,7 @@ async fn a_program_can_repeat_a_renewal_under_the_same_name() {
         let answer = send(
             &app,
             "POST",
-            "/v1/auth/refresh",
+            "/auth/refresh",
             None,
             Some(json!({"refresh_token":"sar_old"})),
             name,
@@ -1245,7 +1245,7 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
     let observed = keys.clone();
     let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let fail = failing.clone();
-    let provider = Router::new().route("/v1/oauth/token", post(move |headers: HeaderMap, Form(form): Form<std::collections::HashMap<String, String>>| {
+    let provider = Router::new().route("/oauth/token", post(move |headers: HeaderMap, Form(form): Form<std::collections::HashMap<String, String>>| {
         let observed = observed.clone();
         let fail = fail.clone();
         async move {
@@ -1268,7 +1268,7 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
     let first = router(state.clone())
         .oneshot(
             Request::builder()
-                .uri("/v1/session")
+                .uri("/session")
                 .header("Cookie", "apps_session=browser")
                 .body(Body::empty())
                 .unwrap(),
@@ -1288,7 +1288,7 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
     let second = router(restarted.clone())
         .oneshot(
             Request::builder()
-                .uri("/v1/session")
+                .uri("/session")
                 .header("Cookie", "apps_session=browser")
                 .body(Body::empty())
                 .unwrap(),
@@ -1318,7 +1318,7 @@ async fn expired_recovery_is_saved_and_rotated_again_without_extending_access_ex
     use std::sync::{Arc, Mutex};
     let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let observed = calls.clone();
-    let provider = Router::new().route("/v1/oauth/token", post(move |headers: HeaderMap, Form(form): Form<std::collections::HashMap<String, String>>| {
+    let provider = Router::new().route("/oauth/token", post(move |headers: HeaderMap, Form(form): Form<std::collections::HashMap<String, String>>| {
         let observed = observed.clone();
         async move {
             let mut calls = observed.lock().unwrap();
@@ -1339,7 +1339,7 @@ async fn expired_recovery_is_saved_and_rotated_again_without_extending_access_ex
     let response = router(state.clone())
         .oneshot(
             Request::builder()
-                .uri("/v1/session")
+                .uri("/session")
                 .header("Cookie", "apps_session=browser")
                 .body(Body::empty())
                 .unwrap(),
@@ -1373,7 +1373,7 @@ async fn report(app: &Router, body: Value, key: &str) -> (StatusCode, Value) {
     call(
         app,
         "POST",
-        "/v1/reports",
+        "/reports",
         Some("dev:alice:c:alice"),
         body,
         Some(key),
@@ -1422,7 +1422,7 @@ async fn report_with_a_png_screenshot_mails_a_private_link() {
     let mail = &mail[0];
     let url = mail["screenshot"]["url"].as_str().unwrap();
     assert!(url.starts_with(&format!(
-        "http://127.0.0.1:4311/v1/reports/{id}/screenshot?key="
+        "http://127.0.0.1:4311/reports/{id}/screenshot?key="
     )));
     assert_eq!(
         mail["message"],
@@ -1464,10 +1464,10 @@ async fn report_with_a_png_screenshot_mails_a_private_link() {
     assert_eq!(headers["x-content-type-options"], "nosniff");
     assert_eq!(bytes, png);
     for wrong in [
-        format!("/v1/reports/{id}/screenshot?key=00"),
-        format!("/v1/reports/{id}/screenshot"),
+        format!("/reports/{id}/screenshot?key=00"),
+        format!("/reports/{id}/screenshot"),
         format!(
-            "/v1/reports/not-a-report/screenshot?{}",
+            "/reports/not-a-report/screenshot?{}",
             path.split('?').nth(1).unwrap()
         ),
     ] {
@@ -1484,7 +1484,7 @@ async fn only_a_signed_in_caller_may_attach_a_screenshot() {
     let (status, body) = call(
         &app,
         "POST",
-        "/v1/reports",
+        "/reports",
         None,
         json!({"message":"Broken.","screenshot":shot}),
         Some("anon-shot"),
@@ -1495,7 +1495,7 @@ async fn only_a_signed_in_caller_may_attach_a_screenshot() {
     let (status, body) = call(
         &app,
         "POST",
-        "/v1/reports",
+        "/reports",
         None,
         json!({"message":"Broken."}),
         Some("anon-text"),

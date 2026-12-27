@@ -41,7 +41,7 @@ export async function saveReview(rawId: string, rawKey: string, formData: FormDa
   if ([...text].length > 600) back(appId, "error", "too_long");
   let failure: string | null = null;
   try {
-    await api(`/v1/apps/${encodeURIComponent(appId)}/review`, { method: "PUT", body: { rating, text }, idempotencyKey: key });
+    await api(`/apps/${encodeURIComponent(appId)}/review`, { method: "PUT", body: { rating, text }, idempotencyKey: key });
   } catch (error) {
     failure = codeOf(error);
   }
@@ -53,7 +53,7 @@ export async function removeReview(rawId: string, rawKey: string): Promise<void>
   const { appId, key } = read(rawId, rawKey);
   let failure: string | null = null;
   try {
-    await api(`/v1/apps/${encodeURIComponent(appId)}/review`, { method: "DELETE", idempotencyKey: key });
+    await api(`/apps/${encodeURIComponent(appId)}/review`, { method: "DELETE", idempotencyKey: key });
   } catch (error) {
     failure = codeOf(error);
   }

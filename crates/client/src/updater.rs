@@ -921,7 +921,7 @@ mod tests {
         let release = |app: &str| if newer.contains(&app) { "r2" } else { "r1" };
         let (asked, resolved) = (seen.clone(), seen.clone());
         let mut app = Router::new().route(
-            "/v1/apps/{app}/resolve",
+            "/apps/{app}/resolve",
             routing::get(move |Path(app): Path<String>| {
                 resolved.lock().unwrap().resolves.push(app.clone());
                 let id = release(&app);
@@ -933,7 +933,7 @@ mod tests {
         );
         if batch {
             app = app.route(
-                "/v1/updates",
+                "/updates",
                 routing::post(move |Json(body): Json<Value>| {
                     asked.lock().unwrap().updates.push(body.clone());
                     async move {

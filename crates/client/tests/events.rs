@@ -305,7 +305,7 @@ async fn stream_preserves_the_ready_cursor_when_disconnected_before_any_event() 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new().route(
-        "/v1/events/stream",
+        "/events/stream",
         get(
             |Query(query): Query<std::collections::BTreeMap<String, String>>| async move {
                 assert_eq!(query.get("transport").map(String::as_str), Some("ting"));

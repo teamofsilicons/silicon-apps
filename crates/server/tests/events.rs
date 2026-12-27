@@ -23,7 +23,7 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
     let (status, _) = call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some(ALICE),
         json!({"app_id":"log-app","name":"Log"}),
         Some("create-log-app"),
@@ -33,7 +33,7 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
     let page = send(
         &app,
         "GET",
-        "/v1/apps/log-app/events?after=0",
+        "/apps/log-app/events?after=0",
         Some(ALICE),
         None,
         None,
@@ -54,7 +54,7 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
     let (status, _) = call(
         &app,
         "PATCH",
-        "/v1/apps/log-app",
+        "/apps/log-app",
         Some(ALICE),
         json!({"name":""}),
         Some("bad-patch"),
@@ -64,7 +64,7 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
     let page = send(
         &app,
         "GET",
-        "/v1/apps/log-app/events",
+        "/apps/log-app/events",
         Some(ALICE),
         None,
         None,
@@ -78,7 +78,7 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
         let (status, _) = call(
             &app,
             "PATCH",
-            "/v1/apps/log-app",
+            "/apps/log-app",
             Some(ALICE),
             json!({"tags":["x"]}),
             Some("tag-once"),
@@ -89,7 +89,7 @@ async fn events_are_appended_with_their_change_and_never_on_failure() {
     let page = send(
         &app,
         "GET",
-        "/v1/apps/log-app/events?types=app.*",
+        "/apps/log-app/events?types=app.*",
         Some(ALICE),
         None,
         None,
@@ -112,44 +112,44 @@ async fn app_feeds_are_for_authors_and_reject_unknown_types() {
     seed_app(&state, "alice", "draft-app", &[], "linux-x86_64", false).await;
     for (path, token, status, code) in [
         (
-            "/v1/apps/open-app/events",
+            "/apps/open-app/events",
             None,
             401,
             "authentication_required",
         ),
         (
-            "/v1/apps/open-app/events/stream",
+            "/apps/open-app/events/stream",
             None,
             401,
             "authentication_required",
         ),
         (
-            "/v1/apps/open-app/events",
+            "/apps/open-app/events",
             Some(BOB),
             403,
             "author_required",
         ),
         (
-            "/v1/apps/open-app/events/stream",
+            "/apps/open-app/events/stream",
             Some(BOB),
             403,
             "author_required",
         ),
-        ("/v1/apps/draft-app/events", Some(BOB), 404, "not_found"),
+        ("/apps/draft-app/events", Some(BOB), 404, "not_found"),
         (
-            "/v1/apps/open-app/events?types=bogus.thing",
+            "/apps/open-app/events?types=bogus.thing",
             Some(ALICE),
             400,
             "unknown_event_type",
         ),
         (
-            "/v1/events/stream?types=release.*,nope",
+            "/events/stream?types=release.*,nope",
             Some(BOB),
             400,
             "unknown_event_type",
         ),
-        ("/v1/events?after=-3", Some(BOB), 400, "invalid_input"),
-        ("/v1/events", None, 401, "authentication_required"),
+        ("/events?after=-3", Some(BOB), 400, "invalid_input"),
+        ("/events", None, 401, "authentication_required"),
     ] {
         let r = send(&app, "GET", path, token, None, None, &[]).await;
         assert_eq!(r.status, status, "{path}: {}", r.body);
@@ -158,7 +158,7 @@ async fn app_feeds_are_for_authors_and_reject_unknown_types() {
     let r = send(
         &app,
         "GET",
-        "/v1/apps/open-app/events?after=0&types=release.*,app.published",
+        "/apps/open-app/events?after=0&types=release.*,app.published",
         Some(ALICE),
         None,
         None,
@@ -176,7 +176,7 @@ async fn app_stream_delivers_live_events_resumes_and_filters() {
     let (base, task) = serve(state.clone()).await;
     let mut stream = Sse::open(
         &base,
-        "/v1/apps/live-app/events/stream?types=release.*",
+        "/apps/live-app/events/stream?types=release.*",
         ALICE,
         None,
     )
@@ -199,7 +199,7 @@ async fn app_stream_delivers_live_events_resumes_and_filters() {
     };
     // A details change is filtered out; the promotion arrives.
     let patch = http
-        .patch(format!("{base}/v1/apps/live-app"))
+        .patch(format!("{base}/apps/live-app"))
         .bearer_auth(ALICE)
         .header("Idempotency-Key", "rename-live-app")
         .json(&json!({"name":"Live"}))
@@ -208,7 +208,7 @@ async fn app_stream_delivers_live_events_resumes_and_filters() {
         .unwrap();
     assert_eq!(patch.status(), 200);
     let promoted = post(
-        &format!("/v1/apps/live-app/releases/{release}/promote"),
+        &format!("/apps/live-app/releases/{release}/promote"),
         json!({"version":"1.0.0"}),
         "promote-1",
     )
@@ -225,7 +225,7 @@ async fn app_stream_delivers_live_events_resumes_and_filters() {
     assert_eq!(first.data["data"]["version"], "1.0.0");
     assert_eq!(first.id, first.data["seq"].to_string());
     let promoted = post(
-        &format!("/v1/apps/live-app/releases/{release}/promote"),
+        &format!("/apps/live-app/releases/{release}/promote"),
         json!({"version":"1.0.1"}),
         "promote-2",
     )
@@ -239,7 +239,7 @@ async fn app_stream_delivers_live_events_resumes_and_filters() {
     // Resume after the first event: only what followed it is sent again.
     let mut resumed = Sse::open(
         &base,
-        "/v1/apps/live-app/events/stream?types=release.promoted",
+        "/apps/live-app/events/stream?types=release.promoted",
         ALICE,
         Some(&first.id),
     )
@@ -250,7 +250,7 @@ async fn app_stream_delivers_live_events_resumes_and_filters() {
     // The query form works for clients that cannot set headers.
     let mut by_query = Sse::open(
         &base,
-        &format!("/v1/apps/live-app/events/stream?last_event_id={}", first.id),
+        &format!("/apps/live-app/events/stream?last_event_id={}", first.id),
         ALICE,
         None,
     )
@@ -272,7 +272,7 @@ async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps()
     let r = send(
         &app,
         "POST",
-        "/v1/apps/shared-app/installs",
+        "/apps/shared-app/installs",
         Some(BOB),
         Some(json!({"release_id":release,"package_id":package})),
         Some("bob-install"),
@@ -281,8 +281,8 @@ async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps()
     .await;
     assert_eq!(r.status, 200);
     let (base, task) = serve(state.clone()).await;
-    let mut bob = Sse::open(&base, "/v1/events/stream", BOB, None).await;
-    let mut carol = Sse::open(&base, "/v1/events/stream", CAROL, None).await;
+    let mut bob = Sse::open(&base, "/events/stream", BOB, None).await;
+    let mut carol = Sse::open(&base, "/events/stream", CAROL, None).await;
     for (app_id, key) in [
         ("other-app", "other-promote"),
         ("shared-app", "shared-promote"),
@@ -293,7 +293,7 @@ async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps()
         let (status, _) = call(
             &app,
             "POST",
-            &format!("/v1/apps/{app_id}/releases/{release_id}/promote"),
+            &format!("/apps/{app_id}/releases/{release_id}/promote"),
             Some(ALICE),
             json!({"version":"1.0.0"}),
             Some(key),
@@ -308,7 +308,7 @@ async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps()
     let (status, _) = call(
         &app,
         "POST",
-        "/v1/apps/other-app/invites",
+        "/apps/other-app/invites",
         Some(ALICE),
         json!({"to":"si:carol"}),
         Some("invite-carol"),
@@ -326,7 +326,7 @@ async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps()
     let page = send(
         &app,
         "GET",
-        "/v1/events?after=0",
+        "/events?after=0",
         Some(BOB),
         None,
         None,
@@ -340,7 +340,7 @@ async fn account_feed_has_invites_authored_apps_and_releases_of_installed_apps()
     let page = send(
         &app,
         "GET",
-        "/v1/events?after=0&types=package.*",
+        "/events?after=0&types=package.*",
         Some(ALICE),
         None,
         None,
@@ -357,7 +357,7 @@ async fn upload(app: &axum::Router, bytes: Vec<u8>, key: &str) -> (u16, Value) {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/v1/apps/demo-app/packages/linux-x86_64")
+                .uri("/apps/demo-app/packages/linux-x86_64")
                 .header("Authorization", format!("Bearer {ALICE}"))
                 .header("Content-Type", "application/gzip")
                 .header("Idempotency-Key", key)
@@ -388,7 +388,7 @@ async fn package_validation_progress_is_streamed_step_by_step() {
         let (status, _) = call(
             &app,
             "POST",
-            "/v1/apps",
+            "/apps",
             Some(ALICE),
             json!({"app_id":"demo-app","name":"Demo"}),
             Some("create-demo"),
@@ -398,7 +398,7 @@ async fn package_validation_progress_is_streamed_step_by_step() {
         let (base, server) = serve(state.clone()).await;
         let mut stream = Sse::open(
             &base,
-            "/v1/apps/demo-app/events/stream?types=package.*",
+            "/apps/demo-app/events/stream?types=package.*",
             ALICE,
             None,
         )

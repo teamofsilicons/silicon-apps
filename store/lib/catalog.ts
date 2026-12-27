@@ -1,5 +1,5 @@
 /**
- * Catalog reads built on the API's search (`GET /v1/apps`): it already ranks exact ids and names first, then prefixes,
+ * Catalog reads built on the API's search (`GET /apps`): it already ranks exact ids and names first, then prefixes,
  * substrings and typo matches, sorts on request, and only returns apps the visitor may see. Tags are matched through
  * the query text (the API searches ids, names, descriptions and tags); they are never a filter of their own. The
  * additional filters (platform, when it was added, its last release, installs and rating) are applied here, on top of
@@ -51,7 +51,7 @@ function query(params: Record<string, string | number | undefined>): string {
 
 export async function listPage(q: string, visibility: Visibility, limit: number, offset: number, anonymous = false, sort: Sort = "relevance", minimum = ""): Promise<AppList> {
   return api<AppList>(
-    `/v1/apps${query({ q: q || undefined, min_level: minimum, visibility: visibility === "all" ? undefined : visibility, sort: sort === "relevance" ? undefined : sort, limit, offset })}`,
+    `/apps${query({ q: q || undefined, min_level: minimum, visibility: visibility === "all" ? undefined : visibility, sort: sort === "relevance" ? undefined : sort, limit, offset })}`,
     { anonymous },
   );
 }

@@ -17,7 +17,7 @@ async fn start(app: &axum::Router) -> (String, String) {
     let r = send(
         app,
         "GET",
-        "/v1/auth/login?return_to=%2F",
+        "/auth/login?return_to=%2F",
         None,
         None,
         None,
@@ -36,13 +36,13 @@ async fn start(app: &axum::Router) -> (String, String) {
     let pair = set.split(';').next().unwrap().to_owned();
     assert_eq!(pair, format!("apps_oauth_state_{state}=1"));
     assert!(
-        set.contains("Path=/v1/auth") && set.contains("HttpOnly") && set.contains("SameSite=Lax")
+        set.contains("Path=/auth") && set.contains("HttpOnly") && set.contains("SameSite=Lax")
     );
     (state, pair)
 }
 
 async fn callback(app: &axum::Router, state: &str, cookies: &str) -> Response {
-    let path = format!("/v1/auth/callback?state={state}&code=c");
+    let path = format!("/auth/callback?state={state}&code=c");
     let extra: Vec<(&str, &str)> = if cookies.is_empty() {
         vec![]
     } else {
@@ -125,7 +125,7 @@ async fn sign_in_returns_only_to_this_site() {
         ("/apps\u{85}", false),
     ] {
         let query: String = url::form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
-        let path = format!("/v1/auth/login?return_to={query}");
+        let path = format!("/auth/login?return_to={query}");
         let r = send(&app, "GET", &path, None, None, None, &[]).await;
         if r.status != if allowed { 303 } else { 400 } {
             // Where a browser would really go after sign-in.

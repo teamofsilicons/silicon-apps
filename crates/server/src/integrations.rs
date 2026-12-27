@@ -1116,7 +1116,7 @@ mod tests {
     #[test]
     fn a_request_finds_out_from_its_own_apps_whether_a_name_changed() {
         let saved: Catalog = serde_json::from_value(catalog()).unwrap();
-        let same_photo = "https://backend.accounts.teamofsilicons.com/v1/photos/a?v=2";
+        let same_photo = "https://backend.accounts.teamofsilicons.com/photos/a?v=2";
         let one = "/apps/one/authors/0";
         let two = "/apps/two/authors/0";
         // Who asks, and every place of the saved catalog that this changes.

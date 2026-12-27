@@ -16,29 +16,29 @@ def limits():
     ida, jan, karl = Person('ida'), Person('jan'), Person('karl')
 
     with also(f'a client may read {READS} times a minute, counted over all copies, and is told how long to wait'):
-        answers = [limited('GET', '/v1/me', ida, copy=n) for n in range(READS + 2)]
+        answers = [limited('GET', '/me', ida, copy=n) for n in range(READS + 2)]
         same([a.status for a in answers], [200] * READS + [429] * 2, 'the answers')
         same((answers[0].headers['RateLimit-Limit'], answers[0].headers['RateLimit-Remaining'], answers[READS - 1].headers['RateLimit-Remaining']), (str(READS), str(READS - 1), '0'), 'the numbers in the head')
         same((answers[-1].code, 1 <= int(answers[-1].headers['Retry-After']) <= 60), ('rate_limited', True), 'the refusal')
     with also('another client has its own limit, and changes are counted apart from reading'):
-        same(limited('GET', '/v1/me', jan).status, 200, 'the answer for another person')
-        same([limited('POST', '/v1/platforms', ida, body={'target': 'linux-i686'}, copy=n).status for n in range(WRITES + 1)], [200] * WRITES + [429], 'the answers to changes')
+        same(limited('GET', '/me', jan).status, 200, 'the answer for another person')
+        same([limited('POST', '/platforms', ida, body={'target': 'linux-i686'}, copy=n).status for n in range(WRITES + 1)], [200] * WRITES + [429], 'the answers to changes')
     with also(f'a client may have {STREAMS} open streams over all copies, and a closed one makes room'):
-        path = '/v1/events/stream'
+        path = '/events/stream'
         streams = [Stream(path, karl, copy=n, copies=LIMITED) for n in range(STREAMS)]
         refused = limited('GET', path, karl)
         same((refused.status, refused.code), (429, 'too_many_streams'), 'the answer to one stream too many')
         streams[0].close()
         wait_for(lambda: room(path, karl), 'room for a new stream', 40)
         streams[1].close()
-    if 'POST /v1/updates' in routes():
+    if 'POST /updates' in routes():
         with also('one question about many apps counts every app'):
             lots = Person('lots')
-            question = lambda n: limited('POST', '/v1/updates', lots, body={'items': [{'app_id': 'x', 'channel': 'production', 'target': 'linux-x86_64', 'release_id': ''}] * n}, key=False)
+            question = lambda n: limited('POST', '/updates', lots, body={'items': [{'app_id': 'x', 'channel': 'production', 'target': 'linux-x86_64', 'release_id': ''}] * n}, key=False)
             same([question(4).status, question(4).status], [200, 429], f'the answers to two questions about 4 apps with a limit of {READS}')
 
     def visit(address, **more):
-        return limited('GET', '/v1/apps', headers={'X-Forwarded-For': address}, **more).status
+        return limited('GET', '/apps', headers={'X-Forwarded-For': address}, **more).status
 
     with also('two visitors behind the trusted proxy have separate limits'):
         same([visit('203.0.113.1', copy=n) for n in range(READS + 1)], [200] * READS + [429], 'the answers for the first visitor')
@@ -49,7 +49,7 @@ def limits():
             visit('203.0.113.2')
         same([visit(front + '203.0.113.2') for front in ('203.0.113.77, ', 'x, ', ', ')], [429] * 3, 'the answers for the second visitor')
     with also('a caller outside the trusted networks cannot name another address'):
-        relayed = [tell('relay', {'host': LIMITED[n % len(LIMITED)], 'path': '/v1/apps', 'headers': {'X-Forwarded-For': f'203.0.113.{100 + n}'}})['status'] for n in range(READS + 2)]
+        relayed = [tell('relay', {'host': LIMITED[n % len(LIMITED)], 'path': '/apps', 'headers': {'X-Forwarded-For': f'203.0.113.{100 + n}'}})['status'] for n in range(READS + 2)]
         same(relayed, [200] * READS + [429] * 2, 'the answers for a caller who names a new address each time')
         same(visit('203.0.113.100'), 200, 'the answer for the visitor whose address was named')
 
@@ -102,10 +102,10 @@ def insist(method, path, body, who, key, cut, headers=()):
 
 
 def browser_session(who):
-    start = call('GET', '/v1/auth/login?return_to=/', expect=303)
+    start = call('GET', '/auth/login?return_to=/', expect=303)
     state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(start.headers['Location']).query))['state']
     code = tell('grant', {'grant': 'authorization_code', 'name': who.name})['secret']
-    back = call('GET', f'/v1/auth/callback?state={state}&code={code}', headers={'Cookie': start.cookie('apps_oauth_state_' + state)}, expect=303)
+    back = call('GET', f'/auth/callback?state={state}&code={code}', headers={'Cookie': start.cookie('apps_oauth_state_' + state)}, expect=303)
     return back.cookie('apps_session')
 
 
@@ -118,20 +118,20 @@ def restart(way):
         made = ready_app(app, lia)
         slow = f'lia-{way}-slow'
         new_app(slow, lia)
-        picture = call('POST', f'/v1/apps/{app}/media', b'\x89PNG\r\n\x1a\n' + way.encode(), lia, headers={'Content-Type': 'image/png'}).json
+        picture = call('POST', f'/apps/{app}/media', b'\x89PNG\r\n\x1a\n' + way.encode(), lia, headers={'Content-Type': 'image/png'}).json
         cookie = {'Cookie': browser_session(lia)}
         hook_path = f'/restart-{way}'
-        sub = call('POST', '/v1/subscriptions', {'app_id': app, 'types': ['app.installed'], 'delivery': {'mode': 'webhook', 'url': 'https://hooks.example.com' + hook_path}}, lia, expect=201).json['subscription']
-        stream = Stream(f'/v1/apps/{app}/events/stream?types=app.installed', lia)
+        sub = call('POST', '/subscriptions', {'app_id': app, 'types': ['app.installed'], 'delivery': {'mode': 'webhook', 'url': 'https://hooks.example.com' + hook_path}}, lia, expect=201).json['subscription']
+        stream = Stream(f'/apps/{app}/events/stream?types=app.installed', lia)
         start = stream.ready.partition('cursor=')[2].split()[0]
-        report = call('POST', '/v1/reports', {'message': f'Please refuse-once this mail, {way}.'}, lia).json
-        views = lambda: [get(f'/v1/apps/{app}', lia), get(f'/v1/apps/{app}/resolve?target=macos-aarch64'), get(f'/v1/apps/{app}/releases'), get('/.well-known/silicon-apps-keys.json')]
+        report = call('POST', '/reports', {'message': f'Please refuse-once this mail, {way}.'}, lia).json
+        views = lambda: [get(f'/apps/{app}', lia), get(f'/apps/{app}/resolve?target=macos-aarch64'), get(f'/apps/{app}/releases'), get('/.well-known/silicon-apps-keys.json')]
         wait_for(lambda: [m for m in arrived('mail') if m['data'].get('id') == report['id']], 'the first try of the mail')
         before = views()
 
         cut, install = [], {'release_id': made['production']['id'], 'package_id': made['package']['id']}
-        jobs = [lambda n=n: [insist('POST', f'/v1/apps/{app}/installs', install, lia, f'{way}-install-{i}', cut).json for i in range(n, many, 4)] for n in range(4)]
-        jobs.append(lambda: insist('POST', f'/v1/apps/{slow}/packages/linux-x86_64', package(slow, 'linux-x86_64'), lia, f'{way}-slow-package', cut, UPLOAD).status)
+        jobs = [lambda n=n: [insist('POST', f'/apps/{app}/installs', install, lia, f'{way}-install-{i}', cut).json for i in range(n, many, 4)] for n in range(4)]
+        jobs.append(lambda: insist('POST', f'/apps/{slow}/packages/linux-x86_64', package(slow, 'linux-x86_64'), lia, f'{way}-slow-package', cut, UPLOAD).status)
 
         def again():
             time.sleep(1)
@@ -149,16 +149,16 @@ def restart(way):
         same(after[1:], before[1:], 'the release, its signature and the keys')
         same(call('GET', after[1]['download_path']).body == made['data'], True, 'whether the package has the same bytes')
         same(call('GET', picture['url']).status, 200, 'the picture')
-        same(get('/v1/me', headers=cookie)['uuid'], lia.uuid, 'the person of the browser session')
-        same(get('/v1/subscriptions/' + sub['id'], lia)['status'], 'active', 'the subscription')
+        same(get('/me', headers=cookie)['uuid'], lia.uuid, 'the person of the browser session')
+        same(get('/subscriptions/' + sub['id'], lia)['status'], 'active', 'the subscription')
     with also(f'{way}: every change was made exactly once'):
-        same(get(f'/v1/apps/{app}')['installs'], many, 'the number of installs')
+        same(get(f'/apps/{app}')['installs'], many, 'the number of installs')
         same(sorted(i['installs'] for some in installs for i in some), list(range(1, many + 1)), 'the numbers in the answers')
-        same(call('POST', f'/v1/apps/{app}/installs', install, lia, key=f'{way}-install-0').headers['Idempotent-Replayed'], 'true', 'whether an old key is still known')
-        same((checked, len(get(f'/v1/apps/{slow}/packages', lia)['items'])), (200, 1), 'the package that was being checked')
+        same(call('POST', f'/apps/{app}/installs', install, lia, key=f'{way}-install-0').headers['Idempotent-Replayed'], 'true', 'whether an old key is still known')
+        same((checked, len(get(f'/apps/{slow}/packages', lia)['items'])), (200, 1), 'the package that was being checked')
     with also(f'{way}: the stream goes on without a gap and brings nothing twice'):
         stream.close()
-        rest = Stream(f'/v1/apps/{app}/events/stream?types=app.installed', lia, headers={'Last-Event-ID': stream.events[-1]['id'] if stream.events else start})
+        rest = Stream(f'/apps/{app}/events/stream?types=app.installed', lia, headers={'Last-Event-ID': stream.events[-1]['id'] if stream.events else start})
         found = lambda: [e['id'] for e in stream.events + rest.events]
         wait_for(lambda: len(found()) >= many, 'the rest of the events')
         time.sleep(1)
@@ -199,13 +199,13 @@ def one_slow_check():
         def change():
             time.sleep(1)
             began['change'] = time.time()
-            call('POST', '/v1/platforms', {'target': 'linux-i686'}, nils, copy=1)
+            call('POST', '/platforms', {'target': 'linux-i686'}, nils, copy=1)
             return time.time() - began['change']
 
         def read():
             time.sleep(1)
             begin = time.time()
-            get('/v1/apps?limit=1', nils)
+            get('/apps?limit=1', nils)
             return time.time() - begin
         uploaded, waited, read_for = together([lambda: upload('mona-slow', mona, target='linux-x86_64', copy=0).status, change, read])
         same(uploaded, 200, 'the upload')
@@ -223,7 +223,7 @@ def without_database():
         finally:
             docker('unpause')
         wait_for(lambda: all(map(is_ready, COPIES)), 'the way back', 40)
-        get('/v1/apps?limit=1')
+        get('/apps?limit=1')
 
 
 def same_tables():

@@ -1,6 +1,6 @@
 /**
  * The store server's only way to the Apps API. Pages and server actions call it with the visitor's own session: the
- * browser's HttpOnly `apps_session` cookie (set by the API's /v1/auth/callback through this same site) is forwarded and
+ * browser's HttpOnly `apps_session` cookie (set by the API's /auth/callback through this same site) is forwarded and
  * nothing else. Browser JavaScript never sees a token.
  *
  * Mutations carry the store's public Origin (the API checks it against APPS_ALLOWED_ORIGINS whenever a session cookie
@@ -105,7 +105,7 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
   if (response.ok) return payload as T;
   // While Silicon Accounts can't renew a session, the API refuses every call that carries it. What everybody may see is
   // still there without it. The session's own check must fail (lib/session.ts), and a change is never sent twice.
-  if (method === "GET" && headersOut.Cookie && path !== "/v1/session" && [502, 503].includes(response.status)) {
+  if (method === "GET" && headersOut.Cookie && path !== "/session" && [502, 503].includes(response.status)) {
     return api<T>(path, { ...options, anonymous: true });
   }
   throw new ApiError(response.status, payload as ApiErrorBody | null);

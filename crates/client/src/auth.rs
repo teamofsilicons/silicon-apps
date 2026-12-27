@@ -92,7 +92,7 @@ pub async fn exchange(client: &Client, slt: &str) -> Result<TokenResponse> {
     let value = client
         .request(
             "POST",
-            &["v1", "auth", "exchange"],
+            &["auth", "exchange"],
             &[],
             Some(json!({"slt":slt})),
             None,
@@ -201,7 +201,7 @@ pub async fn authenticated_client(
         let answer = base
             .request(
                 "POST",
-                &["v1", "auth", "refresh"],
+                &["auth", "refresh"],
                 &[],
                 Some(json!({"refresh_token":refresh})),
                 Some(&key),
@@ -259,7 +259,7 @@ pub async fn logout(state: &LocalState, config: &Config, client: &Client) -> Res
             client
                 .request(
                     "POST",
-                    &["v1", "auth", "logout"],
+                    &["auth", "logout"],
                     &[],
                     Some(json!({"token":token})),
                     None,

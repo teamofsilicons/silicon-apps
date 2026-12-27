@@ -952,7 +952,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
             }
             Friendliness::Queue => {
                 client
-                    .request("GET", &["v1", "friendliness"], &[], None, None)
+                    .request("GET", &["friendliness"], &[], None, None)
                     .await?
             }
             Friendliness::Decide {
@@ -964,7 +964,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 client
                     .request(
                         "PUT",
-                        &["v1", "friendliness", app],
+                        &["friendliness", app],
                         &[],
                         Some(json!({"request_id":request_id,"level":level})),
                         key,
@@ -981,7 +981,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 client
                     .request(
                         "GET",
-                        &["v1", "apps"],
+                        &["apps"],
                         &[("mine", "true".into()), ("deleted", "true".into())],
                         None,
                         None,
@@ -1304,14 +1304,14 @@ async fn execute(cli: &Cli) -> Result<Value> {
         Command::Invites { action } => match action {
             Invites::List => {
                 client
-                    .request("GET", &["v1", "invites"], &[], None, None)
+                    .request("GET", &["invites"], &[], None, None)
                     .await?
             }
             Invites::Accept { invite } => {
                 client
                     .request(
                         "POST",
-                        &["v1", "invites", invite, "accept"],
+                        &["invites", invite, "accept"],
                         &[],
                         Some(json!({})),
                         key,
@@ -1322,7 +1322,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 client
                     .request(
                         "POST",
-                        &["v1", "invites", invite, "decline"],
+                        &["invites", invite, "decline"],
                         &[],
                         Some(json!({})),
                         key,
@@ -1435,7 +1435,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 .map(|c| vec![("channel", c.clone())])
                 .unwrap_or_default();
             client
-                .request("GET", &["v1", "apps", app, "releases"], &query, None, None)
+                .request("GET", &["apps", app, "releases"], &query, None, None)
                 .await?
         }
         Command::Promote {
@@ -1536,7 +1536,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
             client
                 .request(
                     "GET",
-                    &["v1", "apps", app, "history"],
+                    &["apps", app, "history"],
                     &[("limit", limit.to_string()), ("offset", offset.to_string())],
                     None,
                     None,
@@ -1800,7 +1800,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
         }
         Command::Targets => {
             client
-                .request("GET", &["v1", "targets"], &[], None, None)
+                .request("GET", &["targets"], &[], None, None)
                 .await?
         }
         Command::Report { message, pr } => client.report(message, pr.as_deref(), key).await?,

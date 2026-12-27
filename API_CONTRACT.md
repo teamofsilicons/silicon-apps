@@ -1,17 +1,17 @@
 # Silicon Apps API v1
 
-Base URL: `http://127.0.0.1:4310`; every endpoint below has `/v1` prefix except `/health`.
+Base URL: `http://127.0.0.1:4310`; every endpoint below has `` prefix except `/health`.
 Authoring authorization: `Bearer <Silicon Accounts token for apps>`. Runtime user storage uses `Authorization: Proof` and, for signed-in writes, `X-App-Verification`, as described below. Production verifies issuer, signature, audience and current account via official Accounts client. Public browsing/downloads need no token. Local-only mode `APPS_DEV_AUTH=1` accepts `Bearer dev:<uuid>:<c:id or si:id>` (example `dev:alice:c:alice`); no verified email domains are inferred from this string.
 
 The common developer portal may send its sealed first-party `aud=developer` token through its server-side `/api/apps/*` proxy. Apps verifies that exact audience, signature, issuer and expiry, then checks live Accounts userinfo for account and token-family revocation on every request. This authoring-only bridge accepts the identity/session, targets, app list/availability/detail, authoring metadata/history, package download/media, invitations, and app authoring mutations documented below. It does not create an Apps membership or accept developer tokens for reviews, install receipts, package resolution, platform registration, reports, or Apps OAuth token exchange. All existing UUID author/admin and private visibility rules still apply. The developer BFF enforces its sealed session and same-origin CSRF checks before forwarding a Bearer token; tokens and app credentials must never reach browser JavaScript.
-For developer tokens, invitation matching uses currently verified contacts from the existing first-party `GET /v1/me` self-profile contract; its UUID must match both the signed token and userinfo. Apps-scoped tokens continue to receive verified emails only under their granted Email scope.
+For developer tokens, invitation matching uses currently verified contacts from the existing first-party `GET /me` self-profile contract; its UUID must match both the signed token and userinfo. Apps-scoped tokens continue to receive verified emails only under their granted Email scope.
 Every mutation requires `Idempotency-Key` (8–200 printable characters). Keys are scoped to account, method/path and request digest; conflicting reuse is HTTP 409. Replays have `Idempotent-Replayed: true`. JSON response always directly contains the object described. Errors: `{ "error": {"code":"…", "message":"…", "hint":"…", "details":null} }`.
 
 ## Optional app user storage
 
-Apps may define optional `user_storage` during creation, mapping keys to `{type, default}`. Author-only `GET` and `PUT /v1/apps/{app_id}/storage-schema` read/define it or add keys. Existing keys, types and defaults are immutable. The definition is included in app views only for authors; user values are never catalog metadata.
+Apps may define optional `user_storage` during creation, mapping keys to `{type, default}`. Author-only `GET` and `PUT /apps/{app_id}/storage-schema` read/define it or add keys. Existing keys, types and defaults are immutable. The definition is included in app views only for authors; user values are never catalog metadata.
 
-Runtime `GET`/`PATCH /v1/apps/{app_id}/storage/users/{user_uuid}` and `POST .../reset` use live Accounts proofs, independently of author bearer/session authentication. Each app has separate records for each UUID and one shared `anon` record. Mutations require an `Idempotency-Key`; optional `if_revision` protects against stale writes. See [the storage contract and examples](docs/user-storage.md) for exact proof scopes, request/response bodies, limits, reset behavior and CLI/Rust methods. These proof routes do not accept developer tokens or author sessions.
+Runtime `GET`/`PATCH /apps/{app_id}/storage/users/{user_uuid}` and `POST .../reset` use live Accounts proofs, independently of author bearer/session authentication. Each app has separate records for each UUID and one shared `anon` record. Mutations require an `Idempotency-Key`; optional `if_revision` protects against stale writes. See [the storage contract and examples](docs/user-storage.md) for exact proof scopes, request/response bodies, limits, reset behavior and CLI/Rust methods. These proof routes do not accept developer tokens or author sessions.
 
 ## Accounts / discovery endpoints
 - `GET /health` → `{status:"ok",service:"silicon-apps",version:"0.2.0"}`.
@@ -54,7 +54,7 @@ Runtime `GET`/`PATCH /v1/apps/{app_id}/storage/users/{user_uuid}` and `POST .../
 - `POST /apps/{app_id}/releases` body `{version:"1.2.3",package_ids:["…"],notes?:"",unsupported_targets?:{"windows-x86_64":"…"}}` → Release; channel always development, package IDs must all belong to this app, no duplicate targets, at least one package. Every release must include validated packages for `linux-x86_64`, `windows-x86_64`, and `macos-aarch64`, or a public reason in `unsupported_targets` for each one it leaves out; missing targets return 400 `required_targets_missing` with `details.required_targets`, `details.missing_targets` and `details.reason_chars`. A reason is trimmed and must be 200–1000 characters (400 `unsupported_reason_length`); only required targets take one, and not for a target the release includes. Promotion copies the reasons and enforces the same requirement, including for historical development releases. `GET /apps/{app_id}` returns the current release's `unsupported_targets`; resolving a left-out target returns 404 `target_unavailable` with the reason in the message and `details.reason`.
 - `GET /apps/{app_id}/releases?channel=production|development` → `{items:[Release]}`; app visibility enforced.
 - `POST /apps/{app_id}/releases/{release_id}/promote` body `{version:"2.0.0"}` → Release; creates immutable production release using development package bytes, versions independent per channel.
-- `GET /apps/{app_id}/resolve?channel=production|development&version=1.2.3&target=macos-aarch64` → `{app_id,release:Release,package:Package,download_path:"/v1/apps/.../packages/.../download"}`. Default channel production, optional version, target required.
+- `GET /apps/{app_id}/resolve?channel=production|development&version=1.2.3&target=macos-aarch64` → `{app_id,release:Release,package:Package,download_path:"/apps/.../packages/.../download"}`. Default channel production, optional version, target required.
 - `POST /updates` asks once about up to 100 installed apps, instead of `resolve` for each of them. It changes nothing: no `Idempotency-Key`, and no sign-in for public apps. The answer names only the apps that need something; every app that is not named is current. `changed` holds the release that `resolve` would now install, `unavailable` the error that `resolve` would answer with. A private app the caller cannot see looks like a missing one. Each app counts as one read towards the rate limit.
   ```json
   {"items":[{"app_id":"ring","channel":"production","target":"macos-aarch64","release_id":"r1"},
@@ -95,7 +95,7 @@ Runtime `GET`/`PATCH /v1/apps/{app_id}/storage/users/{user_uuid}` and `POST .../
 
 ## Interface integration metadata
 
-Authors may PATCH `/v1/apps/{app_id}` with any of the following fields. The app
+Authors may PATCH `/apps/{app_id}` with any of the following fields. The app
 view returns the same fields to everyone who can see the app. The existing
 catalog entries have null metadata and remain eligible for publication and
 releases. Apps created after this feature require an interface API documentation
@@ -130,7 +130,7 @@ left unchanged, and explicit clear flags remove optional values.
 
 ## Live event transport
 
-`GET /v1/events/stream` and `GET /v1/apps/{app_id}/events/stream` accept `transport=auto|ting|direct` (default `auto`). When configured, auto uses a separate Ting 0.4 receiver for each authenticated watcher and falls back to direct Apps delivery on failure. Explicit `ting` returns `503 ting_unavailable` if opening fails and closes on later failure; reconnect using the Apps event sequence. `direct` never allocates a Ting receiver.
+`GET /events/stream` and `GET /apps/{app_id}/events/stream` accept `transport=auto|ting|direct` (default `auto`). When configured, auto uses a separate Ting 0.4 receiver for each authenticated watcher and falls back to direct Apps delivery on failure. Explicit `ting` returns `503 ting_unavailable` if opening fails and closes on later failure; reconnect using the Apps event sequence. `direct` never allocates a Ting receiver.
 
 Only empty `silicon-apps.eventsAvailable` hints cross Ting. Apps sends the existing authorized event payloads over SSE, with unchanged filtering and `Last-Event-ID` replay. `X-Apps-Event-Transport` and optional `X-Apps-Ting-Session` describe the initial connection. The ready comment includes the initial resume cursor; an automatic downgrade is signalled by a `transport=direct reason=ting_unavailable` comment. Sessions disappear on disconnect and are never reused or broadcast to an account. See [session lifecycle and deployment](docs/ting-sessions.md).
 

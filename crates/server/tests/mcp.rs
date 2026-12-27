@@ -47,7 +47,7 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
     use std::time::Duration;
     let (tx, mut rx) = tokio::sync::mpsc::channel(2);
     let bridge = Router::new().route(
-        "/v1/internal/apps/mail",
+        "/internal/apps/mail",
         post(move |headers: HeaderMap, Json(body): Json<Value>| {
             let tx = tx.clone();
             async move {
@@ -76,7 +76,7 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
     let pending = write(
         &app,
         "POST",
-        "/v1/apps/paperdesk/friendliness",
+        "/apps/paperdesk/friendliness",
         ALICE,
         json!({}),
         "again",
@@ -99,18 +99,18 @@ async fn publication_delivers_one_private_request_through_the_accounts_bridge() 
 #[tokio::test]
 async fn mcp_only_publishing_and_safe_resolution() {
     let (_dir, state, app) = fresh().await;
-    write(&app,"POST","/v1/apps",ALICE,json!({"app_id":"paperdesk","name":"Paper Desk","description":"d".repeat(205),"tagline":"A helpful desk"}),"create").await;
+    write(&app,"POST","/apps",ALICE,json!({"app_id":"paperdesk","name":"Paper Desk","description":"d".repeat(205),"tagline":"A helpful desk"}),"create").await;
     write(
         &app,
         "PATCH",
-        "/v1/apps/paperdesk",
+        "/apps/paperdesk",
         ALICE,
         json!({"interface_api_documentation_url":"https://example.org/docs"}),
         "details",
     )
     .await;
-    let endpoint = "/v1/apps/paperdesk/mcp";
-    let publish = "/v1/apps/paperdesk/publish";
+    let endpoint = "/apps/paperdesk/mcp";
+    let publish = "/apps/paperdesk/publish";
     let body = json!({"endpoint":{"url":"https://example.org/mcp","oauth":true}});
     for (n, invalid) in [
         json!({"url":"http://example.com/mcp"}),
@@ -165,7 +165,7 @@ async fn mcp_only_publishing_and_safe_resolution() {
         !call(
             &app,
             "POST",
-            "/v1/apps/paperdesk/friendliness",
+            "/apps/paperdesk/friendliness",
             Some(ALICE),
             json!({}),
             Some("test-mcp-early")
@@ -176,16 +176,16 @@ async fn mcp_only_publishing_and_safe_resolution() {
     );
     assert_eq!(mails(&state).await, 0);
     assert_eq!(
-        get(&app, "/v1/apps/paperdesk/readiness", Some(ALICE)).await["required_commands"],
+        get(&app, "/apps/paperdesk/readiness", Some(ALICE)).await["required_commands"],
         json!([])
     );
     let published = write(&app, "POST", publish, ALICE, json!({}), "publish").await;
     let request = &published["friendliness_request"];
     assert_eq!(request["reason"], "published");
-    let public = get(&app, "/v1/apps/paperdesk", None).await;
+    let public = get(&app, "/apps/paperdesk", None).await;
     assert!(public.get("friendliness_request").is_none());
     assert!(public["silicon_friendly_level"].is_null());
-    let resolve = "/v1/apps/paperdesk/resolve?target=macos-aarch64";
+    let resolve = "/apps/paperdesk/resolve?target=macos-aarch64";
     assert_eq!(
         send(&app, "GET", resolve, None, None, None, &[])
             .await
@@ -255,9 +255,9 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
     for id in ["atlas", "beta-app", "zebra"] {
         seed_app(&state, "alice", id, &["writing"], "linux-x86_64", true).await;
     }
-    let route = "/v1/apps/atlas/friendliness";
-    let decide = "/v1/friendliness/atlas";
-    let queue = "/v1/friendliness";
+    let route = "/apps/atlas/friendliness";
+    let decide = "/friendliness/atlas";
+    let queue = "/friendliness";
     assert_eq!(mails(&state).await, 3);
     for token in [None, Some(CAROL)] {
         assert!(
@@ -346,7 +346,7 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
     let zebra = write(
         &app,
         "POST",
-        "/v1/apps/zebra/friendliness",
+        "/apps/zebra/friendliness",
         ALICE,
         json!({}),
         "request3",
@@ -355,34 +355,34 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
     write(
         &app,
         "PUT",
-        "/v1/friendliness/zebra",
+        "/friendliness/zebra",
         BOB,
         json!({"request_id":zebra["id"],"level":3}),
         "award",
     )
     .await;
-    let page = get(&app, "/v1/apps?q=writing&min_level=2&limit=1", None).await;
+    let page = get(&app, "/apps?q=writing&min_level=2&limit=1", None).await;
     assert_eq!(page["items"][0]["app_id"], "zebra");
     assert_eq!(page["total"], 2);
     assert_eq!(
-        get(&app, "/v1/apps?q=writing&min_level=2&offset=1", None).await["items"][0]["app_id"],
+        get(&app, "/apps?q=writing&min_level=2&offset=1", None).await["items"][0]["app_id"],
         "atlas"
     );
     assert_eq!(
-        get(&app, "/v1/apps?q=writing&min_level=3", None).await["total"],
+        get(&app, "/apps?q=writing&min_level=3", None).await["total"],
         1
     );
     // An app still in the queue remains discoverable, even with no award.
-    let all = get(&app, "/v1/apps?q=writing", None).await;
+    let all = get(&app, "/apps?q=writing", None).await;
     assert_eq!(all["total"], 3);
     assert_eq!(all["items"][2]["app_id"], "beta-app");
     assert!(all["items"][2]["silicon_friendly_level"].is_null());
     assert_eq!(
-        get(&app, "/v1/apps?q=writing&min_level=1", None).await["total"],
+        get(&app, "/apps?q=writing&min_level=1", None).await["total"],
         2
     );
     assert_eq!(
-        send(&app, "GET", "/v1/apps?min_level=4", None, None, None, &[])
+        send(&app, "GET", "/apps?min_level=4", None, None, None, &[])
             .await
             .status,
         400
@@ -397,22 +397,22 @@ async fn independent_reviews_rank_before_pagination_and_coalesce_requests() {
     )
     .await;
     // Declining a badge must not remove the published listing.
-    let declined = get(&app, "/v1/apps?q=atlas", None).await;
+    let declined = get(&app, "/apps?q=atlas", None).await;
     assert_eq!(declined["items"][0]["app_id"], "atlas");
     assert!(declined["items"][0]["silicon_friendly_level"].is_null());
     assert_eq!(
-        get(&app, "/v1/apps?q=atlas&min_level=1", None).await["total"],
+        get(&app, "/apps?q=atlas&min_level=1", None).await["total"],
         0
     );
     write(
         &app,
         "PUT",
-        "/v1/apps/zebra/mcp",
+        "/apps/zebra/mcp",
         ALICE,
         json!({"endpoint":{"url":"https://zebra.example.org/mcp"}}),
         "change",
     )
     .await;
-    assert!(get(&app, "/v1/apps/zebra", None).await["silicon_friendly_level"].is_null());
+    assert!(get(&app, "/apps/zebra", None).await["silicon_friendly_level"].is_null());
     assert_eq!(mails(&state).await, 5);
 }

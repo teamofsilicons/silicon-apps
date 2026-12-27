@@ -144,7 +144,7 @@ def call(method, path, body=None, who=None, expect=200, code=None, copy=None, ke
     headers = dict(headers)
     if who:
         headers['Authorization'] = 'Bearer ' + (who if isinstance(who, str) else who.token)
-    if method != 'GET' and key is not False and not path.startswith('/v1/auth/'):
+    if method != 'GET' and key is not False and not path.startswith('/auth/'):
         headers['Idempotency-Key'] = key or str(uuid.uuid4())
     if body is not None and not isinstance(body, bytes):
         body = json.dumps(body).encode()
@@ -260,7 +260,7 @@ UPLOAD = {'Content-Type': 'application/gzip', 'X-Apps-Platform-Confirmed': 'true
 
 
 def upload(app, who, data=None, target='macos-aarch64', headers=UPLOAD, **more):
-    return call('POST', f'/v1/apps/{app}/packages/{target}', data or package(app, target), who, headers=headers, **more)
+    return call('POST', f'/apps/{app}/packages/{target}', data or package(app, target), who, headers=headers, **more)
 
 
 def release_body(version, *packages, left_out=('linux-x86_64', 'windows-x86_64')):
@@ -268,7 +268,7 @@ def release_body(version, *packages, left_out=('linux-x86_64', 'windows-x86_64')
 
 
 def new_app(app, who, **more):
-    return call('POST', '/v1/apps', {'app_id': app, 'name': app.replace('-', ' ').title(), **more}, who).json
+    return call('POST', '/apps', {'app_id': app, 'name': app.replace('-', ' ').title(), **more}, who).json
 
 
 DETAILS = {'description': 'An app that only exists while the test of the API runs. ' * 4, 'tagline': 'Only for the test',
@@ -278,21 +278,21 @@ DETAILS = {'description': 'An app that only exists while the test of the API run
 def ready_app(app, who, publish=True, **more):
     """An app with one package, a release on both channels and all details, published when asked."""
     new_app(app, who, **more)
-    call('PATCH', f'/v1/apps/{app}', DETAILS, who)
+    call('PATCH', f'/apps/{app}', DETAILS, who)
     data = package(app)
     found = {'app': app, 'data': data, 'package': upload(app, who, data).json}
-    found['development'] = call('POST', f'/v1/apps/{app}/releases', release_body('1.0.0', found['package']['id']), who).json
-    found['production'] = call('POST', f'/v1/apps/{app}/releases/{found["development"]["id"]}/promote', {'version': '1.0.0'}, who).json
+    found['development'] = call('POST', f'/apps/{app}/releases', release_body('1.0.0', found['package']['id']), who).json
+    found['production'] = call('POST', f'/apps/{app}/releases/{found["development"]["id"]}/promote', {'version': '1.0.0'}, who).json
     if publish:
-        call('POST', f'/v1/apps/{app}/publish', {}, who)
+        call('POST', f'/apps/{app}/publish', {}, who)
     return found
 
 
 def invite(app, who, *guests):
     """Make the guests authors."""
     for guest in guests:
-        invitation = call('POST', f'/v1/apps/{app}/invites', {'to': guest.id}, who).json
-        call('POST', f'/v1/invites/{invitation["id"]}/accept', {}, guest)
+        invitation = call('POST', f'/apps/{app}/invites', {'to': guest.id}, who).json
+        call('POST', f'/invites/{invitation["id"]}/accept', {}, guest)
 
 
 def release_text(signature):

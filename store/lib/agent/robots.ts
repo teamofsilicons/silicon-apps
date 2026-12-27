@@ -17,7 +17,7 @@ export const AI_CRAWLERS = [
   "CCBot", "cohere-ai", "MistralAI-User",
 ];
 
-export const ALLOWED = ["/", "/api/v1/apps/*/media/"];
+export const ALLOWED = ["/", "/api/apps/*/media/"];
 export const DISALLOWED = ["/sign-in", "/sign-out", "/settings", "/?q=", "/api/"];
 
 export function robotsTxt(): string {

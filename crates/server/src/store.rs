@@ -38,7 +38,7 @@ pub struct Loaded {
     pub revision: i64,
     pub catalog: Arc<Catalog>,
 }
-/// Orders accepted by `GET /v1/apps?sort=`.
+/// Orders accepted by `GET /apps?sort=`.
 pub const SORTS: [&str; 6] = [
     "relevance",
     "rating",
@@ -755,7 +755,7 @@ impl Store {
             // filtered by on their own. A caller still sending `tags` is told where the tag belongs.
             if q.contains_key("tags") {
                 let mut error = ApiError::bad(
-                    "Tags are not a search filter. Put the tag in q, for example /v1/apps?q=productivity.",
+                    "Tags are not a search filter. Put the tag in q, for example /apps?q=productivity.",
                 );
                 error.details = json!({"field":"tags","use":"q"});
                 return Err(error);
@@ -1017,7 +1017,7 @@ impl Store {
                     "app_id":app.app_id,
                     "release":release,
                     "package":package,
-                    "download_path":format!("/v1/apps/{}/packages/{}/download",app.app_id,package.id),
+                    "download_path":format!("/apps/{}/packages/{}/download",app.app_id,package.id),
                     "signature":signature,
                     "author_signature":package.author_signature,
                     "install_script":package.install_script,

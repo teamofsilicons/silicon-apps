@@ -33,7 +33,7 @@ pub struct Screenshot {
 impl Screenshot {
     pub fn url(&self, report_id: &str) -> String {
         format!(
-            "{}/v1/reports/{report_id}/screenshot?key={}",
+            "{}/reports/{report_id}/screenshot?key={}",
             self.base_url, self.key
         )
     }
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn the_link_always_fits_the_mail_bridge_limit() {
-        let url = "https://apps.example/v1/reports/r/screenshot?key=k";
+        let url = "https://apps.example/reports/r/screenshot?key=k";
         let short = message_with_link("Hi", url);
         assert_eq!(short, format!("Hi\n\nScreenshot: {url}"));
         let long = message_with_link(&"é".repeat(10000), url);

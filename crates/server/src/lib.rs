@@ -4,6 +4,7 @@ pub mod config;
 mod database;
 pub mod discovery;
 pub mod error;
+pub mod health;
 pub mod events;
 pub mod friendliness;
 mod integrations;
@@ -339,16 +340,8 @@ fn send_file<const N: usize>(headers: [(&'static str, String); N], file: OpenFil
 }
 pub fn router(state: Shared) -> Router {
     Router::new()
-        .route(
-            "/health",
-            get(|| async {
-                Json(
-                    json!({"status":"ok","service":"silicon-apps","version":env!("CARGO_PKG_VERSION")}),
-                )
-            }),
-        )
+        .route("/health", get(health::health))
         .route("/openapi.json", get(discovery::openapi))
-        .route("/v1/openapi.json", get(discovery::openapi))
         .route("/.well-known/agent.json", get(discovery::agent_card))
         .route("/.well-known/agent-card.json", get(discovery::agent_card))
         .route(signing::KEYS_PATH, get(discovery::signing_keys))
@@ -360,7 +353,7 @@ pub fn router(state: Shared) -> Router {
             "/install.ps1",
             get(|| discovery::installer(include_str!("../../../scripts/install.ps1"))),
         )
-        .route("/v1/{*path}", any(handle))
+        .route("/{*path}", any(handle))
         .fallback(discovery::not_found)
         .method_not_allowed_fallback(discovery::method_not_allowed)
         .layer(axum::middleware::from_fn_with_state(
@@ -370,6 +363,7 @@ pub fn router(state: Shared) -> Router {
         // For the machine that runs the copies, so without limits.
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/readyz", get(ready))
+        .layer(axum::middleware::from_fn(health::count))
         .with_state(state)
 }
 const MAX_MEDIA_BYTES: usize = 100 * 1024 * 1024;
@@ -522,12 +516,12 @@ async fn dispatch(
 ) -> Result<Response> {
     let path = uri
         .path()
-        .strip_prefix("/v1/")
+        .strip_prefix("/")
         .ok_or_else(ApiError::missing)?;
     if path == "apps/apps" || path.starts_with("apps/apps/") {
         if method == Method::GET {
             let target = format!(
-                "/v1/apps/{APP_ID}{}{}",
+                "/apps/{APP_ID}{}{}",
                 &path[9..],
                 uri.query().map(|q| format!("?{q}")).unwrap_or_default()
             );
@@ -941,7 +935,7 @@ async fn dispatch(
             let response = s
                 .http
                 .post(format!(
-                    "{}/v1/integrations/{}/orgs/{org}/publishing-policy/validate",
+                    "{}/integrations/{}/orgs/{org}/publishing-policy/validate",
                     base.trim_end_matches('/'),
                     w.app_audience
                 ))
@@ -1304,7 +1298,7 @@ async fn upload_media(
                 ApiError::unavailable("Cannot save media.")
             }
         })?;
-    let result = json!({"url":format!("/v1/apps/{app_id}/media/{digest}"),"id":digest,"kind":if mime.starts_with("image/"){"image"}else{"video"},"size":size,"content_type":mime});
+    let result = json!({"url":format!("/apps/{app_id}/media/{digest}"),"id":digest,"kind":if mime.starts_with("image/"){"image"}else{"video"},"size":size,"content_type":mime});
     let mut tx = gate.begin().await?;
     let loaded = s.store.load_to_change(&mut tx).await?;
     let mut c = (*loaded.catalog).clone();

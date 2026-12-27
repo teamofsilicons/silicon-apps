@@ -211,7 +211,7 @@ async fn an_ended_sign_in_stops_neither_public_commands_nor_updates() {
     let asked = renewals.clone();
     let app = Router::new()
         .route(
-            "/v1/auth/refresh",
+            "/auth/refresh",
             routing::post(move || {
                 asked.fetch_add(1, Ordering::SeqCst);
                 async {
@@ -223,7 +223,7 @@ async fn an_ended_sign_in_stops_neither_public_commands_nor_updates() {
             }),
         )
         .route(
-            "/v1/apps",
+            "/apps",
             routing::get(|headers: axum::http::HeaderMap| async move {
                 assert!(!headers.contains_key("Authorization"));
                 Json(json!({"items":[{"app_id":"briefcase"}]}))
@@ -369,7 +369,7 @@ async fn unix_daemon_self_update_executes_new_binary_with_same_supervised_pid() 
             }),
         )
         .route(
-            "/v1/apps/silicon-apps/resolve",
+            "/apps/silicon-apps/resolve",
             get(move || {
                 let value = resolution.clone();
                 async move { Json(value) }
@@ -383,7 +383,7 @@ async fn unix_daemon_self_update_executes_new_binary_with_same_supervised_pid() 
             }),
         )
         .route(
-            "/v1/apps/silicon-apps/installs",
+            "/apps/silicon-apps/installs",
             post(|| async { Json(json!({"installs":1})) }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

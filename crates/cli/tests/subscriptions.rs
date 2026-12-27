@@ -250,7 +250,7 @@ async fn cli_subscribes_follows_events_and_negotiates_capabilities() {
     let promote = reqwest_free_post(
         &server,
         alice,
-        &format!("/v1/apps/demo-app/releases/{release_id}/promote"),
+        &format!("/apps/demo-app/releases/{release_id}/promote"),
         r#"{"version":"1.0.0"}"#,
     )
     .await;
@@ -322,7 +322,7 @@ async fn cli_subscribes_follows_events_and_negotiates_capabilities() {
         error["error"]["hint"]
             .as_str()
             .unwrap()
-            .contains("GET /v1/subscriptions")
+            .contains("GET /subscriptions")
     );
     task.abort();
 }
@@ -351,7 +351,7 @@ async fn follow_reconnects_from_ready_cursor_before_first_event() {
     };
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
-    let app = Router::new().route("/v1/events/stream", get(move |headers: HeaderMap, Query(query): Query<std::collections::BTreeMap<String, String>>| {
+    let app = Router::new().route("/events/stream", get(move |headers: HeaderMap, Query(query): Query<std::collections::BTreeMap<String, String>>| {
         let observed = observed.clone();
         async move {
             assert_eq!(query["transport"], "ting");

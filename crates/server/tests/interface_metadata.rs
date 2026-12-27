@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 async fn authoring_publication_and_public_discovery() {
     let (_dir, state, app) = fresh().await;
     seed_app(&state, "alice", "ring", &[], "linux-x86_64", false).await;
-    let path = "/v1/apps/ring";
+    let path = "/apps/ring";
     let clear = json!({"interface_api_documentation_url":null});
     assert_eq!(
         call(&app, "PATCH", path, Some(ALICE), clear, Some("clear-docs"))
@@ -17,7 +17,7 @@ async fn authoring_publication_and_public_discovery() {
     let ready = send(
         &app,
         "GET",
-        "/v1/apps/ring/readiness",
+        "/apps/ring/readiness",
         Some(ALICE),
         None,
         None,
@@ -36,7 +36,7 @@ async fn authoring_publication_and_public_discovery() {
         call(
             &app,
             "POST",
-            "/v1/apps/ring/publish",
+            "/apps/ring/publish",
             Some(ALICE),
             json!({}),
             Some("not-ready")
@@ -77,7 +77,7 @@ async fn authoring_publication_and_public_discovery() {
         call(
             &app,
             "POST",
-            "/v1/apps/ring/publish",
+            "/apps/ring/publish",
             Some(ALICE),
             json!({}),
             Some("publish-ready")
@@ -137,11 +137,11 @@ async fn legacy_records_stay_grandfathered_and_malformed_uploads_are_atomic() {
         }
         put_catalog(store, catalog.to_string()).await;
     }
-    let path = "/v1/apps/old-app";
+    let path = "/apps/old-app";
     let ready = send(
         &app,
         "GET",
-        "/v1/apps/old-app/readiness",
+        "/apps/old-app/readiness",
         Some(ALICE),
         None,
         None,
@@ -168,7 +168,7 @@ async fn legacy_records_stay_grandfathered_and_malformed_uploads_are_atomic() {
         call(
             &app,
             "POST",
-            "/v1/apps/old-app/publish",
+            "/apps/old-app/publish",
             Some(ALICE),
             json!({}),
             Some("old-publish")

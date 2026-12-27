@@ -7,7 +7,7 @@
  *   (every release, newest first: version, date, notes), Withdrawn releases (where there are any: struck through, the
  *   date and the developer's reason) and Other ways to install (the development channel, newer than production
  *   where it is; this exact version).
- * The history is GET /v1/apps/{id}/releases (lib/releases.ts); without it, the current release stands alone. Who signed
+ * The history is GET /apps/{id}/releases (lib/releases.ts); without it, the current release stands alone. Who signed
  * it and the systems are in the header. No section until there is a release. Server-rendered.
  */
 import type { ReactNode } from "react";

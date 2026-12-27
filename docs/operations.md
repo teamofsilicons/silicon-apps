@@ -13,7 +13,7 @@ The repository provides application code and local development tooling. A deploy
 1. Build the workspace with Rust 1.98 or newer and a C compiler: `cargo build --workspace --locked`.
 2. Run Silicon Accounts using that service’s own deployment instructions, database migrations, and mail configuration. Its server must include the registry export/sync, accepted-author authorization, private Apps mail bridge, and webhook configuration methods used by this Apps version.
 3. Register the `apps` application and callbacks in Accounts, then copy `deploy/local.env.example` to `.env` and set the Accounts URL, app secret, and internal service token. Use a separate local Accounts environment when developing locally.
-4. Set `SILICON_APPS_URL=http://127.0.0.1:4311`, the store's address. The browser enters through Vite on 4311; the Rust API listens on 4310. For browser sign-in, register `http://127.0.0.1:4311/v1/auth/callback` in the local Accounts app.
+4. Set `SILICON_APPS_URL=http://127.0.0.1:4311`, the store's address. The browser enters through Vite on 4311; the Rust API listens on 4310. For browser sign-in, register `http://127.0.0.1:4311/auth/callback` in the local Accounts app.
 5. Configure an isolated runner and a random runner token if Linux package uploads are needed. Windows and macOS uploads require explicit uploader confirmation of the three discovery commands, via `--confirm-platform-checks` or `X-Apps-Platform-Confirmed: true`; Apps inspects these archives without executing them. Set `APPS_RUNNER_TARGETS` only to targets this worker or gateway can execute. On an Apple Silicon Mac, the bundled native target is `macos-aarch64`; an Intel Mac has `macos-x86_64`.
 6. Run `bash scripts/dev.sh`. It builds the workspace, installs frontend dependencies if needed, starts a Postgres 18 in Docker, runs `apps-server migrate`, starts the API and frontend, and starts the Python runner when a runner token exists. The database stays in a Docker volume for the next time, uploads are in `.dev/files`, logs in `.dev/logs/`. With `DATABASE_URL` set it uses that database and needs no Docker. It stops everything it started when interrupted.
 7. Open `/store` on port 4311. Run the common frontend in `silicon-accounts/developer` for authoring, setting its `APPS_API_URL` to this API and the store's `VITE_DEVELOPERS_URL` to that frontend. Sign in through Accounts, create a draft, upload a real package, create a development release, promote it, and publish. Empty catalog data is expected before authors publish.
@@ -56,14 +56,14 @@ Neither credential belongs in frontend configuration, JavaScript, a CLI installa
 For the production store, register this callback on the `apps` Accounts application:
 
 ```text
-https://apps.teamofsilicons.com/v1/auth/callback
+https://apps.teamofsilicons.com/auth/callback
 ```
 
 The shared developer frontend retains the first-party `developer` application and uses `https://developers.teamofsilicons.com/auth/callback`. It keeps its session sealed on the server and forwards the verified developer bearer token through its Apps proxy. The Apps API accepts that exact audience only on authoring routes, checks live token-family/account state and still enforces app author/admin UUIDs. Store reviews, install accounting and reports require Apps-scoped authorization.
 
 The store's own origin (`SILICON_APPS_URL`) is always allowed. Add any other website that calls the API from a browser to `APPS_ALLOWED_ORIGINS`. Store OAuth attempts bind the selected allowed origin to their browser state. Unlisted origins cannot perform cookie-authenticated mutations.
 
-Cookies are HttpOnly, SameSite=Lax and Secure when `SILICON_APPS_URL` is HTTPS. They belong to the store's address and are never set for the backend's. They are host-specific: the two websites may each need their own Accounts sign-in redirect. The API names uploaded media `/v1/apps/.../media/...`; the store reads it for its pages at `/api/v1/apps/.../media/...`, so private and draft images use the session of the current website. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
+Cookies are HttpOnly, SameSite=Lax and Secure when `SILICON_APPS_URL` is HTTPS. They belong to the store's address and are never set for the backend's. They are host-specific: the two websites may each need their own Accounts sign-in redirect. The API names uploaded media `/apps/.../media/...`; the store reads it for its pages at `/api/apps/.../media/...`, so private and draft images use the session of the current website. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
 
 OAuth codes, SLTs and rotating refresh tokens are one-use credentials. Catalog idempotency does not make an already consumed auth credential reusable. If an auth exchange has an unknown outcome, use the appropriate new sign-in/refresh flow rather than repeatedly submitting the consumed credential.
 
@@ -94,8 +94,8 @@ Creates, explicit secret rotations, and accepted authorship changes synchronize 
 
 With the setting:
 
-- `GET /v1/apps/availability/{app_id}` answers `available: true` for a listed ID only when the caller is signed in as its owner and the ID is free, both in Apps and in the Accounts registry. Signed out, or signed in as anyone else, the answer is `available: false`, the same as for any invalid ID, so the list is never revealed.
-- `POST /v1/apps` (`silicon-apps create dm --name DM`) creates the app for its owner exactly like any other creation: the app secret is shown once, the app is registered with Silicon Accounts through the private sync, a retry with the same idempotency key replays the result, and the owner becomes the first author and admin. Its `app.created` history entry and event add `historical_app_id: true`. Anyone else gets the usual `400 invalid_input` answer for an invalid ID.
+- `GET /apps/availability/{app_id}` answers `available: true` for a listed ID only when the caller is signed in as its owner and the ID is free, both in Apps and in the Accounts registry. Signed out, or signed in as anyone else, the answer is `available: false`, the same as for any invalid ID, so the list is never revealed.
+- `POST /apps` (`silicon-apps create dm --name DM`) creates the app for its owner exactly like any other creation: the app secret is shown once, the app is registered with Silicon Accounts through the private sync, a retry with the same idempotency key replays the result, and the owner becomes the first author and admin. Its `app.created` history entry and event add `historical_app_id: true`. Anyone else gets the usual `400 invalid_input` answer for an invalid ID.
 - Once created, the app is an ordinary app. Manifests, uploads, releases, installs, media and the store already accept existing 1 or 2 character IDs. The entry then has no further effect and may stay or be removed.
 
 The setting imports nothing, does not create the app by itself and changes no existing app. The CLI has never checked an app ID before sending it, so released CLIs can already create such an app. The shared developer portal's Apps proxy in `silicon-accounts/developer` forwards only 3 to 30 character IDs, so create and set up such an app with the `silicon-apps` CLI.
@@ -139,7 +139,7 @@ Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Emp
 
 Silicon Apps records no telemetry. The retired `APPS_TELEMETRY`, `APPS_TELEMETRY_ENABLED`, `APPS_TELEMETRY_KEY`, `APPS_TELEMETRY_TABLE_KEY`, `APPS_TELEMETRY_URL`, `SPACE_STATION_URL` and `SPACE_STATION_HOME` variables are ignored; the API names any that are set when it starts so they can be removed.
 
-The frontend’s preferred production configuration leaves `VITE_APPS_API_URL` unset and proxies `/v1` on each website to the same backend. `APPS_API_PROXY` changes the Vite development proxy target. A cross-origin `VITE_APPS_API_URL` additionally needs correctly configured credentialed proxy/CORS/cookie behavior; the deployment examples use same-origin requests.
+The frontend’s preferred production configuration leaves `VITE_APPS_API_URL` unset and proxies API paths on each website to the same backend. `APPS_API_PROXY` changes the Vite development proxy target. A cross-origin `VITE_APPS_API_URL` additionally needs correctly configured credentialed proxy/CORS/cookie behavior; the deployment examples use same-origin requests.
 
 ### Isolated development authentication
 
@@ -248,7 +248,7 @@ The package library permits at most 512 MiB compressed and 1 GiB expanded archiv
 
 ## Mail and invitations
 
-Email and `c:id` author invitations use a durable outbox. The preferred transport is Accounts’ private `/v1/internal/apps/mail` bridge, authenticated with the service token. Accounts resolves a Carbon UUID to its verified email and sends the invitation; private contact data is not returned to Apps. A Carbon without a verified email cannot receive the corresponding email delivery until that is corrected. Silicon invitations remain account invitations and do not invent an email address.
+Email and `c:id` author invitations use a durable outbox. The preferred transport is Accounts’ private `/internal/apps/mail` bridge, authenticated with the service token. Accounts resolves a Carbon UUID to its verified email and sends the invitation; private contact data is not returned to Apps. A Carbon without a verified email cannot receive the corresponding email delivery until that is corrected. Silicon invitations remain account invitations and do not invent an email address.
 
 Accounts must have its real mail provider configured and its delivery worker running. An Apps outbox acknowledgement or Accounts `queued` response is not proof of inbox delivery. Check the destination delivery state for an invitation and a test bug report before declaring mail operational. Bug reports go to `saketdev12@gmail.com`, `shubhastro2@gmail.com`, and `bugs@teamofsilicons.com`.
 

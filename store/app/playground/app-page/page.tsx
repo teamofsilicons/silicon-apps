@@ -95,7 +95,7 @@ export default async function AppPageLab({ searchParams }: Props) {
   const params = await searchParams;
   const layout = LAYOUTS.find(item => item.id === params.layout) ?? LAYOUTS[1];
   const appId = typeof params.app === "string" && APP_ID_PATTERN.test(params.app) ? params.app : "ring";
-  const app = await apiOrNull<App>(`/v1/apps/${encodeURIComponent(appId)}`).catch(() => null);
+  const app = await apiOrNull<App>(`/apps/${encodeURIComponent(appId)}`).catch(() => null);
   const [history, work] = app ? await Promise.all([releaseHistory(app), developerWork(app)]) : [[], { totals: {}, more: [] }];
   const href = (next: { layout?: string; app?: string }) => `/playground/app-page?${new URLSearchParams({ layout: next.layout ?? layout.id, app: next.app ?? appId })}`;
 

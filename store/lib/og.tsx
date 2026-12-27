@@ -45,7 +45,7 @@ function Mark({ size }: { size: number }) {
 async function logoSource(logo: string): Promise<string | null> {
   const value = logo.trim();
   if (/^data:image\/(png|jpe?g|svg\+xml);base64,/i.test(value) && value.length < 1_500_000) return value;
-  const media = /^\/api(\/v1\/apps\/[a-z0-9_-]{1,64}\/media\/[a-f0-9]{64})$/.exec(safeImage(value) ?? "");
+  const media = /^\/api(\/apps\/[a-z0-9_-]{1,64}\/media\/[a-f0-9]{64})$/.exec(safeImage(value) ?? "");
   if (!media) return null;
   try {
     const response = await fetch(`${appsBackendUrl()}${media[1]}`, { headers: visitorHeaders(new Headers()), cache: "no-store", signal: AbortSignal.timeout(4_000) });

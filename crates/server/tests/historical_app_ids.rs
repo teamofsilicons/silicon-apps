@@ -28,7 +28,7 @@ async fn get(app: &axum::Router, path: &str, token: Option<&str>) -> Response {
     send(app, "GET", path, token, None, None, &[]).await
 }
 async fn availability(app: &axum::Router, id: &str, token: Option<&str>) -> (u16, Value) {
-    let r = get(app, &format!("/v1/apps/availability/{id}"), token).await;
+    let r = get(app, &format!("/apps/availability/{id}"), token).await;
     (r.status.as_u16(), r.body)
 }
 async fn create(app: &axum::Router, token: &str, id: &str, key: &str) -> Response {
@@ -36,7 +36,7 @@ async fn create(app: &axum::Router, token: &str, id: &str, key: &str) -> Respons
     send(
         app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some(token),
         Some(body),
         Some(key),
@@ -128,7 +128,7 @@ async fn only_the_configured_owner_can_create_a_historical_id() {
     let anonymous = send(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         None,
         Some(json!({"app_id":"dm","name":"DM"})),
         Some("create-dm-anonymous"),
@@ -179,7 +179,7 @@ async fn only_the_configured_owner_can_create_a_historical_id() {
         ("dm", json!({"name":"DM","historical_app_id":true})),
         ("ring", json!({"name":"RING"})),
     ] {
-        let history = get(&app, &format!("/v1/apps/{id}/history"), Some(ALICE)).await;
+        let history = get(&app, &format!("/apps/{id}/history"), Some(ALICE)).await;
         assert_eq!(history.status, 200, "{}", history.body);
         let items = history.body["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{items:?}");
@@ -189,7 +189,7 @@ async fn only_the_configured_owner_can_create_a_historical_id() {
         assert_eq!(items[0]["idempotency_key"], format!("create-{id}"));
     }
     // The author feed carries the same detail.
-    let events = get(&app, "/v1/apps/dm/events", Some(ALICE)).await;
+    let events = get(&app, "/apps/dm/events", Some(ALICE)).await;
     assert_eq!(events.status, 200, "{}", events.body);
     assert_eq!(events.body["items"][0]["type"], "app.created");
     assert_eq!(events.body["items"][0]["data"]["historical_app_id"], true);
@@ -207,7 +207,7 @@ async fn the_owner_registers_a_historical_id_with_accounts_unless_accounts_holds
     let (listed, recorded) = (synced.clone(), synced.clone());
     let accounts = Router::new()
         .route(
-            "/v1/internal/apps",
+            "/internal/apps",
             get_route(move || {
                 let listed = listed.clone();
                 async move {
@@ -220,7 +220,7 @@ async fn the_owner_registers_a_historical_id_with_accounts_unless_accounts_holds
             }),
         )
         .route(
-            "/v1/internal/apps/sync",
+            "/internal/apps/sync",
             post(move |Json(body): Json<Value>| {
                 let recorded = recorded.clone();
                 async move {
@@ -307,7 +307,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     let description = "DM sends direct messages between Carbons and Silicons. ".repeat(4);
     let details = as_alice(
         "PATCH",
-        "/v1/apps/dm".into(),
+        "/apps/dm".into(),
         json!({"name":"DM","description":description,"tagline":"  Direct messages for Carbons and Silicons ","tags":["messaging"],"setup_step":1}),
         "dm-details",
     )
@@ -320,7 +320,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
         "the tagline is stored trimmed"
     );
     // The draft is in its author's list, and nobody else's.
-    let mine = get(&app, "/v1/apps?mine=true", Some(ALICE)).await;
+    let mine = get(&app, "/apps?mine=true", Some(ALICE)).await;
     assert_eq!(mine.status, 200, "{}", mine.body);
     let draft = mine.body["items"]
         .as_array()
@@ -330,13 +330,13 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
         .expect("dm is in its author's list");
     assert_eq!(draft["published"], false);
     assert_eq!(draft["description"], description);
-    let bobs = get(&app, "/v1/apps?mine=true", Some(BOB)).await;
+    let bobs = get(&app, "/apps?mine=true", Some(BOB)).await;
     assert_eq!(bobs.body["total"], 0, "{}", bobs.body);
 
     // Media is stored and addressed under the short ID.
     let media = upload(
         &app,
-        "/v1/apps/dm/media",
+        "/apps/dm/media",
         "image/png",
         b"\x89PNG\r\n\x1a\nhistorical".to_vec(),
         "dm-logo-upload",
@@ -344,10 +344,10 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     .await;
     assert_eq!(media.status, 200, "{}", media.body);
     let logo = media.body["url"].as_str().unwrap().to_owned();
-    assert!(logo.starts_with("/v1/apps/dm/media/"), "{logo}");
+    assert!(logo.starts_with("/apps/dm/media/"), "{logo}");
     let with_logo = as_alice(
         "PATCH",
-        "/v1/apps/dm".into(),
+        "/apps/dm".into(),
         json!({"logo":logo,"setup_step":5,"interface_api_documentation_url":"https://example.com/docs"}),
         "dm-media",
     )
@@ -357,7 +357,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     // A package whose apps.yaml names app_id dm passes isolated validation.
     let package = upload(
         &app,
-        "/v1/apps/dm/packages/linux-x86_64",
+        "/apps/dm/packages/linux-x86_64",
         "application/gzip",
         package_bytes("dm", "linux-x86_64"),
         "dm-package",
@@ -369,7 +369,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     for target in ["windows-x86_64", "macos-aarch64"] {
         let uploaded = upload(
             &app,
-            &format!("/v1/apps/dm/packages/{target}"),
+            &format!("/apps/dm/packages/{target}"),
             "application/gzip",
             package_bytes("dm", target),
             &format!("dm-{target}"),
@@ -380,7 +380,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     }
     let release = as_alice(
         "POST",
-        "/v1/apps/dm/releases".into(),
+        "/apps/dm/releases".into(),
         json!({"version":"0.1.0","package_ids":package_ids}),
         "dm-release",
     )
@@ -390,7 +390,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     let promoted = as_alice(
         "POST",
         format!(
-            "/v1/apps/dm/releases/{}/promote",
+            "/apps/dm/releases/{}/promote",
             release.body["id"].as_str().unwrap()
         ),
         json!({"version":"1.0.0"}),
@@ -400,7 +400,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     assert_eq!(promoted.status, 200, "{}", promoted.body);
     let published = as_alice(
         "POST",
-        "/v1/apps/dm/publish".into(),
+        "/apps/dm/publish".into(),
         json!({}),
         "dm-publish",
     )
@@ -409,9 +409,9 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     assert_eq!(published.body["published"], true);
 
     // Anyone finds it by its ID, resolves the signed release and installs it.
-    let found = get(&app, "/v1/apps?q=dm", None).await;
+    let found = get(&app, "/apps?q=dm", None).await;
     assert_eq!(found.body["items"][0]["app_id"], "dm", "{}", found.body);
-    let resolved = get(&app, "/v1/apps/dm/resolve?target=linux-x86_64", None).await;
+    let resolved = get(&app, "/apps/dm/resolve?target=linux-x86_64", None).await;
     assert_eq!(resolved.status, 200, "{}", resolved.body);
     assert_eq!(resolved.body["app_id"], "dm");
     assert_eq!(resolved.body["release"]["version"], "1.0.0");
@@ -435,7 +435,7 @@ async fn a_historical_app_is_set_up_published_found_and_installed_like_any_other
     let installed = send(
         &app,
         "POST",
-        "/v1/apps/dm/installs",
+        "/apps/dm/installs",
         None,
         Some(json!({"release_id":resolved.body["release"]["id"],"package_id":resolved.body["package"]["id"]})),
         Some("dm-install"),

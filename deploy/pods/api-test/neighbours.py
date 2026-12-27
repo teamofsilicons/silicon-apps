@@ -125,7 +125,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         signed_in = owner_of(self.credential)
         match self.command, *self.parts:
             case 'GET', '.well-known', 'openid-configuration':
-                self.answer({'issuer': ISSUER, 'authorization_endpoint': ISSUER + '/authorize', 'token_endpoint': where + '/v1/oauth/token',
+                self.answer({'issuer': ISSUER, 'authorization_endpoint': ISSUER + '/authorize', 'token_endpoint': where + '/oauth/token',
                              'jwks_uri': where + '/.well-known/jwks.json'})
             case 'GET', '.well-known', 'jwks.json':
                 self.answer({'keys': [{'kty': 'OKP', 'crv': 'Ed25519', 'use': 'sig', 'alg': 'EdDSA', 'kid': 'test-key',

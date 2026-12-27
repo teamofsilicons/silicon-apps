@@ -15,9 +15,9 @@ AT_ONCE, WARM_UP, SECONDS = 8, 5, 20
 
 
 def one_app():
-    ok(PORT, 'POST', '/v1/apps', {'app_id': FIRST, 'name': 'Made up', 'tagline': 'Only here to be counted',
+    ok(PORT, 'POST', '/apps', {'app_id': FIRST, 'name': 'Made up', 'tagline': 'Only here to be counted',
                                   'description': 'This app exists only to measure the server. ' * 8})
-    uploaded = ok(PORT, 'POST', f'/v1/apps/{FIRST}/packages/macos-aarch64', package(FIRST, 1000), UPLOAD)
+    uploaded = ok(PORT, 'POST', f'/apps/{FIRST}/packages/macos-aarch64', package(FIRST, 1000), UPLOAD)
     release(PORT, FIRST, uploaded['id'], '1.0.0')
 
 
@@ -98,12 +98,12 @@ def requests():
     newest = f'release-{RELEASES - 1}'
     items = [{'app_id': f'app-{a:02}', 'channel': 'production', 'target': TARGETS[a % 3],
               'release_id': f'app-{a:02}-{newest if a else "release-1"}'} for a in range(10)]
-    changed = ok(PORT, 'POST', '/v1/updates', {'items': items}, token=None)
+    changed = ok(PORT, 'POST', '/updates', {'items': items}, token=None)
     check([c['app_id'] for c in changed['changed']] == ['app-00'] and not changed['unavailable'], f'the updates are {changed}')
-    load('Public list of apps', 'GET', '/v1/apps')
-    load('Resolve one public app', 'GET', f'/v1/apps/app-05/resolve?target={TARGETS[0]}')
-    load('Updates for 10 public apps', 'POST', '/v1/updates', {'items': items})
-    load('List of apps with a sign-in', 'GET', '/v1/apps', token=ALICE)
+    load('Public list of apps', 'GET', '/apps')
+    load('Resolve one public app', 'GET', f'/apps/app-05/resolve?target={TARGETS[0]}')
+    load('Updates for 10 public apps', 'POST', '/updates', {'items': items})
+    load('List of apps with a sign-in', 'GET', '/apps', token=ALICE)
 
 
 if __name__ == '__main__':

@@ -121,7 +121,7 @@ async function renderMedia() {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, digest), png);
     writeFileSync(join(dir, `${digest}.mime`), "image/png");
-    shots[key] = `/v1/apps/${appId}/media/${digest}`;
+    shots[key] = `/apps/${appId}/media/${digest}`;
   }
   const panel = (title, lines, accent) => `<div style="width:100%;height:100vh;box-sizing:border-box;padding:48px;background:linear-gradient(135deg,${accent},#02040a);color:#f7f8fa">
     <div style="font-size:38px;font-weight:700;letter-spacing:-1px">${title}</div>

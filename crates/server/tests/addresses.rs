@@ -41,7 +41,7 @@ async fn accounts(key: &SigningKey) -> (String, Arc<Mutex<Vec<String>>>) {
                 Json(json!({
                     "issuer": ISSUER,
                     "authorization_endpoint": format!("{ISSUER}/authorize"),
-                    "token_endpoint": format!("{ISSUER}/v1/oauth/token"),
+                    "token_endpoint": format!("{ISSUER}/oauth/token"),
                     "jwks_uri": format!("{ISSUER}/.well-known/jwks.json"),
                 }))
             }),
@@ -56,13 +56,13 @@ async fn accounts(key: &SigningKey) -> (String, Arc<Mutex<Vec<String>>>) {
             }),
         )
         .route(
-            "/v1/userinfo",
+            "/userinfo",
             get(|| async {
                 Json(json!({"uuid":"alice","kind":"carbon","id":"c:alice","display_name":"Alice"}))
             }),
         )
         .route(
-            "/v1/oauth/token",
+            "/oauth/token",
             post(
                 move |Form(form): Form<std::collections::HashMap<String, String>>| {
                     let seen = seen.clone();
@@ -101,7 +101,7 @@ async fn sign_in_uses_the_accounts_page_and_returns_to_the_store_website() {
         let r = send(
             &app,
             "GET",
-            "/v1/auth/login?return_to=%2F",
+            "/auth/login?return_to=%2F",
             None,
             None,
             None,
@@ -120,9 +120,9 @@ async fn sign_in_uses_the_accounts_page_and_returns_to_the_store_website() {
             .unwrap()
             .1
             .into_owned();
-        assert_eq!(redirect, "http://127.0.0.1:4320/v1/auth/callback");
+        assert_eq!(redirect, "http://127.0.0.1:4320/auth/callback");
     }
-    let r = send(&app, "GET", "/v1/capabilities", None, None, None, &[]).await;
+    let r = send(&app, "GET", "/capabilities", None, None, None, &[]).await;
     assert_eq!(r.body["auth"]["issuer"], ISSUER);
     assert_eq!(
         r.body["auth"]["browser_login"],
@@ -147,7 +147,7 @@ async fn tokens_are_checked_against_the_name_accounts_publishes() {
     let good = send(
         &app,
         "GET",
-        "/v1/me",
+        "/me",
         Some(&token(&key, ISSUER)),
         None,
         None,
@@ -159,7 +159,7 @@ async fn tokens_are_checked_against_the_name_accounts_publishes() {
     let other = send(
         &app,
         "GET",
-        "/v1/me",
+        "/me",
         Some(&token(&key, &backend)),
         None,
         None,
@@ -190,7 +190,7 @@ async fn a_saved_sign_in_from_another_accounts_is_over_and_never_sent() {
         send(
             &app,
             "GET",
-            "/v1/session",
+            "/session",
             None,
             None,
             None,
@@ -352,10 +352,10 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
     seed_app(&state, "alice", "ring", &[], "macos-aarch64", true).await;
     seed_app(&state, "alice", "plain", &[], "macos-aarch64", true).await;
     let media =
-        "/v1/apps/ring/media/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        "/apps/ring/media/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let old = "https://apps.teamofsilicons.com";
     let new = "https://backend.apps.teamofsilicons.com";
-    let photo = "accounts.teamofsilicons.com/v1/photos/a?v=2";
+    let photo = "accounts.teamofsilicons.com/photos/a?v=2";
     let mut catalog = (*state.store.catalog().await.unwrap()).clone();
     for app in catalog.apps.values_mut() {
         // The name that the sign-in gives too, so that signing in has nothing to correct.
@@ -399,12 +399,12 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
     };
     let get = async |path: &str, token| send(&app, "GET", path, token, None, None, &[]).await.body;
     for token in [None, Some(ALICE)] {
-        shows_new_links(&get("/v1/apps/ring", token).await);
-        let list = get("/v1/apps", token).await;
+        shows_new_links(&get("/apps/ring", token).await);
+        let list = get("/apps", token).await;
         let items = list["items"].as_array().unwrap();
         shows_new_links(items.iter().find(|a| a["app_id"] == "ring").unwrap());
     }
-    let author = get("/v1/authors/alice", None).await;
+    let author = get("/authors/alice", None).await;
     assert_eq!(author["pfp_url"], format!("https://backend.{photo}"));
     assert_eq!(
         document(&state.store).await,
@@ -418,7 +418,7 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
 
     // A change to one app leaves the others as they are.
     let change = async |id: &str, body: Value, key: &str| {
-        let path = format!("/v1/apps/{id}");
+        let path = format!("/apps/{id}");
         let r = send(
             &app,
             "PATCH",
@@ -439,7 +439,7 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
     );
 
     // Sending back what an answer showed, or the saved form, changes no link.
-    let shown = get("/v1/apps/ring", Some(ALICE)).await;
+    let shown = get("/apps/ring", Some(ALICE)).await;
     let links = |from: &Value| {
         let fields = [
             "logo",
@@ -467,7 +467,7 @@ async fn saved_links_follow_the_backends_to_their_own_addresses() {
     }
     // A really new link is saved as it was sent.
     let fresh_logo =
-        "/v1/apps/ring/media/4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef";
+        "/apps/ring/media/4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef4567cdef";
     change("ring", json!({"logo":fresh_logo}), "new-logo").await;
     let now = saved_ring(&document(&state.store).await);
     assert_eq!(now["logo"], fresh_logo);

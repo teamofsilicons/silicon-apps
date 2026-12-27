@@ -1,4 +1,4 @@
-//! `POST /v1/updates` answers for many installed apps exactly like one `resolve` for each.
+//! `POST /updates` answers for many installed apps exactly like one `resolve` for each.
 mod common;
 use axum::Router;
 use common::*;
@@ -12,7 +12,7 @@ fn item(app_id: &str, channel: &str, target: &str, release_id: &str) -> Value {
 /// Without an `Idempotency-Key`: nothing is changed.
 async fn ask(app: &Router, token: Option<&str>, items: Vec<Value>) -> Response {
     let body = Some(json!({"items":items}));
-    send(app, "POST", "/v1/updates", token, body, None, &[]).await
+    send(app, "POST", "/updates", token, body, None, &[]).await
 }
 
 #[tokio::test]
@@ -23,7 +23,7 @@ async fn one_question_answers_like_a_resolve_for_every_app() {
     let (status, production) = call(
         &app,
         "POST",
-        &format!("/v1/apps/atlas/releases/{development}/promote"),
+        &format!("/apps/atlas/releases/{development}/promote"),
         Some(ALICE),
         json!({"version":"1.0.0"}),
         Some("promote-atlas"),
@@ -49,7 +49,7 @@ async fn one_question_answers_like_a_resolve_for_every_app() {
         for one in &items {
             let text = |name: &str| one[name].as_str().unwrap();
             let path = format!(
-                "/v1/apps/{}/resolve?channel={}&target={}",
+                "/apps/{}/resolve?channel={}&target={}",
                 text("app_id"),
                 text("channel"),
                 text("target")
@@ -107,7 +107,7 @@ async fn one_question_answers_like_a_resolve_for_every_app() {
 /// The latest release on the item's channel, asked with a target that every release has.
 async fn current(app: &Router, token: Option<&str>, one: &Value) -> Value {
     let path = format!(
-        "/v1/apps/{}/resolve?channel={}&target={LINUX}",
+        "/apps/{}/resolve?channel={}&target={LINUX}",
         one["app_id"].as_str().unwrap(),
         one["channel"].as_str().unwrap()
     );

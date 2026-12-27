@@ -41,8 +41,8 @@ pub enum Feed {
 impl Feed {
     pub(crate) fn path(&self, stream: bool) -> Vec<String> {
         let mut path = match self {
-            Feed::App(app) => vec!["v1".into(), "apps".into(), app.clone(), "events".into()],
-            _ => vec!["v1".into(), "events".into()],
+            Feed::App(app) => vec!["apps".into(), app.clone(), "events".into()],
+            _ => vec!["events".into()],
         };
         if stream {
             path.push("stream".into());
@@ -63,7 +63,7 @@ impl Feed {
 pub enum Delivery {
     /// POST each event to this URL, signed with the subscription's secret.
     Webhook { url: String },
-    /// Read events at `/v1/events/stream?subscription=ID`.
+    /// Read events at `/events/stream?subscription=ID`.
     Stream,
 }
 

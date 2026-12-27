@@ -23,7 +23,7 @@ NAMES = {app: 'Silicon ' + name for app, name in {
 # Existing Browser and Ting author/admin; never transfer either application.
 BROWSER_OWNER_UUID = '0080c488-a9e9-4c22-aa91-1c7a639f1d7b'
 API_ORIGINS = {'browser': 'https://backend.browser.teamofsilicons.com',
-               'briefcase': 'https://api.briefcase.teamofsilicons.com/api/v1/'}
+               'briefcase': 'https://backend.briefcase.teamofsilicons.com/api/'}
 
 TARGETS = {system + '-' + arch for system in ('linux', 'macos', 'windows')
            for arch in ('x86_64', 'aarch64')}
@@ -118,7 +118,7 @@ def verified_packages(folder, metadata):
                 discovery = json.loads(result['stdout'])
                 if discovery.get('app_id') != app or (app not in ('browser', 'ting') and discovery.get('version') != version):
                     raise ValueError('Native account discovery identity differs')
-                expected_api = API_ORIGINS.get(app, 'https://api.' + app + '.teamofsilicons.com')
+                expected_api = API_ORIGINS.get(app, 'https://backend.' + app + '.teamofsilicons.com')
                 # Browser's existing discovery contract returns only app_id. Its native report
                 # reads the selected default from the CLI-created signed-out state instead.
                 actual_api = report.get('default_api_url') if app == 'browser' else discovery.get('api_url')

@@ -46,7 +46,7 @@ export default async function DeveloperLab({ searchParams }: Props) {
   const params = await searchParams;
   const design = DESIGNS.find(item => item.id === params.v) ?? DESIGNS[0];
   const appId = typeof params.app === "string" && APP_ID_PATTERN.test(params.app) ? params.app : "briefcase";
-  const app = await apiOrNull<App>(`/v1/apps/${encodeURIComponent(appId)}`).catch(() => null);
+  const app = await apiOrNull<App>(`/apps/${encodeURIComponent(appId)}`).catch(() => null);
   const work = app ? await developerWork(app) : { totals: {}, more: [] };
   const card = CARD_STYLES.find(item => item === params.card) ?? "glow";
   const href = (next: { v?: string; app?: string; card?: string }) => `/playground/developer?${new URLSearchParams({ v: next.v ?? design.id, app: next.app ?? appId, card: next.card ?? card })}`;

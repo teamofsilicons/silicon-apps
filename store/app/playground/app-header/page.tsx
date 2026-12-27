@@ -62,7 +62,7 @@ export default async function HeaderLab({ searchParams }: Props) {
   const v = typeof params.v === "string" ? params.v : "now";
   const design = DESIGNS.find(item => item.id === v) ?? DESIGNS[0];
   const appId = typeof params.app === "string" && APP_ID_PATTERN.test(params.app) ? params.app : "ring";
-  const app = await apiOrNull<App>(`/v1/apps/${encodeURIComponent(appId)}`).catch(() => null);
+  const app = await apiOrNull<App>(`/apps/${encodeURIComponent(appId)}`).catch(() => null);
   const dev = DEVELOPER_STYLES.find(item => item === params.dev) ?? "chips";
   const as = VISITORS.find(item => item.id === params.as)?.id ?? "out";
   const href = (next: { v?: string; app?: string; dev?: string; as?: string }) => `/playground/app-header?${new URLSearchParams({ v: next.v ?? design.id, app: next.app ?? appId, dev: next.dev ?? dev, as: next.as ?? as })}`;

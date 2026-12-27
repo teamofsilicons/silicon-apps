@@ -18,7 +18,7 @@ Create the named service users and install reviewed environment files with restr
 Register the store callback on the `apps` Accounts application. It stays on the store's address, because that is where the session cookie belongs:
 
 ```text
-https://apps.teamofsilicons.com/v1/auth/callback
+https://apps.teamofsilicons.com/auth/callback
 ```
 
 The first-party `developer` application uses `https://developers.teamofsilicons.com/auth/callback`. Its existing Next.js frontend, deployed with Accounts, hosts the common Apps and Accounts workspace. Its server-side Apps proxy uses the sealed developer session; the API verifies the developer audience only for authoring routes and still checks each immutable author UUID. The browser never receives its bearer token. The store redirects old `/developer` and `/docs` addresses and `developer.teamofsilicons.com` to `https://developers.teamofsilicons.com`.

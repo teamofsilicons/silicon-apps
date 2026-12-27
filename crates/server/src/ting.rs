@@ -61,7 +61,7 @@ pub async fn register_type(config: &Config) -> Result<()> {
     {
         return Err(unavailable());
     }
-    publisher.client.request("POST", &format!("/v1/apps/{APP_ID}/types"), Some(json!({
+    publisher.client.request("POST", &format!("/apps/{APP_ID}/types"), Some(json!({
         "type": EVENT_TYPE,
         "description": "An active Silicon Apps event watcher should reconcile its authorized event feed.",
         "schema": {"type":"object", "properties":{}, "additionalProperties":false}

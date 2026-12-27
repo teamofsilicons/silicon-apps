@@ -3,7 +3,7 @@
 //! A signed-in Carbon or Silicon subscribes to one app it can see, or to its
 //! own account feed, choosing event types and how events reach it: a webhook
 //! signed with a per-subscription `whsec_` secret, or a stream it reads with
-//! `GET /v1/events/stream?subscription=ID`. Deliveries follow the Silicon
+//! `GET /events/stream?subscription=ID`. Deliveries follow the Silicon
 //! Accounts webhook conventions: `v1=` HMAC-SHA256 signatures over
 //! `"{timestamp}.{raw body}"`, retries for 72 hours and no redirects.
 
@@ -43,7 +43,7 @@ pub fn missing() -> ApiError {
         StatusCode::NOT_FOUND,
         "subscription_not_found",
         "No subscription with this ID belongs to your account.",
-        "List your subscriptions with GET /v1/subscriptions.",
+        "List your subscriptions with GET /subscriptions.",
     )
 }
 fn now_ms() -> i64 {
@@ -156,7 +156,7 @@ impl Subscription {
                 "webhook" => json!({"mode":"webhook","url":self.url}),
                 _ => json!({"mode":"stream"}),
             },
-            "stream_url":format!("/v1/events/stream?subscription={}",self.id),
+            "stream_url":format!("/events/stream?subscription={}",self.id),
             "status":self.status,
             "description":self.description,
             "cursor":self.cursor,
@@ -471,7 +471,7 @@ async fn delivery_counts(conn: &mut PgConnection, id: &str) -> Result<Value> {
     Ok(counts)
 }
 
-/// `/v1/subscriptions` routes. The route table has already matched the path.
+/// `/subscriptions` routes. The route table has already matched the path.
 pub async fn handle(
     s: &Shared,
     method: &Method,

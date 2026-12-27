@@ -421,7 +421,7 @@
     "documents_without_mcp": [
       "/.well-known/agent.json",
       "/.well-known/agent-card.json",
-      "/v1/capabilities",
+      "/capabilities",
       "/openapi.json",
       "/llms.txt",
       "/llms-full.txt",

@@ -23,8 +23,8 @@ The API host runs two services:
 | `caddy` | `:80`, `:443` | `bin/caddy` with `deploy/Caddyfile` as `caddy` |
 
 Caddy answers only for `backend.apps.teamofsilicons.com` and sends every path to
-the API: the event streams (`/v1/events/stream`,
-`/v1/apps/{app_id}/events/stream`) unbuffered, everything else compressed and
+the API: the event streams (`/events/stream`,
+`/apps/{app_id}/events/stream`) unbuffered, everything else compressed and
 with request bodies of at most 180 MB. A path the API does not know is its JSON
 404. No page or redirect is served here. `/install.sh` and `/install.ps1` are,
 for programs that install the CLI. Caddy leaves the store's key
@@ -357,7 +357,7 @@ Before accepting traffic:
   against a local Caddy (`APPS_TEST_CADDY=/path/to/caddy`).
 - Check the store: pages have a nonce CSP, the installers are byte-identical to
   `scripts/` as `text/plain` with `no-cache`, `/developer` and `/docs` answer
-  308, signing in and out works, app pictures load, and `/v1/apps` is a JSON 404
+  308, signing in and out works, app pictures load, and `/apps` is a JSON 404
   that names the backend.
 - Check the common developer frontend and a real Accounts login.
 - Publish via the authenticated author API/CLI, check anonymous public discovery

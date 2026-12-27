@@ -59,10 +59,10 @@ try {
     const health = await fetch(`${origin}/health`);
     assert.equal(health.status, 200);
     assert.equal(health.headers.get("cache-control"), "no-store");
-    const session = await fetch(`${origin}/v1/session`);
+    const session = await fetch(`${origin}/session`);
     assert.equal(session.status, 200);
     assert.equal((await session.json()).authenticated, false);
-    const catalog = await fetch(`${origin}/v1/apps?limit=1`);
+    const catalog = await fetch(`${origin}/apps?limit=1`);
     assert.equal(catalog.status, 200);
     assert.ok(Array.isArray((await catalog.json()).items));
     const page = await browser.newPage();

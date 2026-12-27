@@ -105,7 +105,7 @@ export function safeImage(value: string | undefined | null): string | undefined 
   // What the Apps API keeps is read through this site (proxy.ts): a private app's needs the visitor's sign-in cookie.
   const backend = `${appsBackendUrl()}/`;
   const path = trimmed.startsWith(backend) ? trimmed.slice(backend.length - 1) : trimmed;
-  return /^\/v1\/apps\/[^/]+\/media\/[^/?#]+$/.test(path) ? `/api${path}` : safeUrl(trimmed);
+  return /^\/apps\/[^/]+\/media\/[^/?#]+$/.test(path) ? `/api${path}` : safeUrl(trimmed);
 }
 
 /** A stable hue per app, for monogram logos and placeholder art. */

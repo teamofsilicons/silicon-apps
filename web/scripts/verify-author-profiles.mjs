@@ -5,13 +5,13 @@ import { chromium } from '@playwright/test';
 const origin = new URL(process.argv[2] || 'https://apps.teamofsilicons.com').origin;
 const directory = new URL('../../.dev/author-profiles-live/', import.meta.url);
 await mkdir(directory, { recursive: true });
-const appResponse = await fetch(`${origin}/v1/apps/silicon-apps`);
+const appResponse = await fetch(`${origin}/apps/silicon-apps`);
 assert.equal(appResponse.status, 200);
 const app = await appResponse.json();
 assert.ok(app.authors.length);
 const profiles = [];
 for (const author of app.authors) {
-  const response = await fetch(`${origin}/v1/authors/${encodeURIComponent(author.uuid)}?limit=100`);
+  const response = await fetch(`${origin}/authors/${encodeURIComponent(author.uuid)}?limit=100`);
   assert.equal(response.status, 200);
   const profile = await response.json();
   assert.equal(profile.uuid, author.uuid);

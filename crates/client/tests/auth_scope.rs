@@ -111,7 +111,7 @@ async fn unscoped_legacy_session_requires_login_before_any_token_reuse() {
 
 #[tokio::test]
 async fn same_service_refresh_rotates_and_retains_explicit_scope() {
-    let app=Router::new().route("/v1/auth/refresh",post(|Json(body):Json<Value>|async move{assert_eq!(body["refresh_token"],"original-refresh");Json(json!({"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}))})).route("/v1/me",get(|headers:axum::http::HeaderMap|async move{assert_eq!(headers["Authorization"],"Bearer rotated-access");Json(json!({"uuid":"account-a"}))}));
+    let app=Router::new().route("/auth/refresh",post(|Json(body):Json<Value>|async move{assert_eq!(body["refresh_token"],"original-refresh");Json(json!({"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}))})).route("/me",get(|headers:axum::http::HeaderMap|async move{assert_eq!(headers["Authorization"],"Bearer rotated-access");Json(json!({"uuid":"account-a"}))}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
@@ -145,7 +145,7 @@ async fn renewing_server(
     let seen = Arc::new(std::sync::Mutex::new(vec![]));
     let asked = seen.clone();
     let app = Router::new().route(
-        "/v1/auth/refresh",
+        "/auth/refresh",
         post(move |headers: HeaderMap, Json(body): Json<Value>| {
             let mut asked = asked.lock().unwrap();
             let answer = answers[asked.len()].clone();

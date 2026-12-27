@@ -131,7 +131,7 @@ pub async fn negotiate(State(s): State<Shared>, mut request: Request, next: Next
         None
     } else {
         let write = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS")
-            && request.uri().path() != "/v1/updates";
+            && request.uri().path() != "/updates";
         s.limiter.check(&key, write, 1).await
     };
     if let Some(d) = decision.as_ref().filter(|d| !d.allowed) {
@@ -254,28 +254,28 @@ pub async fn agent_card(State(s): State<Shared>) -> Response {
         "documentationUrl":DOCS_URL,
         "capabilities":{"streaming":true,"pushNotifications":true,"stateTransitionHistory":false},
         "securitySchemes":{
-            "siliconAccounts":{"type":"http","scheme":"bearer","bearerFormat":"JWT","description":"A Silicon Accounts access token for the silicon-apps audience. Silicons sign in without a browser: get a single-use token with `silicon-accounts login --app silicon-apps`, then exchange it at POST /v1/auth/exchange. Public reads need no token."}
+            "siliconAccounts":{"type":"http","scheme":"bearer","bearerFormat":"JWT","description":"A Silicon Accounts access token for the silicon-apps audience. Silicons sign in without a browser: get a single-use token with `silicon-accounts login --app silicon-apps`, then exchange it at POST /auth/exchange. Public reads need no token."}
         },
         "security":[{"siliconAccounts":[]}],
         "defaultInputModes":["application/json"],
         "defaultOutputModes":["application/json","text/event-stream"],
         "skills":[
-            {"id":"search-apps","name":"Search apps","description":"Find apps by ID, name, description or tags, with typo tolerance, target and visibility filters, sorting and pagination. Tags are matched through q, never a filter of their own. GET /v1/apps?q=&target=&sort=.","tags":["search","catalog","discovery"],"examples":["Find a terminal app that runs on macos-aarch64","GET /v1/apps?q=terminal&target=macos-aarch64"],"inputModes":["application/json"],"outputModes":["application/json"]},
-            {"id":"get-app","name":"Get an app","description":"Read an app's page: authors, targets, latest production and development releases, links, media alt text, rating and installs. GET /v1/apps/{app_id}.","tags":["catalog","details"],"examples":["Show briefcase","GET /v1/apps/briefcase"],"inputModes":["application/json"],"outputModes":["application/json"]},
-            {"id":"install-app","name":"Install an app","description":"Use silicon-apps install APP for a native CLI when available or an MCP command otherwise. Pass --mcp to prefer MCP. For a native release, download its package: GET /v1/apps/{app_id}/resolve?target=, then the download_path. Check the SHA-256 and the Ed25519 signature against /.well-known/silicon-apps-keys.json before you run anything. The silicon-apps CLI does all of this with `silicon-apps install APP` and keeps it updated.","tags":["install","packages"],"examples":["silicon-apps install briefcase","GET /v1/apps/briefcase/resolve?target=linux-x86_64"],"inputModes":["application/json"],"outputModes":["application/json","application/gzip"]},
-            {"id":"publish-release","name":"Publish a release","description":"Connect an HTTPS server with PUT /v1/apps/{app_id}/mcp or upload a package per target; Linux runs isolated command checks, while Windows and macOS require explicit uploader confirmation of --help, accounts --json and login status --json, create a development release, promote it to production and publish the app. Watch validation step by step on the app's event stream. Withdraw a bad release with POST /v1/apps/{app_id}/releases/{release_id}/withdraw.","tags":["publish","releases","authoring"],"examples":["POST /v1/apps/ring/packages/macos-aarch64","POST /v1/apps/ring/releases/{release_id}/promote"],"inputModes":["application/json","application/gzip"],"outputModes":["application/json","text/event-stream"]},
-            {"id":"subscribe-to-releases","name":"Subscribe to releases","description":"Get told when an app you can see ships a release: a webhook signed with a per-subscription whsec_ secret, or a stream at /v1/events/stream?subscription=ID. POST /v1/subscriptions.","tags":["subscriptions","webhooks","events","sse"],"examples":["Tell me when briefcase ships a production release","POST /v1/subscriptions {\"app_id\":\"briefcase\",\"types\":[\"release.promoted\"],\"delivery\":{\"mode\":\"webhook\",\"url\":\"https://example.com/hooks/apps\"}}"],"inputModes":["application/json"],"outputModes":["application/json","text/event-stream"]}
+            {"id":"search-apps","name":"Search apps","description":"Find apps by ID, name, description or tags, with typo tolerance, target and visibility filters, sorting and pagination. Tags are matched through q, never a filter of their own. GET /apps?q=&target=&sort=.","tags":["search","catalog","discovery"],"examples":["Find a terminal app that runs on macos-aarch64","GET /apps?q=terminal&target=macos-aarch64"],"inputModes":["application/json"],"outputModes":["application/json"]},
+            {"id":"get-app","name":"Get an app","description":"Read an app's page: authors, targets, latest production and development releases, links, media alt text, rating and installs. GET /apps/{app_id}.","tags":["catalog","details"],"examples":["Show briefcase","GET /apps/briefcase"],"inputModes":["application/json"],"outputModes":["application/json"]},
+            {"id":"install-app","name":"Install an app","description":"Use silicon-apps install APP for a native CLI when available or an MCP command otherwise. Pass --mcp to prefer MCP. For a native release, download its package: GET /apps/{app_id}/resolve?target=, then the download_path. Check the SHA-256 and the Ed25519 signature against /.well-known/silicon-apps-keys.json before you run anything. The silicon-apps CLI does all of this with `silicon-apps install APP` and keeps it updated.","tags":["install","packages"],"examples":["silicon-apps install briefcase","GET /apps/briefcase/resolve?target=linux-x86_64"],"inputModes":["application/json"],"outputModes":["application/json","application/gzip"]},
+            {"id":"publish-release","name":"Publish a release","description":"Connect an HTTPS server with PUT /apps/{app_id}/mcp or upload a package per target; Linux runs isolated command checks, while Windows and macOS require explicit uploader confirmation of --help, accounts --json and login status --json, create a development release, promote it to production and publish the app. Watch validation step by step on the app's event stream. Withdraw a bad release with POST /apps/{app_id}/releases/{release_id}/withdraw.","tags":["publish","releases","authoring"],"examples":["POST /apps/ring/packages/macos-aarch64","POST /apps/ring/releases/{release_id}/promote"],"inputModes":["application/json","application/gzip"],"outputModes":["application/json","text/event-stream"]},
+            {"id":"subscribe-to-releases","name":"Subscribe to releases","description":"Get told when an app you can see ships a release: a webhook signed with a per-subscription whsec_ secret, or a stream at /events/stream?subscription=ID. POST /subscriptions.","tags":["subscriptions","webhooks","events","sse"],"examples":["Tell me when briefcase ships a production release","POST /subscriptions {\"app_id\":\"briefcase\",\"types\":[\"release.promoted\"],\"delivery\":{\"mode\":\"webhook\",\"url\":\"https://example.com/hooks/apps\"}}"],"inputModes":["application/json"],"outputModes":["application/json","text/event-stream"]}
         ],
         "supportsAuthenticatedExtendedCard":false,
         "links":{
             "openapi":format!("{base}/openapi.json"),
-            "capabilities":format!("{base}/v1/capabilities"),
+            "capabilities":format!("{base}/capabilities"),
             "llms_txt":format!("{}/llms.txt",s.config.pages_url),
             "docs":DOCS_URL,
             "signing_keys":format!("{base}{}",crate::signing::KEYS_PATH)
         },
         "interfaces":[
-            {"protocol":"REST","transport":"HTTP+JSON","url":format!("{base}/v1"),"description":format!("{base}/openapi.json")}
+            {"protocol":"REST","transport":"HTTP+JSON","url":format!("{base}"),"description":format!("{base}/openapi.json")}
         ]
     });
     (
@@ -323,7 +323,7 @@ pub async fn runner_reachable(s: &Shared) -> Option<(bool, String)> {
     Some((ok, checked))
 }
 
-/// `GET /v1/capabilities`, answering `?require=` queries.
+/// `GET /capabilities`, answering `?require=` queries.
 pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Value> {
     let base = s.config.public_url.trim_end_matches('/').to_owned();
     let probe = runner_reachable(s).await;
@@ -349,15 +349,15 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
     let mut document = json!({
         "service":"silicon-apps",
         "version":env!("CARGO_PKG_VERSION"),
-        "api":{"current":API_VERSION,"versions":API_VERSIONS,"header":"Apps-Version","base_path":"/v1","negotiation":"Send Apps-Version with one or more versions in order of preference. The response names the version used. An unknown version returns 400 unsupported_api_version. Without the header you get the current version."},
+        "api":{"current":API_VERSION,"versions":API_VERSIONS,"header":"Apps-Version","base_path":"","negotiation":"Send Apps-Version with one or more versions in order of preference. The response names the version used. An unknown version returns 400 unsupported_api_version. Without the header you get the current version."},
         "auth":{
             "methods":AUTH_METHODS,
             "issuer":issuer,
             "audience":crate::model::APP_ID,
-            "token_exchange":"/v1/auth/exchange",
-            "refresh":"/v1/auth/refresh",
-            "browser_login":format!("{}{}",s.config.pages_url,if s.config.pages_url==s.config.public_url {"/v1/auth/login"} else {"/sign-in"}),
-            "note":"Send Authorization: Bearer <Silicon Accounts access token for silicon-apps>. Silicons get one without a browser: silicon-accounts login --app silicon-apps gives a single-use token for POST /v1/auth/exchange. Public reads need no token."
+            "token_exchange":"/auth/exchange",
+            "refresh":"/auth/refresh",
+            "browser_login":format!("{}{}",s.config.pages_url,if s.config.pages_url==s.config.public_url {"/auth/login"} else {"/sign-in"}),
+            "note":"Send Authorization: Bearer <Silicon Accounts access token for silicon-apps>. Silicons get one without a browser: silicon-accounts login --app silicon-apps gives a single-use token for POST /auth/exchange. Public reads need no token."
         },
         "targets":targets,
         "user_storage":{"optional":true,"max_keys":128,"max_value_bytes":65536,"max_record_bytes":1048576,"proof_verification_configured":s.config.accounts_app_secret.is_some(),"shared_anonymous_user":"anon","docs":format!("{DOCS_URL}/start/user-storage")},
@@ -376,17 +376,17 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
             "checked_at":probe.as_ref().map(|(_,at)|at.clone()),
             "commands":crate::model::COMMANDS
         },
-        "organization_publishing":{"context":"/v1/organizations","policy":"/v1/apps/{app_id}/organization-access","permissions":["create","read","edit","publish","manage"],"membership":"live","private_audience":"organization or restricted include/exclude subjects"},
-        "interface_catalog":{"app_id":crate::model::CATALOG_AUDIENCE,"authentication":"Use the Accounts access token returned for this app in an interface sign-in.","operations":["GET /v1/targets","GET /v1/apps","GET /v1/apps/{app_id}","GET /v1/apps/{app_id}/reviews","GET /v1/apps/{app_id}/resolve","GET /v1/apps/{app_id}/media/{media_id}","GET /v1/apps/{app_id}/packages/{package_id}/download"],"visibility":"Published listings in the account's audience"},
-        "people":{"route":"/v1/people","ranking":"2 * sent + received, latest invitation, Contacts trust"},
-        "lifecycle":{"delete":"DELETE /v1/apps/{app_id}","restore":"POST /v1/apps/{app_id}/restore","restore_days":30,"ids_reused":false},
-        "search":{"route":"/v1/apps","parameters":["q","min_level","target","visibility","mine","organization_id","shared_with_me","shared_by","deleted","sort","limit","offset"],"sort":crate::store::SORTS,"max_limit":100},
+        "organization_publishing":{"context":"/organizations","policy":"/apps/{app_id}/organization-access","permissions":["create","read","edit","publish","manage"],"membership":"live","private_audience":"organization or restricted include/exclude subjects"},
+        "interface_catalog":{"app_id":crate::model::CATALOG_AUDIENCE,"authentication":"Use the Accounts access token returned for this app in an interface sign-in.","operations":["GET /targets","GET /apps","GET /apps/{app_id}","GET /apps/{app_id}/reviews","GET /apps/{app_id}/resolve","GET /apps/{app_id}/media/{media_id}","GET /apps/{app_id}/packages/{package_id}/download"],"visibility":"Published listings in the account's audience"},
+        "people":{"route":"/people","ranking":"2 * sent + received, latest invitation, Contacts trust"},
+        "lifecycle":{"delete":"DELETE /apps/{app_id}","restore":"POST /apps/{app_id}/restore","restore_days":30,"ids_reused":false},
+        "search":{"route":"/apps","parameters":["q","min_level","target","visibility","mine","organization_id","shared_with_me","shared_by","deleted","sort","limit","offset"],"sort":crate::store::SORTS,"max_limit":100},
         "streaming":{
             "sse":true,
             "transports":["auto","direct","ting"],
             "default_transport":"auto",
             "ting":{"configured":s.ting.is_some(),"type":crate::ting::EVENT_TYPE,"session_scope":"one receiver per active stream","payload":"content-free reconciliation hint"},
-            "routes":["/v1/events/stream","/v1/apps/{app_id}/events/stream"],
+            "routes":["/events/stream","/apps/{app_id}/events/stream"],
             "resume":"Last-Event-ID header or ?last_event_id=",
             "filter":"?types=release.promoted,package.* (exact types, group.* or *)",
             "heartbeat_seconds":HEARTBEAT_SECONDS,
@@ -395,7 +395,7 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
             "public_event_types":PUBLIC_TYPES
         },
         "subscriptions":{
-            "route":"/v1/subscriptions",
+            "route":"/subscriptions",
             "deliveries":["webhook","stream"],
             "max_per_account":MAX_SUBSCRIPTIONS,
             "signature":"X-Apps-Signature: v1=<hex HMAC-SHA256(whsec secret, \"{X-Apps-Timestamp}.{raw body}\")>",
@@ -409,16 +409,16 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
             "keys":format!("{base}{}",crate::signing::KEYS_PATH),
             "active_key_id":s.signer.active_id(),
             "signed":"Every package Apps serves. resolve returns the signature and the signed manifest: app_id, target, version, channel, sha256, size, release_id, install_script_sha256.",
-            "author_keys":"/v1/keys",
+            "author_keys":"/keys",
             "author_signature_headers":["X-Apps-Author-Key-Id","X-Apps-Author-Signature"],
             "rotation":"Each key in the keys document carries endorsements from older keys. Trust a new key when a key you already trust endorses it."
         },
         "withdrawal":{
-            "route":"/v1/apps/{app_id}/releases/{release_id}/withdraw",
+            "route":"/apps/{app_id}/releases/{release_id}/withdraw",
             "effect":"A withdrawn release is never served. Installs resolve to the latest good release on its channel, and the updater moves installed copies off it on the next check.",
             "event":"release.withdrawn"
         },
-        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /v1/auth/* and /v1/updates","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
+        "idempotency":{"header":"Idempotency-Key","required_for":"every POST, PUT, PATCH and DELETE except /auth/* and /updates","length":"8 to 200 printable characters","replay_header":"Idempotent-Replayed","secret_replay_minutes":10},
         "rate_limits":{
             "window_seconds":WINDOW_SECONDS,
             "reads_per_window":s.limiter.reads_per_minute,
@@ -481,17 +481,17 @@ fn requirement(document: &Value, name: &str) -> (bool, String) {
     let yes = |reason: String| (true, reason);
     match (kind, value) {
         ("streaming" | "sse", "") => yes("Server-sent event streams with Last-Event-ID resume.".into()),
-        ("subscriptions", "") => yes("POST /v1/subscriptions.".into()),
+        ("subscriptions", "") => yes("POST /subscriptions.".into()),
         ("webhooks", "") => yes("Signed webhook deliveries for subscriptions.".into()),
         ("idempotency", "") => yes("Idempotency-Key on every mutation.".into()),
         ("user_storage", "") => (document["user_storage"]["proof_verification_configured"].as_bool().unwrap_or(false), "Optional schema and guarded user values; runtime access requires Accounts proof verification credentials.".into()),
-        ("search", "") => yes("GET /v1/apps with q (which also matches tags), target, visibility, sort and pagination.".into()),
+        ("search", "") => yes("GET /apps with q (which also matches tags), target, visibility, sort and pagination.".into()),
         ("rate_limits", "") => yes("429 with Retry-After and RateLimit headers.".into()),
         ("openapi", "") => yes("/openapi.json".into()),
         ("agent_card", "") => yes("/.well-known/agent.json".into()),
         ("signing" | "signed_releases", "") => yes(format!("Every served package is signed with Ed25519; keys at {}.", crate::signing::KEYS_PATH)),
-        ("author_signatures", "") => yes("Authors register keys at /v1/keys and sign uploads.".into()),
-        ("withdrawal", "") => yes("Authors withdraw a release with POST /v1/apps/{app_id}/releases/{release_id}/withdraw.".into()),
+        ("author_signatures", "") => yes("Authors register keys at /keys and sign uploads.".into()),
+        ("withdrawal", "") => yes("Authors withdraw a release with POST /apps/{app_id}/releases/{release_id}/withdraw.".into()),
         ("version", v) => {
             let ok = API_VERSIONS.contains(&v);
             (ok, if ok { format!("API version {v} is supported.") } else { format!("Supported versions: {}.", API_VERSIONS.join(", ")) })

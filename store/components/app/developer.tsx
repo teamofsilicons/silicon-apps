@@ -9,7 +9,7 @@
  * - beside it, More by the developer(s): their other apps as a compact list in columns (a 36px icon, the name over one
  *   line), every author's together, this app and repeats left out, at most six; "See all" goes to the author's page
  *   where there is one author.
- * The authors' apps are GET /v1/authors/{uuid} (lib/developers.ts). Server-rendered.
+ * The authors' apps are GET /authors/{uuid} (lib/developers.ts). Server-rendered.
  */
 import { BookOpen, CodeXml, Globe, Link as LinkIcon, Smartphone, type LucideIcon } from "lucide-react";
 import { Avatar } from "@teamofsilicons/silicon-ui/avatar";

@@ -23,7 +23,7 @@ backend.apps.teamofsilicons.com {
 	}
 
 	# Server-Sent Events: flushed on every write and never compressed.
-	@apps_sse path_regexp apps_sse ^/v1/(apps/[^/]+/)?events/stream$
+	@apps_sse path_regexp apps_sse ^/(apps/[^/]+/)?events/stream$
 	handle @apps_sse {
 		reverse_proxy 127.0.0.1:4310 {
 			flush_interval -1

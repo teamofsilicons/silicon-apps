@@ -132,7 +132,7 @@ async fn mock() -> Mock {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let accounts = format!("http://{}", listener.local_addr().unwrap());
     let w = wire.clone();
-    let app = Router::new().route("/v1/proofs/app-verification", post(move |Json(body): Json<Value>| {
+    let app = Router::new().route("/proofs/app-verification", post(move |Json(body): Json<Value>| {
         let w = w.clone();
         async move {
             w.proofs.fetch_add(1, Ordering::SeqCst);
@@ -181,7 +181,7 @@ async fn open(app: &Router, token: &str, query: &str) -> axum::response::Respons
     app.clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/v1/events/stream?{query}"))
+                .uri(format!("/events/stream?{query}"))
                 .header("Authorization", format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -327,7 +327,7 @@ async fn pausing_subscription_during_ting_delivery_discards_in_flight_events() {
     let (_, sub) = call(
         &app,
         "POST",
-        "/v1/subscriptions",
+        "/subscriptions",
         Some(ALICE),
         json!({"delivery":{"mode":"stream"}}),
         Some("create-stream-sub"),
@@ -346,7 +346,7 @@ async fn pausing_subscription_during_ting_delivery_discards_in_flight_events() {
     let (status, _) = call(
         &app,
         "PATCH",
-        &format!("/v1/subscriptions/{id}"),
+        &format!("/subscriptions/{id}"),
         Some(ALICE),
         json!({"status":"paused"}),
         Some("pause-before-delivery"),
@@ -371,7 +371,7 @@ async fn disabled_invalid_or_unauthorized_transports_fail_before_opening_a_recei
     let response = app
         .oneshot(
             Request::builder()
-                .uri("/v1/events/stream?transport=ting")
+                .uri("/events/stream?transport=ting")
                 .body(Body::empty())
                 .unwrap(),
         )

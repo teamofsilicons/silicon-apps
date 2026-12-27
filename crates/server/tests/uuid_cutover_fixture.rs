@@ -52,9 +52,9 @@ async fn prepare_real_accounts_cutover_fixture() {
     }
     let state = AppState::new(cfg).unwrap();
     let app = router(state.clone());
-    let (status, me) = call(&app, "GET", "/v1/me", Some(token), json!({}), None).await;
+    let (status, me) = call(&app, "GET", "/me", Some(token), json!({}), None).await;
     assert_eq!(status, StatusCode::OK, "{me}");
-    let (status, created) = call(&app, "POST", "/v1/apps", Some(token), json!({"app_id":"uuid-retention", "name":"UUID retention fixture", "description":"An isolated local signed package retained across the Accounts identifier cutover."}), Some("fixture-create")).await;
+    let (status, created) = call(&app, "POST", "/apps", Some(token), json!({"app_id":"uuid-retention", "name":"UUID retention fixture", "description":"An isolated local signed package retained across the Accounts identifier cutover."}), Some("fixture-create")).await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let catalog = state.store.lock().unwrap().catalog().unwrap();
     let author = &catalog.apps["uuid-retention"].authors[0];
@@ -116,7 +116,7 @@ async fn prepare_real_accounts_cutover_fixture() {
     let (status, release) = call(
         &app,
         "POST",
-        "/v1/apps/uuid-retention/releases",
+        "/apps/uuid-retention/releases",
         Some(token),
         json!({"version":"0.1.0","package_ids":package_ids}),
         Some("fixture-release"),
@@ -130,7 +130,7 @@ async fn prepare_real_accounts_cutover_fixture() {
     let (status, listing) = call(
         &app,
         "GET",
-        "/v1/apps/uuid-retention",
+        "/apps/uuid-retention",
         Some(token),
         json!({}),
         None,

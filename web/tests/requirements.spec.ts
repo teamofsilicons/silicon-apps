@@ -67,7 +67,7 @@ test("review CRUD keeps one review per immutable account and updates visible tot
 }) => {
   await mock(page, true, { published: true });
   let review: Review | null = null;
-  await page.route("**/v1/apps/test-app/review", (route) => {
+  await page.route("**/apps/test-app/review", (route) => {
     review =
       route.request().method() === "DELETE"
         ? null
@@ -79,14 +79,14 @@ test("review CRUD keeps one review per immutable account and updates visible tot
           };
     return reply(route, review || {});
   });
-  await page.route("**/v1/apps/test-app/reviews", (route) =>
+  await page.route("**/apps/test-app/reviews", (route) =>
     reply(route, {
       items: review ? [review] : [],
       rating: review?.rating || null,
       count: review ? 1 : 0,
     }),
   );
-  await page.route("**/v1/apps/test-app", (route) =>
+  await page.route("**/apps/test-app", (route) =>
     reply(route, {
       ...makeApp(),
       published: true,
@@ -146,7 +146,7 @@ test("store preserves relevance order, private filter and development exact inst
     targets: ["macos-aarch64"],
   });
   const requests: URL[] = [];
-  await page.route("**/v1/apps?**", (route) => {
+  await page.route("**/apps?**", (route) => {
     requests.push(new URL(route.request().url()));
     return reply(route, {
       items: [

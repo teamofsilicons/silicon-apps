@@ -41,7 +41,7 @@ Ting's transport acknowledgements never count as an Apps workflow completing.
 
 ## API and clients
 
-Both `/v1/events/stream` and `/v1/apps/{app_id}/events/stream` accept:
+Both `/events/stream` and `/apps/{app_id}/events/stream` accept:
 
 | `transport` | Behavior |
 | --- | --- |
@@ -54,7 +54,7 @@ The opening comment is `: ready cursor=N transport=MODE`.
 `X-Apps-Event-Transport` identifies the initial mode and `X-Apps-Ting-Session`
 identifies its receiver when present. Auto-mode failure emits
 `: transport=direct reason=ting_unavailable`; replay remains available throughout.
-`GET /v1/capabilities` reports supported transports and whether Ting is configured
+`GET /capabilities` reports supported transports and whether Ting is configured
 (configuration is not a claim of live upstream reachability).
 
 ```sh

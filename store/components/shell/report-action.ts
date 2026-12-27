@@ -1,7 +1,7 @@
 "use server";
 /**
  * Report a problem (the sidebar's foot, components/shell/report.tsx): the same report as `silicon-apps report`,
- * delivered to the maintainers by the API (POST /v1/reports), with the screenshot where there is one (`screenshot`:
+ * delivered to the maintainers by the API (POST /reports), with the screenshot where there is one (`screenshot`:
  * {name, content_type, data (base64)}; the API takes it from 2026-11-19, see API_CONTRACT.md). The page it was sent from and an idempotency key are bound
  * to the action. A plain form post, so it works without script; it comes back to that page with ?report=sent or what
  * went wrong, which the shell shows as a notice at the top of the page.
@@ -35,7 +35,7 @@ export async function sendReport(rawPath: string, rawKey: string, formData: Form
   }
   let outcome = "sent";
   try {
-    await api("/v1/reports", { method: "POST", body: { message, ...(pr ? { pr } : {}), ...(screenshot ? { screenshot } : {}) }, idempotencyKey: /^[\x21-\x7e]{8,200}$/.test(rawKey) ? rawKey : undefined });
+    await api("/reports", { method: "POST", body: { message, ...(pr ? { pr } : {}), ...(screenshot ? { screenshot } : {}) }, idempotencyKey: /^[\x21-\x7e]{8,200}$/.test(rawKey) ? rawKey : undefined });
   } catch (error) {
     outcome = error instanceof ApiError && error.status === 503 ? "unavailable" : "failed";
   }

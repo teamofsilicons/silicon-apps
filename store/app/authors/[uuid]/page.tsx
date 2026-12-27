@@ -8,7 +8,7 @@
  *   their page) and Publishing since (when they first became an author of one of these apps);
  * - then their apps in the store's grid (components/gallery/gallery.tsx), most installed first, the same rows as All
  *   Apps and a category.
- * GET /v1/authors/{uuid}?limit=100 (published apps the visitor may see; drafts never); unknown authors and authors with
+ * GET /authors/{uuid}?limit=100 (published apps the visitor may see; drafts never); unknown authors and authors with
  * nothing visible answer 404 (proxy.ts asks the API first, and this page asks again). Server-rendered.
  */
 import type { Metadata } from "next";
@@ -32,7 +32,7 @@ type Props = { params: Promise<{ uuid: string }> };
 
 async function load(uuid: string): Promise<AuthorProfile | null> {
   if (!UUID.test(uuid)) return null;
-  return apiOrNull<AuthorProfile>(`/v1/authors/${encodeURIComponent(uuid)}?limit=${LIMIT}`);
+  return apiOrNull<AuthorProfile>(`/authors/${encodeURIComponent(uuid)}?limit=${LIMIT}`);
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {

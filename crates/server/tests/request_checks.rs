@@ -67,7 +67,7 @@ async fn alices_app(dir: &std::path::Path) -> (Shared, Router) {
     let (status, body) = call(
         &app,
         "POST",
-        "/v1/apps",
+        "/apps",
         Some(ALICE),
         json!({"app_id":"test-app","name":"Test"}),
         Some("create-test-app"),
@@ -89,7 +89,7 @@ async fn uploads_are_refused_before_the_body_is_read() {
         ("test-app", Some(ALICE), None, 400),
     ] {
         for route in ["packages/linux-x86_64", "packages/macos-aarch64", "media"] {
-            let path = format!("/v1/apps/{app_id}/{route}");
+            let path = format!("/apps/{app_id}/{route}");
             let (status, code, read) = post(&app, &path, token, key, 4 * MIB).await;
             if status != expected || read != 0 {
                 wrong.push(format!(
@@ -108,7 +108,7 @@ async fn authors_can_still_upload_and_lose_access_during_an_upload() {
     let upload = |body: Body, key: &str| {
         Request::builder()
             .method("POST")
-            .uri("/v1/apps/test-app/media")
+            .uri("/apps/test-app/media")
             .header("Authorization", format!("Bearer {ALICE}"))
             .header("Content-Type", "image/png")
             .header("Idempotency-Key", key)
@@ -144,17 +144,17 @@ async fn other_requests_are_read_only_up_to_their_own_limit() {
     let (_, app) = alices_app(dir.path()).await;
     let mut wrong = vec![];
     for (path, limit) in [
-        ("/v1/auth/logout", 64 * 1024),
-        ("/v1/apps", 2 * MIB),
-        ("/v1/apps/test-app/releases", 2 * MIB),
-        ("/v1/reports", 8 * MIB),
+        ("/auth/logout", 64 * 1024),
+        ("/apps", 2 * MIB),
+        ("/apps/test-app/releases", 2 * MIB),
+        ("/reports", 8 * MIB),
     ] {
         let (status, code, read) = post(&app, path, None, Some("too-large-body"), 16 * MIB).await;
         if status != 400 || read > limit + CHUNK {
             wrong.push(format!("{path}: {status} {code}, read {read} bytes"));
         }
     }
-    let (status, code, read) = post(&app, "/v1/no-such-route", None, None, 16 * MIB).await;
+    let (status, code, read) = post(&app, "/no-such-route", None, None, 16 * MIB).await;
     if status != 404 || read != 0 {
         wrong.push(format!("unknown route: {status} {code}, read {read} bytes"));
     }
@@ -172,7 +172,7 @@ async fn a_refused_upload_answers_over_a_real_connection() {
     for attempt in 0..10 {
         let response = reqwest::Client::new()
             .post(format!(
-                "http://{address}/v1/apps/test-app/packages/linux-x86_64"
+                "http://{address}/apps/test-app/packages/linux-x86_64"
             ))
             .bearer_auth(BOB)
             .header("Idempotency-Key", "refused-over-tcp")
@@ -201,7 +201,7 @@ impl Drop for Held {
 fn package_upload(target: &str, key: &str, body: Body) -> Request<Body> {
     Request::builder()
         .method("POST")
-        .uri(format!("/v1/apps/test-app/packages/{target}"))
+        .uri(format!("/apps/test-app/packages/{target}"))
         .header("Authorization", format!("Bearer {ALICE}"))
         .header("Content-Type", "application/gzip")
         .header("Idempotency-Key", key)
@@ -223,7 +223,7 @@ async fn an_arriving_upload_is_not_kept_in_memory() {
             Ok::<_, std::io::Error>(Bytes::from_owner(Held(vec![7; CHUNK], now.clone())))
         }));
         let mut request = package_upload("macos-aarch64", "kept-on-disk", body);
-        *request.uri_mut() = format!("/v1/apps/test-app/{path}").parse().unwrap();
+        *request.uri_mut() = format!("/apps/test-app/{path}").parse().unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         // All of it arrived and was checked, and it is not a package or an image.
         assert!(response.status().is_client_error());
@@ -245,7 +245,7 @@ async fn an_upload_arrives_complete_after_waiting_on_disk() {
         .collect();
     let stream = futures_util::stream::iter(chunks).map(Ok::<_, std::io::Error>);
     let mut request = package_upload("", "whole-image", Body::from_stream(stream));
-    *request.uri_mut() = "/v1/apps/test-app/media".parse().unwrap();
+    *request.uri_mut() = "/apps/test-app/media".parse().unwrap();
     request
         .headers_mut()
         .insert("Content-Type", "image/png".parse().unwrap());
@@ -255,7 +255,7 @@ async fn an_upload_arrives_complete_after_waiting_on_disk() {
     let saved: Value = serde_json::from_slice(&body).unwrap();
     let request = Request::builder()
         .uri(format!(
-            "/v1/apps/test-app/media/{}",
+            "/apps/test-app/media/{}",
             saved["id"].as_str().unwrap()
         ))
         .header("Authorization", format!("Bearer {ALICE}"))

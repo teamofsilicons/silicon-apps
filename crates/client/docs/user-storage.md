@@ -55,12 +55,12 @@ The stateless Rust client provides `create_with_storage`, `storage_schema`, `def
 
 ## HTTP API
 
-- `POST /v1/apps` accepts optional `user_storage: {key: {type, default}}`.
-- `GET /v1/apps/{app_id}/storage-schema` returns `{app_id, schema}` to authors; `schema` is null when disabled.
-- `PUT /v1/apps/{app_id}/storage-schema` takes the schema object as its body, author authentication and an `Idempotency-Key`.
-- `GET /v1/apps/{app_id}/storage/users/{user_uuid}` reads values, with `anon` as the reserved anonymous identifier.
-- `PATCH /v1/apps/{app_id}/storage/users/{user_uuid}` takes `{values: {key: value}, if_revision?: number}`.
-- `POST /v1/apps/{app_id}/storage/users/{user_uuid}/reset` takes `{keys?: [key], if_revision?: number}`.
+- `POST /apps` accepts optional `user_storage: {key: {type, default}}`.
+- `GET /apps/{app_id}/storage-schema` returns `{app_id, schema}` to authors; `schema` is null when disabled.
+- `PUT /apps/{app_id}/storage-schema` takes the schema object as its body, author authentication and an `Idempotency-Key`.
+- `GET /apps/{app_id}/storage/users/{user_uuid}` reads values, with `anon` as the reserved anonymous identifier.
+- `PATCH /apps/{app_id}/storage/users/{user_uuid}` takes `{values: {key: value}, if_revision?: number}`.
+- `POST /apps/{app_id}/storage/users/{user_uuid}/reset` takes `{keys?: [key], if_revision?: number}`.
 
 Value endpoints return `{app_id, user_uuid, values, revision, updated_at}`. Runtime mutations also need `Idempotency-Key`. Missing storage returns `404 storage_not_defined` after authentication. Invalid authorization returns `403 storage_access_denied`; missing proof-verifier configuration returns 503 and never falls back to author or development authentication.
 

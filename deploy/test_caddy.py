@@ -19,7 +19,7 @@ import unittest
 
 CADDY = os.environ.get('APPS_TEST_CADDY')
 CADDYFILE = Path(__file__).with_name('Caddyfile')
-SSE = re.compile(r'^/v1/(apps/[^/]+/)?events/stream$')
+SSE = re.compile(r'^/(apps/[^/]+/)?events/stream$')
 STRICT_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 HOST = 'backend.apps.teamofsilicons.com'
 PAGES_KEY = 'test-pages-key-0123456789abcdef0'
@@ -77,8 +77,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?', 1)[0]
-        api = path == '/v1' or path.startswith('/v1/')
-        if path == '/v1/broken':
+        api = path == '/' or path.startswith('/')
+        if path == '/broken':
             self.connection.close()  # Caddy answers 502 and writes an error entry with the request's headers.
             self.close_connection = True
             return
@@ -171,8 +171,8 @@ class CaddyRoutingTests(unittest.TestCase):
         self.assertIsNone(response.getheader('Server'))
 
     def test_api_and_discovery_documents_reach_the_api_with_a_strict_policy(self):
-        for path, cache in [('/v1', 'private, no-store'), ('/v1/apps?q=notes', 'private, no-store'),
-                            ('/v1/events', 'private, no-store'), ('/v1/apps/ring/events', 'private, no-store'),
+        for path, cache in [('/', 'private, no-store'), ('/apps?q=notes', 'private, no-store'),
+                            ('/events', 'private, no-store'), ('/apps/ring/events', 'private, no-store'),
                             ('/health', 'no-store'), ('/openapi.json', 'public, max-age=300'),
                             ('/.well-known/agent.json', 'public, max-age=300'),
                             ('/.well-known/agent-card.json', 'public, max-age=300'),
@@ -188,38 +188,38 @@ class CaddyRoutingTests(unittest.TestCase):
 
     def test_no_page_or_old_address_is_served_here(self):
         for path in ('/', '/apps/ring', '/llms.txt', '/developer', '/docs',
-                     '/_next/static/chunks/app.js', '/robots.txt', '/v1x'):
+                     '/_next/static/chunks/app.js', '/robots.txt', '/x'):
             with self.subTest(path=path):
                 response, _ = self.request(path)
                 self.assertEqual((response.status, response.getheader('X-Upstream')), (404, 'api'))
                 self.assertIsNone(response.getheader('Location'))
                 self.assert_security_headers(response)
         for host in ('apps.teamofsilicons.com', 'developer.teamofsilicons.com'):
-            response, _ = self.request('/v1/apps', host=host)
+            response, _ = self.request('/apps', host=host)
             self.assertIsNone(response.getheader('X-Upstream'), host)
 
     def test_a_caller_cannot_name_its_own_address_and_the_store_can_name_its_visitor(self):
-        response, _ = self.request('/v1/apps', headers={'X-Forwarded-For': '203.0.113.9', 'X-Apps-Visitor': '198.51.100.7',
+        response, _ = self.request('/apps', headers={'X-Forwarded-For': '203.0.113.9', 'X-Apps-Visitor': '198.51.100.7',
                                                         'X-Apps-Pages-Key': PAGES_KEY})
         self.assertEqual(response.getheader('X-Seen-Forwarded-For'), '127.0.0.1')
         self.assertEqual(response.getheader('X-Seen-Host'), HOST)
         self.assertEqual(response.getheader('X-Seen-Visitor'), '198.51.100.7')
 
     def test_the_stores_key_is_never_logged(self):
-        response, _ = self.request('/v1/broken', headers={'X-Apps-Pages-Key': PAGES_KEY, 'X-Apps-Visitor': '198.51.100.7',
+        response, _ = self.request('/broken', headers={'X-Apps-Pages-Key': PAGES_KEY, 'X-Apps-Visitor': '198.51.100.7',
                                                           'X-Marker': 'logged'})
         self.assertEqual(response.status, 502)
         deadline = time.monotonic() + 5
-        while b'/v1/broken' not in self.log_path.read_bytes() and time.monotonic() < deadline:
+        while b'/broken' not in self.log_path.read_bytes() and time.monotonic() < deadline:
             time.sleep(0.05)
         log = self.log_path.read_text()
-        self.assertIn('/v1/broken', log)
+        self.assertIn('/broken', log)
         self.assertIn('X-Marker', log)  # Request headers are in the entry; only these two are left out.
         self.assertNotIn(PAGES_KEY, log)
         self.assertNotIn('198.51.100.7', log)
 
     def test_event_streams_are_flushed_immediately_and_never_compressed(self):
-        for path in ('/v1/events/stream', '/v1/apps/ring/events/stream?after=10'):
+        for path in ('/events/stream', '/apps/ring/events/stream?after=10'):
             with self.subTest(path=path):
                 self.api.release_stream.clear()
                 connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
@@ -242,14 +242,14 @@ class CaddyRoutingTests(unittest.TestCase):
                     connection.close()
 
     def test_api_responses_are_compressed(self):
-        response, _ = self.request('/v1/apps', headers={'Accept-Encoding': 'gzip'})
+        response, _ = self.request('/apps', headers={'Accept-Encoding': 'gzip'})
         self.assertEqual(response.getheader('Content-Encoding'), 'gzip')
 
     def test_body_limits(self):
         package = {'Content-Type': 'application/octet-stream'}
-        response, body = self.request('/v1/apps/ring/packages', method='POST', body=b'0' * (20 * 1000 * 1000), headers=package)
+        response, body = self.request('/apps/ring/packages', method='POST', body=b'0' * (20 * 1000 * 1000), headers=package)
         self.assertEqual((response.status, json.loads(body)['received']), (200, 20 * 1000 * 1000))
-        response, _ = self.request('/v1/apps/ring/packages', method='POST', body=b'0' * (22 * 1000 * 1000), headers=package)
+        response, _ = self.request('/apps/ring/packages', method='POST', body=b'0' * (22 * 1000 * 1000), headers=package)
         self.assertEqual(response.status, 413)
 
 

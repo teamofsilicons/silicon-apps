@@ -10,78 +10,78 @@ def authors():
     invite('ann-public', ann, ben, cora)
 
     def names(who=None):
-        return sorted(a['id'] for a in get('/v1/apps/ann-public/authors', who)['items'])
+        return sorted(a['id'] for a in get('/apps/ann-public/authors', who)['items'])
 
-    route = 'GET /v1/apps/{app_id}/authors'
+    route = 'GET /apps/{app_id}/authors'
     with case(route, NORMAL, 'lists the authors'):
-        same([sorted(a['id'] for a in get('/v1/apps/ann-public/authors', ann, copy=copy)['items']) for copy in (0, 1)], [[ann.id, ben.id, cora.id]] * 2, 'the authors')
+        same([sorted(a['id'] for a in get('/apps/ann-public/authors', ann, copy=copy)['items']) for copy in (0, 1)], [[ann.id, ben.id, cora.id]] * 2, 'the authors')
     with case(route, SIGNED_OUT, 'shows the authors of a published app, and nothing about a hidden one'):
         same(names(), [ann.id, ben.id, cora.id], 'the authors')
-        refused_alike('GET', '/v1/apps/{app}/authors', None, None, 'ann-hidden')
+        refused_alike('GET', '/apps/{app}/authors', None, None, 'ann-hidden')
     with case(route, SOMEONE_ELSE, 'a hidden app looks like a missing one'):
-        refused_alike('GET', '/v1/apps/{app}/authors', None, dan, 'ann-hidden')
+        refused_alike('GET', '/apps/{app}/authors', None, dan, 'ann-hidden')
     with case(route, WRONG, 'says 404 for an app that does not exist'):
-        call('GET', '/v1/apps/no-such-app/authors', who=ann, expect=404, code='not_found')
+        call('GET', '/apps/no-such-app/authors', who=ann, expect=404, code='not_found')
 
-    route = 'GET /v1/authors/{uuid}'
+    route = 'GET /authors/{uuid}'
     with case(route, NORMAL, 'shows the person and their published apps'):
-        found = get('/v1/authors/' + ann.uuid, ann)
+        found = get('/authors/' + ann.uuid, ann)
         same((found['id'], found['display_name'], [a['app_id'] for a in found['items']], found['total']), (ann.id, 'Ann', ['ann-public'], 1), 'the page of the author')
     with case(route, SIGNED_OUT, 'shows the same page without a sign-in'):
-        same([a['app_id'] for a in get('/v1/authors/' + ann.uuid)['items']], ['ann-public'], 'the apps')
+        same([a['app_id'] for a in get('/authors/' + ann.uuid)['items']], ['ann-public'], 'the apps')
     with case(route, SOMEONE_ELSE, 'names no hidden app, and an author with hidden apps only looks like nobody'):
-        same([a['app_id'] for a in get('/v1/authors/' + ann.uuid, dan)['items']], ['ann-public'], 'the apps')
+        same([a['app_id'] for a in get('/authors/' + ann.uuid, dan)['items']], ['ann-public'], 'the apps')
         only_hidden = Person('ann-in-secret')
         new_app('ann-secret', only_hidden)
-        answers = [call('GET', '/v1/authors/' + uuid, who=dan, expect=404, code='not_found').json for uuid in (only_hidden.uuid, dan.uuid)]
+        answers = [call('GET', '/authors/' + uuid, who=dan, expect=404, code='not_found').json for uuid in (only_hidden.uuid, dan.uuid)]
         same(answers[0], answers[1], 'the answer')
     with case(route, WRONG, 'says 404 for something that is no person'):
-        call('GET', '/v1/authors/nobody', who=ann, expect=404, code='not_found')
+        call('GET', '/authors/nobody', who=ann, expect=404, code='not_found')
 
-    route = 'POST /v1/apps/{app_id}/admin'
-    refused_change(route, 'ann-public', 'ann-hidden', ann, dan, {'uuid': dan.uuid}, lambda: get('/v1/apps/ann-public', ann)['is_admin'])
+    route = 'POST /apps/{app_id}/admin'
+    refused_change(route, 'ann-public', 'ann-hidden', ann, dan, {'uuid': dan.uuid}, lambda: get('/apps/ann-public', ann)['is_admin'])
     with case(route, WRONG, 'refuses a person who is no author, and no person'):
         for body in {}, {'uuid': dan.uuid}, {'uuid': 5}:
-            call('POST', '/v1/apps/ann-public/admin', body, ann, expect=400, code='invalid_input')
+            call('POST', '/apps/ann-public/admin', body, ann, expect=400, code='invalid_input')
     with case(route, NORMAL, 'makes another author the admin, at once'):
-        same(call('POST', '/v1/apps/ann-public/admin', {'uuid': ben.uuid}, ann, copy=0).json, {'status': 'transferred'}, 'the answer')
-        same([get('/v1/apps/ann-public', who, copy=1)['is_admin'] for who in (ann, ben)], [False, True], 'who is the admin')
-        call('POST', '/v1/apps/ann-public/admin', {'uuid': ann.uuid}, ben)
+        same(call('POST', '/apps/ann-public/admin', {'uuid': ben.uuid}, ann, copy=0).json, {'status': 'transferred'}, 'the answer')
+        same([get('/apps/ann-public', who, copy=1)['is_admin'] for who in (ann, ben)], [False, True], 'who is the admin')
+        call('POST', '/apps/ann-public/admin', {'uuid': ann.uuid}, ben)
 
-    route = 'DELETE /v1/apps/{app_id}/authors/{uuid}'
+    route = 'DELETE /apps/{app_id}/authors/{uuid}'
     refused_change(route, 'ann-public', 'ann-hidden', ann, dan, None, names, path=lambda template, app: template.replace('{app_id}', app).replace('{uuid}', cora.uuid))
     with case(route, WRONG, 'refuses to remove oneself and a person who is no author'):
-        call('DELETE', f'/v1/apps/ann-public/authors/{ann.uuid}', who=ann, expect=400, code='invalid_input')
-        call('DELETE', f'/v1/apps/ann-public/authors/{dan.uuid}', who=ann, expect=404, code='not_found')
+        call('DELETE', f'/apps/ann-public/authors/{ann.uuid}', who=ann, expect=400, code='invalid_input')
+        call('DELETE', f'/apps/ann-public/authors/{dan.uuid}', who=ann, expect=404, code='not_found')
     with case(route, NORMAL, 'takes all rights from the person, at once'):
-        same(call('DELETE', f'/v1/apps/ann-public/authors/{cora.uuid}', who=ann, copy=0).json, {'status': 'removed'}, 'the answer')
-        call('PATCH', '/v1/apps/ann-public', {'tagline': 'By Cora'}, cora, copy=1, expect=403, code='author_required')
+        same(call('DELETE', f'/apps/ann-public/authors/{cora.uuid}', who=ann, copy=0).json, {'status': 'removed'}, 'the answer')
+        call('PATCH', '/apps/ann-public', {'tagline': 'By Cora'}, cora, copy=1, expect=403, code='author_required')
         same(names(), [ann.id, ben.id], 'the authors')
 
-    route = 'POST /v1/apps/{app_id}/authors/leave'
+    route = 'POST /apps/{app_id}/authors/leave'
     refused_change(route, 'ann-public', 'ann-hidden', ann, dan, {}, names)
     with case(route, NORMAL, 'lets an author go'):
-        same(call('POST', '/v1/apps/ann-public/authors/leave', {}, ben, copy=0).json, {'status': 'left'}, 'the answer')
-        same((names(), get('/v1/apps/ann-public', ben, copy=1)['is_author']), ([ann.id], False), 'the authors')
+        same(call('POST', '/apps/ann-public/authors/leave', {}, ben, copy=0).json, {'status': 'left'}, 'the answer')
+        same((names(), get('/apps/ann-public', ben, copy=1)['is_author']), ([ann.id], False), 'the authors')
     with case(route, WRONG, 'keeps the last author, and refuses an unknown app'):
-        call('POST', '/v1/apps/ann-public/authors/leave', {}, ann, expect=409, code='conflict')
-        call('POST', '/v1/apps/no-such-app/authors/leave', {}, ann, expect=404, code='not_found')
+        call('POST', '/apps/ann-public/authors/leave', {}, ann, expect=409, code='conflict')
+        call('POST', '/apps/no-such-app/authors/leave', {}, ann, expect=404, code='not_found')
 
-    route = 'DELETE /v1/apps/{app_id}/organization-authors/{org_id}'
+    route = 'DELETE /apps/{app_id}/organization-authors/{org_id}'
     boss = Person('boss')
     tell('organization', {'org_id': 'guest-team', 'name': 'Guests', 'members': {'boss': {'admin': True, 'permissions': ['create', 'read', 'edit', 'publish', 'manage']}}})
-    guests = lambda: get('/v1/apps/ann-public/authors')['organizations']
+    guests = lambda: get('/apps/ann-public/authors')['organizations']
     with also('an organization becomes an author when one of its managers accepts'):
-        invitation = call('POST', '/v1/apps/ann-public/invites', {'to': 'org:guest-team'}, ann).json
-        call('POST', f'/v1/invites/{invitation["id"]}/accept', {}, dan, expect=404, code='not_found')
-        call('POST', f'/v1/invites/{invitation["id"]}/accept', {}, boss)
-        same((guests(), get('/v1/apps/ann-public', boss)['is_author']), (['guest-team'], True), 'the organizations')
+        invitation = call('POST', '/apps/ann-public/invites', {'to': 'org:guest-team'}, ann).json
+        call('POST', f'/invites/{invitation["id"]}/accept', {}, dan, expect=404, code='not_found')
+        call('POST', f'/invites/{invitation["id"]}/accept', {}, boss)
+        same((guests(), get('/apps/ann-public', boss)['is_author']), (['guest-team'], True), 'the organizations')
     refused_change(route, 'ann-public', 'ann-hidden', ann, dan, None, guests, path=lambda template, app: template.replace('{app_id}', app).replace('{org_id}', 'guest-team'))
     with case(route, NORMAL, 'takes the rights from the organization'):
-        same(call('DELETE', '/v1/apps/ann-public/organization-authors/guest-team', who=ann, copy=0).json, {'removed': True}, 'the answer')
-        same((guests(), get('/v1/apps/ann-public', boss, copy=1)['is_author']), ([], False), 'the organizations')
+        same(call('DELETE', '/apps/ann-public/organization-authors/guest-team', who=ann, copy=0).json, {'removed': True}, 'the answer')
+        same((guests(), get('/apps/ann-public', boss, copy=1)['is_author']), ([], False), 'the organizations')
     with case(route, WRONG, 'says that nothing was removed for an organization that is no author'):
-        same(call('DELETE', '/v1/apps/ann-public/organization-authors/other-team', who=ann).json, {'removed': False}, 'the answer')
+        same(call('DELETE', '/apps/ann-public/organization-authors/other-team', who=ann).json, {'removed': False}, 'the answer')
 
 
 @group
@@ -91,89 +91,89 @@ def invitations():
     ready_app('pia-hidden', pia, publish=False)
 
     def ask(to, app='pia-public'):
-        return call('POST', f'/v1/apps/{app}/invites', {'to': to}, pia).json
+        return call('POST', f'/apps/{app}/invites', {'to': to}, pia).json
 
-    route = 'POST /v1/apps/{app_id}/invites'
+    route = 'POST /apps/{app_id}/invites'
     with case(route, NORMAL, 'invites a person by name and another by mail, and sends one mail each'):
         for_quin, for_rosa = ask(quin.id), ask(rosa.email)
         same((for_quin['status'], for_quin['account_uuid'], for_rosa['to']), ('pending', quin.uuid, rosa.email), 'the invitations')
         for one in for_quin, for_rosa:
             wait_for(lambda: [m for m in arrived('mail') if m['kind'] == 'mail.invite' and m['data']['id'] == one['id']], 'the mail')
-    refused_change(route, 'pia-public', 'pia-hidden', pia, sven, {'to': sven.id}, lambda: len(get('/v1/apps/pia-public/invites', pia)['items']))
+    refused_change(route, 'pia-public', 'pia-hidden', pia, sven, {'to': sven.id}, lambda: len(get('/apps/pia-public/invites', pia)['items']))
     with case(route, WRONG, 'refuses bad names, people who do not exist, authors and a second invitation'):
         for body in {}, {'to': ''}, {'to': 'quin'}, {'to': 'a@b'}, {'to': 'org:no-such-team'}:
-            call('POST', '/v1/apps/pia-public/invites', body, pia, expect=400, code='invalid_input')
-        call('POST', '/v1/apps/pia-public/invites', {'to': 'c:nobody-here'}, pia, expect=404, code='accounts_error')
+            call('POST', '/apps/pia-public/invites', body, pia, expect=400, code='invalid_input')
+        call('POST', '/apps/pia-public/invites', {'to': 'c:nobody-here'}, pia, expect=404, code='accounts_error')
         for to in pia.id, quin.id, rosa.email:
-            call('POST', '/v1/apps/pia-public/invites', {'to': to}, pia, expect=409, code='conflict')
+            call('POST', '/apps/pia-public/invites', {'to': to}, pia, expect=409, code='conflict')
 
-    route = 'GET /v1/apps/{app_id}/invites'
+    route = 'GET /apps/{app_id}/invites'
     with case(route, NORMAL, 'lists the invitations of the app'):
-        same(sorted(i['id'] for i in get('/v1/apps/pia-public/invites', pia)['items']), sorted([for_quin['id'], for_rosa['id']]), 'the invitations')
+        same(sorted(i['id'] for i in get('/apps/pia-public/invites', pia)['items']), sorted([for_quin['id'], for_rosa['id']]), 'the invitations')
     only_authors(route, 'pia-public', 'pia-hidden', pia, sven)
 
-    route = 'GET /v1/invites'
+    route = 'GET /invites'
     with case(route, NORMAL, 'shows my invitations, by name and by mail'):
-        same([[i['id'] for i in get('/v1/invites', who, copy=copy)['items']] for who, copy in ((quin, 0), (quin, 1), (rosa, 1))], [[for_quin['id']], [for_quin['id']], [for_rosa['id']]], 'the invitations')
+        same([[i['id'] for i in get('/invites', who, copy=copy)['items']] for who, copy in ((quin, 0), (quin, 1), (rosa, 1))], [[for_quin['id']], [for_quin['id']], [for_rosa['id']]], 'the invitations')
     with case(route, SIGNED_OUT, 'says 401'):
-        call('GET', '/v1/invites', expect=401, code='authentication_required')
+        call('GET', '/invites', expect=401, code='authentication_required')
     with case(route, SOMEONE_ELSE, 'shows no invitation of another person'):
-        same(get('/v1/invites', sven)['items'], [], 'the invitations')
+        same(get('/invites', sven)['items'], [], 'the invitations')
     with case(route, WRONG, 'refuses forged and old tokens'):
         for claims in {'forged': True}, {'seconds': -120}:
-            call('GET', '/v1/invites', who=quin.other_token(**claims), expect=401, code='invalid_token')
+            call('GET', '/invites', who=quin.other_token(**claims), expect=401, code='invalid_token')
 
     def not_mine(route, invitation, word):
-        path = '/v1/invites/{}/' + word
+        path = '/invites/{}/' + word
         with case(route, SIGNED_OUT, 'says 401'):
             call('POST', path.format(invitation['id']), {}, expect=401, code='authentication_required')
         with case(route, SOMEONE_ELSE, "another person's invitation looks like a missing one"):
             answers = [call('POST', path.format(n), {}, sven, expect=404, code='not_found').json for n in (invitation['id'], 'no-such-invite')]
             same(answers[0], answers[1], 'the answer')
 
-    route = 'POST /v1/invites/{invite_id}/accept'
+    route = 'POST /invites/{invite_id}/accept'
     not_mine(route, for_quin, 'accept')
     with case(route, NORMAL, 'makes the person an author, once for two answers at the same time'):
-        together([lambda copy=copy: call('POST', f'/v1/invites/{for_quin["id"]}/accept', {}, quin, copy=copy, expect=None) for copy in (0, 1)])
-        same([get('/v1/apps/pia-public', quin, copy=copy)['is_author'] for copy in (0, 1)], [True, True], 'whether the person is an author')
-        same(len([h for h in get('/v1/apps/pia-public/history', pia)['items'] if h['kind'] == 'author.joined']), 1, 'how often the person joined')
-        same(get('/v1/invites', quin)['items'], [], 'the waiting invitations')
+        together([lambda copy=copy: call('POST', f'/invites/{for_quin["id"]}/accept', {}, quin, copy=copy, expect=None) for copy in (0, 1)])
+        same([get('/apps/pia-public', quin, copy=copy)['is_author'] for copy in (0, 1)], [True, True], 'whether the person is an author')
+        same(len([h for h in get('/apps/pia-public/history', pia)['items'] if h['kind'] == 'author.joined']), 1, 'how often the person joined')
+        same(get('/invites', quin)['items'], [], 'the waiting invitations')
     with case(route, WRONG, 'refuses an invitation that was already answered'):
-        call('POST', f'/v1/invites/{for_quin["id"]}/accept', {}, quin, expect=409, code='conflict')
+        call('POST', f'/invites/{for_quin["id"]}/accept', {}, quin, expect=409, code='conflict')
 
-    route = 'POST /v1/invites/{invite_id}/decline'
+    route = 'POST /invites/{invite_id}/decline'
     not_mine(route, for_rosa, 'decline')
     with case(route, NORMAL, 'ends the invitation and gives no rights'):
-        same(call('POST', f'/v1/invites/{for_rosa["id"]}/decline', {}, rosa).json, {'status': 'declined'}, 'the answer')
-        same(get('/v1/apps/pia-public', rosa)['is_author'], False, 'whether the person is an author')
+        same(call('POST', f'/invites/{for_rosa["id"]}/decline', {}, rosa).json, {'status': 'declined'}, 'the answer')
+        same(get('/apps/pia-public', rosa)['is_author'], False, 'whether the person is an author')
     with case(route, WRONG, 'refuses an invitation that was already answered'):
-        call('POST', f'/v1/invites/{for_rosa["id"]}/decline', {}, rosa, expect=409, code='conflict')
+        call('POST', f'/invites/{for_rosa["id"]}/decline', {}, rosa, expect=409, code='conflict')
 
-    route = 'DELETE /v1/apps/{app_id}/invites/{invite_id}'
+    route = 'DELETE /apps/{app_id}/invites/{invite_id}'
     waiting = ask(rosa.id)
-    refused_change(route, 'pia-public', 'pia-hidden', pia, sven, None, lambda: [i['status'] for i in get('/v1/apps/pia-public/invites', pia)['items']],
+    refused_change(route, 'pia-public', 'pia-hidden', pia, sven, None, lambda: [i['status'] for i in get('/apps/pia-public/invites', pia)['items']],
                    path=lambda template, app: template.replace('{app_id}', app).replace('{invite_id}', waiting['id']))
     with case(route, NORMAL, 'takes the invitation back'):
-        same(call('DELETE', f'/v1/apps/pia-public/invites/{waiting["id"]}', who=pia, copy=0).json, {'status': 'cancelled'}, 'the answer')
-        same(get('/v1/invites', rosa, copy=1)['items'], [], 'the waiting invitations')
-        call('POST', f'/v1/invites/{waiting["id"]}/accept', {}, rosa, expect=409, code='conflict')
+        same(call('DELETE', f'/apps/pia-public/invites/{waiting["id"]}', who=pia, copy=0).json, {'status': 'cancelled'}, 'the answer')
+        same(get('/invites', rosa, copy=1)['items'], [], 'the waiting invitations')
+        call('POST', f'/invites/{waiting["id"]}/accept', {}, rosa, expect=409, code='conflict')
     with case(route, WRONG, 'refuses an unknown invitation, one of another app and a second time'):
-        call('DELETE', '/v1/apps/pia-public/invites/none', who=pia, expect=404, code='not_found')
-        call('DELETE', f'/v1/apps/pia-hidden/invites/{waiting["id"]}', who=pia, expect=404, code='not_found')
-        call('DELETE', f'/v1/apps/pia-public/invites/{waiting["id"]}', who=pia, expect=409, code='conflict')
+        call('DELETE', '/apps/pia-public/invites/none', who=pia, expect=404, code='not_found')
+        call('DELETE', f'/apps/pia-hidden/invites/{waiting["id"]}', who=pia, expect=404, code='not_found')
+        call('DELETE', f'/apps/pia-public/invites/{waiting["id"]}', who=pia, expect=409, code='conflict')
 
-    route = 'GET /v1/people'
+    route = 'GET /people'
     with case(route, NORMAL, 'lists the people I worked with and how often I invited them'):
-        found = {p['uuid']: p for p in get('/v1/people', pia)['items']}
+        found = {p['uuid']: p for p in get('/people', pia)['items']}
         same((sorted(found), found[quin.uuid]['id'], found[quin.uuid]['sent'], found[quin.uuid]['received']), (sorted([quin.uuid, rosa.uuid]), quin.id, 1, 0), 'the people')
-        same([(p['uuid'], p['received']) for p in get('/v1/people', quin)['items']], [(pia.uuid, 1)], 'the people of the invited person')
+        same([(p['uuid'], p['received']) for p in get('/people', quin)['items']], [(pia.uuid, 1)], 'the people of the invited person')
     with case(route, SIGNED_OUT, 'says 401'):
-        call('GET', '/v1/people', expect=401, code='authentication_required')
+        call('GET', '/people', expect=401, code='authentication_required')
     with case(route, SOMEONE_ELSE, 'shows nothing of other people'):
-        same(get('/v1/people', sven)['items'], [], 'the people')
+        same(get('/people', sven)['items'], [], 'the people')
     with case(route, WRONG, 'refuses forged and old tokens'):
         for claims in {'forged': True}, {'seconds': -120}:
-            call('GET', '/v1/people', who=quin.other_token(**claims), expect=401, code='invalid_token')
+            call('GET', '/people', who=quin.other_token(**claims), expect=401, code='invalid_token')
 
 
 @group
@@ -184,24 +184,24 @@ def storage():
     ready_app('tom-other', tom)
     schema = {'theme': {'type': 'string', 'default': 'light'}, 'size': {'type': 'number', 'default': 1}}
 
-    route = 'PUT /v1/apps/{app_id}/storage-schema'
+    route = 'PUT /apps/{app_id}/storage-schema'
     with case(route, NORMAL, 'keeps the list of settings'):
-        same(call('PUT', '/v1/apps/tom-public/storage-schema', schema, tom, copy=0).json, {'app_id': 'tom-public', 'schema': schema}, 'the answer')
-        same(get('/v1/apps/tom-public/storage-schema', tom, copy=1)['schema'], schema, 'the settings')
-        call('PUT', '/v1/apps/tom-hidden/storage-schema', schema, tom)
-    refused_change(route, 'tom-public', 'tom-hidden', tom, uli, {**schema, 'x': {'type': 'string', 'default': ''}}, lambda: get('/v1/apps/tom-public/storage-schema', tom))
+        same(call('PUT', '/apps/tom-public/storage-schema', schema, tom, copy=0).json, {'app_id': 'tom-public', 'schema': schema}, 'the answer')
+        same(get('/apps/tom-public/storage-schema', tom, copy=1)['schema'], schema, 'the settings')
+        call('PUT', '/apps/tom-hidden/storage-schema', schema, tom)
+    refused_change(route, 'tom-public', 'tom-hidden', tom, uli, {**schema, 'x': {'type': 'string', 'default': ''}}, lambda: get('/apps/tom-public/storage-schema', tom))
     with case(route, WRONG, 'refuses wrong types, and never changes or drops a setting that is in use'):
         for body in [], {**schema, 'x': {'type': 'date', 'default': ''}}, {**schema, 'x': {'type': 'number', 'default': '1'}}, {**schema, '__proto__': {'type': 'string', 'default': ''}}, {**schema, 'x': {'type': 'string'}}:
-            call('PUT', '/v1/apps/tom-public/storage-schema', body, tom, expect=400, code='invalid_input')
+            call('PUT', '/apps/tom-public/storage-schema', body, tom, expect=400, code='invalid_input')
         for body in {'theme': schema['theme']}, {**schema, 'theme': {'type': 'string', 'default': 'dark'}}:
-            call('PUT', '/v1/apps/tom-public/storage-schema', body, tom, expect=409, code='conflict')
+            call('PUT', '/apps/tom-public/storage-schema', body, tom, expect=409, code='conflict')
 
-    route = 'GET /v1/apps/{app_id}/storage-schema'
+    route = 'GET /apps/{app_id}/storage-schema'
     with case(route, NORMAL, 'shows the author the settings'):
-        same(get('/v1/apps/tom-public/storage-schema', tom), {'app_id': 'tom-public', 'schema': schema}, 'the settings')
+        same(get('/apps/tom-public/storage-schema', tom), {'app_id': 'tom-public', 'schema': schema}, 'the settings')
     only_authors(route, 'tom-public', 'tom-hidden', tom, uli)
 
-    path = f'/v1/apps/tom-public/storage/users/{uli.uuid}'
+    path = f'/apps/tom-public/storage/users/{uli.uuid}'
     may_read, may_write = proof('tom-public', ['storage:tom-public:read'], uli), proof('tom-public', ['storage:tom-public:write'], uli)
     app_may = proof('tom-public', ['storage:write'])
     reading, writing = {'Authorization': 'Proof ' + may_read}, {'Authorization': 'Proof ' + may_write, 'X-App-Verification': app_may}
@@ -216,7 +216,7 @@ def storage():
             call(method, path, body, headers=headers, expect=403, code='storage_access_denied')
         call(method, path, body, uli, expect=403, code='storage_access_denied')
 
-    route = 'GET /v1/apps/{app_id}/storage/users/{user_uuid}'
+    route = 'GET /apps/{app_id}/storage/users/{user_uuid}'
     with case(route, NORMAL, 'gives the settings of the user, with the defaults of the app'):
         found = call('GET', path, headers=reading)
         same((found.json['values'], found.json['revision'], found.json['user_uuid']), ({'theme': 'light', 'size': 1}, 0, uli.uuid), 'the settings')
@@ -227,9 +227,9 @@ def storage():
         refuses('GET', path)
     with case(route, WRONG, 'refuses an invented proof and an app without settings'):
         call('GET', path, headers={'Authorization': 'Proof sap_invented'}, expect=403, code='storage_access_denied')
-        call('GET', f'/v1/apps/tom-other/storage/users/{uli.uuid}', headers={'Authorization': 'Proof ' + proof('tom-other', ['storage:tom-other:read'], uli)}, expect=404, code='storage_not_defined')
+        call('GET', f'/apps/tom-other/storage/users/{uli.uuid}', headers={'Authorization': 'Proof ' + proof('tom-other', ['storage:tom-other:read'], uli)}, expect=404, code='storage_not_defined')
 
-    route = 'PATCH /v1/apps/{app_id}/storage/users/{user_uuid}'
+    route = 'PATCH /apps/{app_id}/storage/users/{user_uuid}'
     with case(route, NORMAL, 'keeps a setting, and counts two changes at the same time as two'):
         first = call('PATCH', path, {'values': {'theme': 'dark'}}, headers=writing, key='uli-goes-dark', copy=0)
         same((first.json['values'], first.json['revision']), ({'theme': 'dark', 'size': 1}, 1), 'the settings')
@@ -249,7 +249,7 @@ def storage():
             call('PATCH', path, body, headers=writing, expect=400, code='invalid_input')
         call('PATCH', path, {'values': {'size': 5}, 'if_revision': 1}, headers=writing, expect=409)
 
-    route = 'POST /v1/apps/{app_id}/storage/users/{user_uuid}/reset'
+    route = 'POST /apps/{app_id}/storage/users/{user_uuid}/reset'
     with case(route, NORMAL, 'puts one setting back, and then all'):
         same(call('POST', path + '/reset', {'keys': ['theme']}, headers=writing, copy=0).json['values']['theme'], 'light', 'the theme')
         call('POST', path + '/reset', {}, headers=writing, copy=1)
@@ -265,6 +265,6 @@ def storage():
 
     with also('a person without an account has settings too, with the proof of the app alone'):
         anon = {'Authorization': 'Proof ' + app_may}
-        call('PATCH', '/v1/apps/tom-public/storage/users/anon', {'values': {'size': 7}}, headers=anon, copy=0)
-        same(call('GET', '/v1/apps/tom-public/storage/users/anon', headers=anon, copy=1).json['values']['size'], 7, 'the size')
+        call('PATCH', '/apps/tom-public/storage/users/anon', {'values': {'size': 7}}, headers=anon, copy=0)
+        same(call('GET', '/apps/tom-public/storage/users/anon', headers=anon, copy=1).json['values']['size'], 7, 'the size')
         same(call('GET', path, headers=reading).json['values']['size'], 1, 'the size of the person with an account')
