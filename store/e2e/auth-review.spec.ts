@@ -48,6 +48,32 @@ test("signed in, the sidebar's account menu shows the account; Sign Out ends the
   await context.close();
 });
 
+test("a session that can't be checked right now leaves every page open and the cookie in place", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL });
+  await signIn(context, baseURL!, "stuck");
+  const page = await context.newPage();
+  for (const path of ["/", "/apps", "/apps/briefcase"]) {
+    const response = await page.goto(path);
+    expect(response?.status(), path).toBe(200);
+    await expect(page.getByText("We couldn’t check your sign-in")).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Sidebar" }).getByRole("link", { name: "Sign in" })).toBeVisible();
+  }
+  // What everybody may see is there, not only the frame.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Briefcase/);
+  expect((await context.cookies()).find(cookie => cookie.name === "apps_session")?.value).toBe(SESSIONS.stuck);
+  await context.close();
+});
+
+test("a session the API doesn't know is signed out, without a notice", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL });
+  await context.addCookies([{ name: "apps_session", value: "e2e-unknown-session", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
+  const page = await context.newPage();
+  const response = await page.goto("/");
+  expect(response?.status()).toBe(200);
+  await expect(page.getByText("We couldn’t check your sign-in")).toHaveCount(0);
+  await context.close();
+});
+
 test("a sign-out posted from another site is refused", async ({ request }) => {
   const response = await request.post("/sign-out", { headers: { Origin: "https://example.com", Cookie: `apps_session=${SESSIONS.mira}` }, form: { return_to: "/" } });
   expect(response.status()).toBe(403);
