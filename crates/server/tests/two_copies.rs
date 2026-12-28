@@ -186,7 +186,7 @@ async fn a_session_is_renewed_once_and_its_end_counts_on_both_copies() {
     .await
     .unwrap();
     let (a, b) = (router(first.clone()), router(second));
-    let cookie = "apps_session=browser";
+    let cookie = "silicon_apps_session=browser";
     let (x, y, z) = tokio::join!(
         session(&a, cookie),
         session(&b, cookie),

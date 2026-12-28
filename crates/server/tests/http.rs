@@ -715,7 +715,7 @@ async fn csrf_is_enforced_and_telemetry_is_gone() {
         .method("POST")
         .uri("/v1/platforms")
         .header("Authorization", "Bearer dev:alice:c:alice")
-        .header("Cookie", "apps_session=anything")
+        .header("Cookie", "silicon_apps_session=anything")
         .header("Origin", "https://evil.example")
         .header("Idempotency-Key", "platform-key")
         .body(Body::from(r#"{"target":"linux-x86_64"}"#))
@@ -1269,7 +1269,7 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
         .oneshot(
             Request::builder()
                 .uri("/v1/session")
-                .header("Cookie", "apps_session=browser")
+                .header("Cookie", "silicon_apps_session=browser")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1289,7 +1289,7 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
         .oneshot(
             Request::builder()
                 .uri("/v1/session")
-                .header("Cookie", "apps_session=browser")
+                .header("Cookie", "silicon_apps_session=browser")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1340,7 +1340,7 @@ async fn expired_recovery_is_saved_and_rotated_again_without_extending_access_ex
         .oneshot(
             Request::builder()
                 .uri("/v1/session")
-                .header("Cookie", "apps_session=browser")
+                .header("Cookie", "silicon_apps_session=browser")
                 .body(Body::empty())
                 .unwrap(),
         )

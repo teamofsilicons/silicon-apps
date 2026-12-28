@@ -171,7 +171,7 @@ async fn signing_in_ends_on_the_store_with_a_cookie_that_both_hosts_receive() {
     let dir = tempfile::tempdir().unwrap();
     let (address, _) = accounts(0).await;
     let app = router(open_state(two_hosts(dir.path(), address)).await);
-    // Straight at the backend, and through the store's address as the earlier website does.
+    // Whichever address the sign-in started at.
     for host in ["backend.apps.example.test", "apps.example.test"] {
         for (return_to, page) in [
             (
@@ -193,17 +193,8 @@ async fn signing_in_ends_on_the_store_with_a_cookie_that_both_hosts_receive() {
                 attributes,
                 "Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Domain=apps.example.test; Secure"
             );
-            // For the earlier website, on one host only.
-            assert_eq!(
-                cookies[1],
-                format!(
-                    "apps_session={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure"
-                )
-            );
-            for name in ["silicon_apps_session", "apps_session"] {
-                let r = session(&app, &format!("{name}={id}")).await;
-                assert_eq!(r.body["authenticated"], true, "{name}: {}", r.body);
-            }
+            let r = session(&app, &format!("silicon_apps_session={id}")).await;
+            assert_eq!(r.body["authenticated"], true, "{}", r.body);
         }
     }
 }
@@ -294,7 +285,6 @@ async fn sign_out_is_a_form_of_the_store_and_always_ends_the_session() {
         set_cookies(&r),
         [
             "silicon_apps_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Domain=apps.example.test; Secure",
-            "apps_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
         ]
     );
     assert_eq!(asked.revoked.load(Ordering::SeqCst), 1);

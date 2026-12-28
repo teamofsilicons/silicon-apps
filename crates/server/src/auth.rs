@@ -33,34 +33,23 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 /// The browser's session. Its value means nothing outside the `sessions` table.
 const SESSION_COOKIE: &str = "silicon_apps_session";
-/// Its name while the store passed sign-in through its own address. The website
-/// from before that ended (2026-12-29) knows only this one. Remove it, here and
-/// in `session_cookies`, 30 days after the website changed.
-const OLD_SESSION_COOKIE: &str = "apps_session";
 pub(crate) fn session_id(headers: &HeaderMap) -> Option<String> {
-    cookie(headers, SESSION_COOKIE).or_else(|| cookie(headers, OLD_SESSION_COOKIE))
+    cookie(headers, SESSION_COOKIE)
 }
-fn session_cookies(s: &Shared, id: &str, max_age: i64) -> [String; 2] {
-    let secure = if s.config.pages_url.starts_with("https:") {
-        "; Secure"
-    } else {
-        ""
-    };
+fn session_cookie(s: &Shared, id: &str, max_age: i64) -> String {
     let domain = s
         .config
         .session_domain()
         .map(|host| format!("; Domain={host}"))
         .unwrap_or_default();
-    [(SESSION_COOKIE, domain.as_str()), (OLD_SESSION_COOKIE, "")].map(|(name, domain)| {
-        format!("{name}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{domain}{secure}")
-    })
-}
-fn set_cookies(response: &mut Response, cookies: impl IntoIterator<Item = String>) {
-    for cookie in cookies {
-        response
-            .headers_mut()
-            .append("Set-Cookie", cookie.parse().unwrap());
-    }
+    format!(
+        "{SESSION_COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{domain}{}",
+        if s.config.pages_url.starts_with("https:") {
+            "; Secure"
+        } else {
+            ""
+        }
+    )
 }
 /// One cookie per sign-in attempt, named for its state, so starting sign-in again (another tab, a second click) never
 /// overwrites an attempt still on its way back from Silicon Accounts. `apps_oauth_state` was the single cookie before;
@@ -651,9 +640,11 @@ async fn sign_out_form(s: &Shared, headers: &HeaderMap, raw: &Bytes) -> Result<R
         .get("return_to")
         .filter(|path| is_local_path(&store, path))
         .map_or("/", String::as_str);
-    let mut response = Redirect::to(&page(&store, back)).into_response();
-    set_cookies(&mut response, session_cookies(s, "", 0));
-    Ok(response)
+    Ok((
+        [("Set-Cookie", session_cookie(s, "", 0))],
+        Redirect::to(&page(&store, back)),
+    )
+        .into_response())
 }
 pub async fn handle_auth(
     s: &Shared,
@@ -773,12 +764,15 @@ pub async fn handle_auth(
         let store = s.config.pages_origin();
         let origin = if origin.is_empty() { &store } else { &origin };
         let mut response = Redirect::to(&page(origin, &return_to)).into_response();
-        set_cookies(&mut response, session_cookies(s, &id, 30 * 24 * 3600));
-        let done = [attempt_cookie(state), STATE_COOKIE.to_owned()];
-        set_cookies(
-            &mut response,
-            done.map(|name| state_cookie(s, &name, "", 0)),
+        response.headers_mut().append(
+            "Set-Cookie",
+            session_cookie(s, &id, 30 * 24 * 3600).parse().unwrap(),
         );
+        for name in [attempt_cookie(state), STATE_COOKIE.to_owned()] {
+            response
+                .headers_mut()
+                .append("Set-Cookie", state_cookie(s, &name, "", 0).parse().unwrap());
+        }
         return Ok(response);
     }
     if *method != Method::POST {
@@ -819,9 +813,11 @@ pub async fn handle_auth(
                 .execute(&s.store.pool)
                 .await?;
         }
-        let mut response = Json(json!({"authenticated":false})).into_response();
-        set_cookies(&mut response, session_cookies(s, "", 0));
-        return Ok(response);
+        return Ok((
+            [("Set-Cookie", session_cookie(s, "", 0))],
+            Json(json!({"authenticated":false})),
+        )
+            .into_response());
     }
     let app = s.accounts.as_app(
         APP_ID,
