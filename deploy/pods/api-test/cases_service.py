@@ -222,8 +222,8 @@ def sign_in():
         answer, _, asked = start()
         attempt = answer.cookie('apps_oauth_state_' + asked['state'])
         back = come_back(asked['state'], attempt, expect=303)
-        same(back.headers['Location'], '/apps?x=1', 'the page after the sign-in')
-        session = back.cookie('apps_session')
+        same(back.headers['Location'], PAGES + '/apps?x=1', 'the page after the sign-in')
+        session = back.cookie('silicon_apps_session')
         for copy in 0, 1:
             same(get('/v1/me', headers={'Cookie': session}, copy=copy)['uuid'], lea.uuid, 'the person of the session')
         granted = [g for g in arrived('granted') if g['name'] == lea.name][-1]
@@ -250,7 +250,7 @@ def sign_in():
         call('POST', '/v1/platforms', {'target': 'macos-x86_64'}, headers={'Cookie': session, 'Origin': PAGES})
     with also('a browser sign-in that is almost over is renewed once, however many requests come at once'):
         answer, _, asked = start()
-        short_session = come_back(asked['state'], answer.cookie('apps_oauth_state_' + asked['state']), seconds=20, expect=303).cookie('apps_session')
+        short_session = come_back(asked['state'], answer.cookie('apps_oauth_state_' + asked['state']), seconds=20, expect=303).cookie('silicon_apps_session')
         before = len([g for g in arrived('granted') if g['name'] == lea.name and g['grant'] == 'refresh_token'])
         found = together([lambda copy=copy: get('/v1/me', headers={'Cookie': short_session}, copy=copy)['uuid'] for copy in (0, 1) * 4])
         same(found, [lea.uuid] * 8, 'the person of the session')

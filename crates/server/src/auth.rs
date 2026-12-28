@@ -12,9 +12,13 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use serde_json::{Value, json};
-use silicon_accounts_client::{AuthorizeParams, VerifyOptions, verify_access_token};
+use silicon_accounts_client::{AuthorizeParams, VerifyOptions, types::Jwks, verify_access_token};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
@@ -27,15 +31,36 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
             (k == name).then(|| v.to_owned())
         })
 }
-fn session_cookie(s: &Shared, id: &str, max_age: i64) -> String {
-    format!(
-        "apps_session={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
-        if s.config.pages_url.starts_with("https:") {
-            "; Secure"
-        } else {
-            ""
-        }
-    )
+/// The browser's session. Its value means nothing outside the `sessions` table.
+const SESSION_COOKIE: &str = "silicon_apps_session";
+/// Its name while the store passed sign-in through its own address. The website
+/// from before that ended (2026-12-29) knows only this one. Remove it, here and
+/// in `session_cookies`, 30 days after the website changed.
+const OLD_SESSION_COOKIE: &str = "apps_session";
+pub(crate) fn session_id(headers: &HeaderMap) -> Option<String> {
+    cookie(headers, SESSION_COOKIE).or_else(|| cookie(headers, OLD_SESSION_COOKIE))
+}
+fn session_cookies(s: &Shared, id: &str, max_age: i64) -> [String; 2] {
+    let secure = if s.config.pages_url.starts_with("https:") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let domain = s
+        .config
+        .session_domain()
+        .map(|host| format!("; Domain={host}"))
+        .unwrap_or_default();
+    [(SESSION_COOKIE, domain.as_str()), (OLD_SESSION_COOKIE, "")].map(|(name, domain)| {
+        format!("{name}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{domain}{secure}")
+    })
+}
+fn set_cookies(response: &mut Response, cookies: impl IntoIterator<Item = String>) {
+    for cookie in cookies {
+        response
+            .headers_mut()
+            .append("Set-Cookie", cookie.parse().unwrap());
+    }
 }
 /// One cookie per sign-in attempt, named for its state, so starting sign-in again (another tab, a second click) never
 /// overwrites an attempt still on its way back from Silicon Accounts. `apps_oauth_state` was the single cookie before;
@@ -55,7 +80,7 @@ fn attempt_cookie(state: &str) -> String {
     format!("{STATE_COOKIE}_{state}")
 }
 pub fn check_csrf(s: &Shared, headers: &HeaderMap) -> Result<()> {
-    if cookie(headers, "apps_session").is_none() {
+    if session_id(headers).is_none() {
         return Ok(());
     }
     let origin = headers.get("Origin").and_then(|v| v.to_str().ok());
@@ -98,10 +123,14 @@ fn request_origin(s: &Shared, headers: &HeaderMap) -> String {
             return origin.clone();
         }
     }
-    url::Url::parse(&s.config.pages_url)
-        .unwrap()
-        .origin()
-        .ascii_serialization()
+    s.config.pages_origin()
+}
+/// The full address of a page of `origin`. Sign-in ends on this backend's
+/// address, so a path alone would lead to the wrong site.
+fn page(origin: &str, path: &str) -> String {
+    url::Url::parse(origin)
+        .and_then(|site| site.join(path))
+        .map_or_else(|_| origin.to_owned(), String::from)
 }
 /// What the Accounts backend says about itself. Its issuer is a name, not an
 /// address to call, and its sign-in page is a page on its website.
@@ -109,7 +138,7 @@ pub struct Provider {
     pub issuer: String,
     authorization_endpoint: url::Url,
 }
-const PROVIDER_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
+const PROVIDER_FRESH: Duration = Duration::from_secs(600);
 pub async fn provider(s: &Shared) -> Result<std::sync::Arc<Provider>> {
     let known = s.accounts_provider.lock().unwrap().clone();
     if let Some((read, provider)) = &known
@@ -139,15 +168,69 @@ pub async fn provider(s: &Shared) -> Result<std::sync::Arc<Provider>> {
     *s.accounts_provider.lock().unwrap() = Some((std::time::Instant::now(), provider.clone()));
     Ok(provider)
 }
+/// One part of a token (0: header, 1: claims), before anything is verified.
+fn token_part(token: &str, part: usize) -> Option<Value> {
+    use base64::Engine;
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token.trim().split('.').nth(part)?)
+        .ok()?;
+    serde_json::from_slice(&json).ok()
+}
 /// The issuer named in an access token this server saved. Only compared here;
 /// every use of the token verifies its signature as well.
 fn token_issuer(token: &str) -> Option<String> {
-    use base64::Engine;
-    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(token.split('.').nth(1)?)
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&claims).ok()?;
+    let claims = token_part(token, 1)?;
     Some(claims["iss"].as_str()?.trim_end_matches('/').to_owned())
+}
+/// The public keys of Accounts, kept for as long as Accounts itself says
+/// (`Cache-Control: max-age`). A token that names a key not among them is
+/// checked against a fresh copy, so a new key counts at once.
+async fn accounts_keys(s: &Shared, token: &str) -> Result<Arc<Jwks>> {
+    let header = token_part(token, 0);
+    let kid = header.as_ref().and_then(|header| header["kid"].as_str());
+    let kept = s.accounts_keys.lock().unwrap().clone();
+    if let Some((until, keys)) = kept
+        && Instant::now() < until
+        && kid.is_some_and(|kid| keys.find(kid).is_some())
+    {
+        return Ok(keys);
+    }
+    let url = format!(
+        "{}/.well-known/jwks.json",
+        s.config.accounts_url.trim_end_matches('/')
+    );
+    let answer = async {
+        let sent = s.http.get(url).timeout(Duration::from_secs(10)).send();
+        let answer = sent.await?.error_for_status()?;
+        let fresh = max_age(answer.headers());
+        reqwest::Result::Ok((answer.json::<Jwks>().await?, fresh))
+    };
+    let Ok((mut keys, fresh)) = answer.await else {
+        // Its own client tries again and says what is wrong.
+        let keys = s.accounts.jwks().await.map_err(accounts_error)?;
+        return Ok(Arc::new(keys));
+    };
+    keys.issuer = Some(
+        s.accounts
+            .issuer()
+            .await
+            .map_err(accounts_error)?
+            .to_owned(),
+    );
+    let keys = Arc::new(keys);
+    *s.accounts_keys.lock().unwrap() = Some((Instant::now() + fresh, keys.clone()));
+    Ok(keys)
+}
+fn max_age(headers: &HeaderMap) -> Duration {
+    let seconds = headers
+        .get("Cache-Control")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value
+                .split(',')
+                .find_map(|part| part.trim().strip_prefix("max-age=")?.parse::<u64>().ok())
+        });
+    Duration::from_secs(seconds.unwrap_or(0).min(24 * 3600))
 }
 pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
     if let Some(auth) = headers.get("Authorization") {
@@ -159,7 +242,7 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
             .map(|v| Some(v.to_owned()))
             .ok_or_else(ApiError::auth);
     }
-    let Some(id) = cookie(headers, "apps_session") else {
+    let Some(id) = session_id(headers) else {
         return Ok(None);
     };
     let secret = s.config.accounts_app_secret.as_deref().ok_or_else(|| {
@@ -273,7 +356,7 @@ pub async fn identity(s: &Shared, token: Option<&str>) -> Result<Option<Identity
 pub(crate) async fn stream_identity(s: &Shared, headers: &HeaderMap) -> Result<Option<Identity>> {
     let token = if headers.contains_key("Authorization") {
         bearer(s, headers).await?
-    } else if let Some(id) = cookie(headers, "apps_session") {
+    } else if let Some(id) = session_id(headers) {
         sqlx::query_scalar("SELECT access_token FROM sessions WHERE id=$1 AND expires_at>$2")
             .bind(id)
             .bind(chrono::Utc::now().timestamp())
@@ -444,7 +527,7 @@ async fn verified_identity(
             verified_emails: vec![],
         }));
     }
-    let jwks = s.accounts.jwks().await.map_err(accounts_error)?;
+    let jwks = accounts_keys(s, token).await?;
     let mut options = VerifyOptions::for_app(APP_ID).with_issuer(&provider(s).await?.issuer);
     if allow_developer {
         options.audiences.push("developer".into());
@@ -537,6 +620,40 @@ async fn verified_identity(
         pfp_url: (!user.pfp_url.is_empty()).then_some(user.pfp_url),
         verified_emails,
     }))
+}
+fn is_form(headers: &HeaderMap) -> bool {
+    headers.get("Content-Type").is_some_and(|value| {
+        value
+            .as_bytes()
+            .starts_with(b"application/x-www-form-urlencoded")
+    })
+}
+/// Sign Out on a page of the store: a plain form, which needs no script. It ends
+/// the session here even while Accounts does not answer, and goes back to the page.
+async fn sign_out_form(s: &Shared, headers: &HeaderMap, raw: &Bytes) -> Result<Response> {
+    check_csrf(s, headers)?;
+    let form: BTreeMap<String, String> =
+        serde_urlencoded::from_bytes(raw).map_err(|_| ApiError::bad("The form is invalid."))?;
+    if let Some(id) = session_id(headers) {
+        if let (Ok(Some(token)), Some(secret)) =
+            (bearer(s, headers).await, &s.config.accounts_app_secret)
+            && !(s.config.dev_auth && token.starts_with("dev:"))
+        {
+            let _ = s.accounts.as_app(APP_ID, secret).revoke(&token).await;
+        }
+        sqlx::query("DELETE FROM sessions WHERE id=$1")
+            .bind(id)
+            .execute(&s.store.pool)
+            .await?;
+    }
+    let store = s.config.pages_origin();
+    let back = form
+        .get("return_to")
+        .filter(|path| is_local_path(&store, path))
+        .map_or("/", String::as_str);
+    let mut response = Redirect::to(&page(&store, back)).into_response();
+    set_cookies(&mut response, session_cookies(s, "", 0));
+    Ok(response)
 }
 pub async fn handle_auth(
     s: &Shared,
@@ -653,20 +770,22 @@ pub async fn handle_auth(
         .bind(chrono::Utc::now().timestamp() + tokens.expires_in as i64)
         .execute(&s.store.pool)
         .await?;
-        let mut response = Redirect::to(&return_to).into_response();
-        response.headers_mut().append(
-            "Set-Cookie",
-            session_cookie(s, &id, 30 * 24 * 3600).parse().unwrap(),
+        let store = s.config.pages_origin();
+        let origin = if origin.is_empty() { &store } else { &origin };
+        let mut response = Redirect::to(&page(origin, &return_to)).into_response();
+        set_cookies(&mut response, session_cookies(s, &id, 30 * 24 * 3600));
+        let done = [attempt_cookie(state), STATE_COOKIE.to_owned()];
+        set_cookies(
+            &mut response,
+            done.map(|name| state_cookie(s, &name, "", 0)),
         );
-        for name in [attempt_cookie(state), STATE_COOKIE.to_owned()] {
-            response
-                .headers_mut()
-                .append("Set-Cookie", state_cookie(s, &name, "", 0).parse().unwrap());
-        }
         return Ok(response);
     }
     if *method != Method::POST {
         return Err(ApiError::missing());
+    }
+    if path == "auth/logout" && is_form(headers) {
+        return sign_out_form(s, headers, raw).await;
     }
     let body: Value = if raw.is_empty() {
         json!({})
@@ -675,7 +794,7 @@ pub async fn handle_auth(
     };
     if path == "auth/logout" {
         check_csrf(s, headers)?;
-        let session_id = cookie(headers, "apps_session");
+        let session_id = session_id(headers);
         let token = body["token"]
             .as_str()
             .map(str::to_owned)
@@ -700,11 +819,9 @@ pub async fn handle_auth(
                 .execute(&s.store.pool)
                 .await?;
         }
-        return Ok((
-            [("Set-Cookie", session_cookie(s, "", 0))],
-            Json(json!({"authenticated":false})),
-        )
-            .into_response());
+        let mut response = Json(json!({"authenticated":false})).into_response();
+        set_cookies(&mut response, session_cookies(s, "", 0));
+        return Ok(response);
     }
     let app = s.accounts.as_app(
         APP_ID,

@@ -397,12 +397,12 @@ op("GET","/v1/reports/{report_id}/screenshot","getReportScreenshot","Get a repor
 redirect = {"303":{"description":"Redirect.","headers":{"Location":{"description":"Where to go next.","schema":{"type":"string"}}}}}
 op("GET","/v1/auth/login","startLogin","Start browser sign-in","Auth","Redirects to Silicon Accounts with PKCE and a browser-bound state.",redirect,security=PUBLIC,
    parameters_=[{"name":"return_to","in":"query","required":False,"description":"A local path to return to.","schema":{"type":"string","default":"/"}}],errors=("BadRequest","RateLimited","Unavailable"))
-op("GET","/v1/auth/callback","finishLogin","Finish browser sign-in","Auth","Silicon Accounts redirects here. Sets the HttpOnly session cookie and redirects to `return_to`.",redirect,security=PUBLIC,
+op("GET","/v1/auth/callback","finishLogin","Finish browser sign-in","Auth","Silicon Accounts redirects here. Sets the HttpOnly session cookie and redirects to `return_to` on the store.",redirect,security=PUBLIC,
    parameters_=[{"name":"state","in":"query","required":True,"description":"The sign-in state.","schema":{"type":"string"}},{"name":"code","in":"query","required":False,"description":"The authorization code.","schema":{"type":"string"}}],errors=("BadRequest","Forbidden","RateLimited","Unavailable"))
 op("POST","/v1/auth/exchange","exchangeToken","Exchange a single-use token","Auth","Exchange a single-use token from `silicon-accounts login --app silicon-apps` for Apps tokens. No browser needed. Do not retry a consumed token; Idempotency-Key is not used here.",
    {"200":ok(ref("TokenResponse"))},security=PUBLIC,body=json_body(obj({"slt":S},["slt"])),errors=("BadRequest","Unauthorized","RateLimited","Unavailable"))
 op("POST","/v1/auth/refresh","refreshToken","Refresh tokens","Auth","Exchange a rotating refresh token. Do not send a rotated token again.",{"200":ok(ref("TokenResponse"))},security=PUBLIC,body=json_body(obj({"refresh_token":S},["refresh_token"])),errors=("BadRequest","Unauthorized","RateLimited","Unavailable"))
-op("POST","/v1/auth/logout","logout","Sign out","Auth","Revokes the token and clears the browser session.",{"200":ok(obj({"authenticated":{"type":"boolean","const":False}},["authenticated"]))},body=json_body(obj({"token":S}),required=False),errors=("BadRequest","Forbidden","RateLimited","Unavailable"))
+op("POST","/v1/auth/logout","logout","Sign out","Auth","Revokes the token and clears the browser session. Sent as a form (`application/x-www-form-urlencoded`, optional `return_to`), it redirects to that page of the store.",{"200":ok(obj({"authenticated":{"type":"boolean","const":False}},["authenticated"])),**redirect},body=json_body(obj({"token":S}),required=False),errors=("BadRequest","Forbidden","RateLimited","Unavailable"))
 
 # Optional guarded per-user storage.
 schemas["StorageField"] = obj({"type":{"type":"string","enum":["string","number","boolean","object","array"]},"default":{"description":"Initial value matching type, at most 64 KiB of JSON."}},["type","default"],extra=False)
@@ -498,7 +498,7 @@ doc = {
    "securitySchemes": {
      "storageProof": {"type":"apiKey","in":"header","name":"Authorization","description":"Proof sap_…; scoped User verification for signed-in users, owning App verification for anon. Never an author bearer token."},
      "bearerAuth": {"type":"http","scheme":"bearer","bearerFormat":"JWT","description":"A Silicon Accounts access token for the silicon-apps audience."},
-     "sessionCookie": {"type":"apiKey","in":"cookie","name":"apps_session","description":"The store's HttpOnly browser session. Browser mutations also need an allowed Origin."}
+     "sessionCookie": {"type":"apiKey","in":"cookie","name":"silicon_apps_session","description":"The store's HttpOnly browser session, for the store's host and this one. Only the store's pages may read answers with it across origins. Browser mutations also need an allowed Origin."}
    },
    "schemas": schemas, "parameters": parameters, "responses": responses, "headers": headers
  }

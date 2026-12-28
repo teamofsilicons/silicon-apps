@@ -106,7 +106,7 @@ def browser_session(who):
     state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(start.headers['Location']).query))['state']
     code = tell('grant', {'grant': 'authorization_code', 'name': who.name})['secret']
     back = call('GET', f'/v1/auth/callback?state={state}&code={code}', headers={'Cookie': start.cookie('apps_oauth_state_' + state)}, expect=303)
-    return back.cookie('apps_session')
+    return back.cookie('silicon_apps_session')
 
 
 def restart(way):

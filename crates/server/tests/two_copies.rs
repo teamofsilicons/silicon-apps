@@ -152,14 +152,15 @@ async fn a_sign_in_started_on_one_copy_is_finished_on_the_other() {
     let back = format!("/v1/auth/callback?state={state}&code=from-accounts");
     let finished = send(&b, "GET", &back, None, None, None, &[("Cookie", cookie)]).await;
     assert_eq!(finished.status, 303, "{}", finished.body);
-    assert_eq!(finished.headers["Location"], "/apps");
+    assert_eq!(finished.headers["Location"], "http://127.0.0.1:4311/apps");
     let signed_in = finished
         .headers
         .get_all("Set-Cookie")
         .iter()
         .find_map(|v| {
             let pair = v.to_str().unwrap().split(';').next().unwrap();
-            pair.starts_with("apps_session=").then(|| pair.to_owned())
+            pair.starts_with("silicon_apps_session=")
+                .then(|| pair.to_owned())
         })
         .unwrap();
     for app in [&a, &b] {

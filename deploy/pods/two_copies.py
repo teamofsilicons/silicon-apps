@@ -187,7 +187,7 @@ def share():
     status, body, response = request(8082, 'GET', f'/v1/auth/callback?state={state}&code=x', token=None, headers={'Cookie': cookies(response)})
     check(status in (302, 303, 307), f'the way back from sign-in says {status}: {body[:300]!r}')
     session = cookies(response).split(';')[0]
-    check(session.startswith('apps_session='), 'no session was given')
+    check(session.startswith('silicon_apps_session='), 'no session was given')
     for port in (8081, 8082):
         check(ok(port, 'GET', '/v1/me', token=None, headers={'Cookie': session})['id'] == 'c:alice', 'the session is not known')
     with open(STATE, 'w') as out:
