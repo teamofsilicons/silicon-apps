@@ -206,6 +206,7 @@ MUT_ERR = ("BadRequest","Unauthorized","Forbidden","NotFound","Conflict","RateLi
 # Discovery
 op("GET","/health","getHealth","Check the service is up","Discovery","Liveness and version. Not rate limited.",{"200":ok(ref("Health"))},security=PUBLIC,errors=("BadRequest",))
 op("GET","/openapi.json","getOpenApi","Get this OpenAPI document","Discovery","The OpenAPI 3.1 description of every public route.",{"200":ok({"type":"object"},"The OpenAPI document.")},security=PUBLIC,errors=("RateLimited",))
+op("GET","/v1/openapi.json","getOpenApiV1","Get this OpenAPI document under /v1","Discovery","The same document as /openapi.json.",{"200":ok({"type":"object"},"The OpenAPI document.")},security=PUBLIC,errors=("RateLimited",))
 op("GET","/.well-known/agent.json","getAgentCard","Get the A2A agent card","Discovery","The A2A agent card: skills, capabilities, auth and links to this document, llms.txt and the docs.",{"200":ok(ref("AgentCard"))},security=PUBLIC,errors=("RateLimited",))
 op("GET","/.well-known/agent-card.json","getAgentCardA2a","Get the A2A agent card (A2A 0.3 path)","Discovery","The same card as /.well-known/agent.json, at the path newer A2A clients read.",{"200":ok(ref("AgentCard"))},security=PUBLIC,errors=("RateLimited",))
 op("GET","/v1/capabilities","getCapabilities","Get capabilities and negotiate requirements","Discovery",

@@ -22,7 +22,7 @@ test("sign-in opens the page Accounts names and returns to the store's address",
   const target = new URL(response.headers().location);
   expect(target.origin + target.pathname).toBe("https://accounts.example.test/authorize");
   expect(target.searchParams.get("redirect_uri")).toBe(`${baseURL}/v1/auth/callback`);
-  expect(response.headers()["set-cookie"]).toMatch(/^apps_oauth_state_[^;]+; Path=\/auth; HttpOnly; SameSite=Lax/);
+  expect(response.headers()["set-cookie"]).toMatch(/^apps_oauth_state_[^;]+; Path=\/v1\/auth; HttpOnly; SameSite=Lax/);
 });
 
 test("installed programs reach the backend through this address, but never with the browser's sign-in", async ({ request }) => {
@@ -54,12 +54,12 @@ test("an app's pictures load through the store, from their address at the API", 
   // Its three screenshots. Briefcase's icon is one of the store's own files (public/icons).
   expect(pictures).toHaveLength(3);
   for (const picture of pictures) {
-  expect(picture).toMatch(/^\/api\/apps\/briefcase\/media\/[a-f0-9]{64}$/);
+    expect(picture).toMatch(/^\/api\/v1\/apps\/briefcase\/media\/[a-f0-9]{64}$/);
     const response = await request.get(picture);
     expect(response.status(), picture).toBe(200);
     expect(response.headers()["content-type"]).toBe("image/png");
   }
-  expect(page).not.toMatch(/["\s(]\/apps\//);
+  expect(page).not.toMatch(/["\s(]\/v1\/apps\//);
 });
 
 test("coming back from Silicon Accounts still reaches the API at the address Accounts knows", async ({ request }) => {

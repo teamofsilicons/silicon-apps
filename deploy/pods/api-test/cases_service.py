@@ -35,7 +35,7 @@ def public_pages():
         described = {f'{method.upper()} {path}' for path, methods in answer.json['paths'].items() for method in methods if method in ('get', 'post', 'put', 'patch', 'delete')}
         same(sorted(described ^ set(routes())), [], 'the difference between openapi.json and routes.rs')
     page('GET /openapi.json', openapi, 'describes exactly the routes of routes.rs')
-    page('GET /openapi.json', openapi, 'describes exactly the routes of routes.rs')
+    page('GET /v1/openapi.json', openapi, 'describes exactly the routes of routes.rs')
 
     def card(answer):
         same((answer.json['name'], answer.json['url']), ('Silicon Apps', BACKEND), 'the name and address in the card')

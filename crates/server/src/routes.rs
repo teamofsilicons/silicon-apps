@@ -1,6 +1,6 @@
 //! Every public HTTP route, as `(method, path template)`.
 //!
-//! This table is the router's contract. The `` dispatcher refuses any
+//! This table is the router's contract. The `/v1` dispatcher refuses any
 //! request whose method and path do not match an entry here before it reads
 //! credentials or contacts another service, and `openapi.json` must describe
 //! exactly these operations (a test compares them).
@@ -13,6 +13,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/.well-known/silicon-apps-keys.json"),
     ("GET", "/install.sh"),
     ("GET", "/install.ps1"),
+    ("GET", "/v1/openapi.json"),
     ("GET", "/v1/capabilities"),
     ("GET", "/v1/session"),
     ("GET", "/v1/me"),

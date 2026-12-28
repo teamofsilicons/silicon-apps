@@ -139,7 +139,7 @@ Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Emp
 
 Silicon Apps records no telemetry. The retired `APPS_TELEMETRY`, `APPS_TELEMETRY_ENABLED`, `APPS_TELEMETRY_KEY`, `APPS_TELEMETRY_TABLE_KEY`, `APPS_TELEMETRY_URL`, `SPACE_STATION_URL` and `SPACE_STATION_HOME` variables are ignored; the API names any that are set when it starts so they can be removed.
 
-The frontend’s preferred production configuration leaves `VITE_APPS_API_URL` unset and proxies API paths on each website to the same backend. `APPS_API_PROXY` changes the Vite development proxy target. A cross-origin `VITE_APPS_API_URL` additionally needs correctly configured credentialed proxy/CORS/cookie behavior; the deployment examples use same-origin requests.
+The frontend’s preferred production configuration leaves `VITE_APPS_API_URL` unset and proxies `/v1` on each website to the same backend. `APPS_API_PROXY` changes the Vite development proxy target. A cross-origin `VITE_APPS_API_URL` additionally needs correctly configured credentialed proxy/CORS/cookie behavior; the deployment examples use same-origin requests.
 
 ### Isolated development authentication
 

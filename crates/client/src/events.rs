@@ -41,8 +41,8 @@ pub enum Feed {
 impl Feed {
     pub(crate) fn path(&self, stream: bool) -> Vec<String> {
         let mut path = match self {
-            Feed::App(app) => vec!["apps".into(), app.clone(), "events".into()],
-            _ => vec!["events".into()],
+            Feed::App(app) => vec!["v1".into(), "apps".into(), app.clone(), "events".into()],
+            _ => vec!["v1".into(), "events".into()],
         };
         if stream {
             path.push("stream".into());

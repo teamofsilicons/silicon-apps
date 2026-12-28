@@ -161,6 +161,48 @@
         }
       }
     },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiV1",
+        "summary": "Get this OpenAPI document under /v1",
+        "description": "The same document as /openapi.json.",
+        "tags": [
+          "Discovery"
+        ],
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Apps-Version": {
+                "$ref": "#/components/headers/AppsVersion"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/.well-known/agent.json": {
       "get": {
         "operationId": "getAgentCard",

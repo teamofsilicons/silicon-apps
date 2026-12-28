@@ -66,7 +66,7 @@ export async function api<T>(
   }
   let response: Response;
   try {
-    response = await fetch(`${BASE}${path}`, {
+    response = await fetch(`${BASE}/v1${path}`, {
       method,
       headers,
       body,

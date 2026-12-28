@@ -4,9 +4,9 @@ pub mod config;
 mod database;
 pub mod discovery;
 pub mod error;
-pub mod health;
 pub mod events;
 pub mod friendliness;
+pub mod health;
 mod integrations;
 pub mod log;
 pub mod model;
@@ -342,6 +342,7 @@ pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/health", get(health::health))
         .route("/openapi.json", get(discovery::openapi))
+        .route("/v1/openapi.json", get(discovery::openapi))
         .route("/.well-known/agent.json", get(discovery::agent_card))
         .route("/.well-known/agent-card.json", get(discovery::agent_card))
         .route(signing::KEYS_PATH, get(discovery::signing_keys))
@@ -516,7 +517,7 @@ async fn dispatch(
 ) -> Result<Response> {
     let path = uri
         .path()
-        .strip_prefix("/")
+        .strip_prefix("/v1/")
         .ok_or_else(ApiError::missing)?;
     if path == "apps/apps" || path.starts_with("apps/apps/") {
         if method == Method::GET {

@@ -275,7 +275,7 @@ pub async fn agent_card(State(s): State<Shared>) -> Response {
             "signing_keys":format!("{base}{}",crate::signing::KEYS_PATH)
         },
         "interfaces":[
-            {"protocol":"REST","transport":"HTTP+JSON","url":format!("{base}"),"description":format!("{base}/openapi.json")}
+            {"protocol":"REST","transport":"HTTP+JSON","url":format!("{base}/v1"),"description":format!("{base}/openapi.json")}
         ]
     });
     (
@@ -349,7 +349,7 @@ pub async fn capabilities(s: &Shared, q: &BTreeMap<String, String>) -> Result<Va
     let mut document = json!({
         "service":"silicon-apps",
         "version":env!("CARGO_PKG_VERSION"),
-        "api":{"current":API_VERSION,"versions":API_VERSIONS,"header":"Apps-Version","base_path":"","negotiation":"Send Apps-Version with one or more versions in order of preference. The response names the version used. An unknown version returns 400 unsupported_api_version. Without the header you get the current version."},
+        "api":{"current":API_VERSION,"versions":API_VERSIONS,"header":"Apps-Version","base_path":"/v1","negotiation":"Send Apps-Version with one or more versions in order of preference. The response names the version used. An unknown version returns 400 unsupported_api_version. Without the header you get the current version."},
         "auth":{
             "methods":AUTH_METHODS,
             "issuer":issuer,

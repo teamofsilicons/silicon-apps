@@ -19,7 +19,7 @@ import unittest
 
 CADDY = os.environ.get('APPS_TEST_CADDY')
 CADDYFILE = Path(__file__).with_name('Caddyfile')
-SSE = re.compile(r'^/(apps/[^/]+/)?events/stream$')
+SSE = re.compile(r'^/v1/(apps/[^/]+/)?events/stream$')
 STRICT_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 HOST = 'backend.apps.teamofsilicons.com'
 PAGES_KEY = 'test-pages-key-0123456789abcdef0'
@@ -77,7 +77,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?', 1)[0]
-        api = path == '/' or path.startswith('/')
+        api = path == '/v1' or path.startswith('/v1/')
         if path == '/v1/broken':
             self.connection.close()  # Caddy answers 502 and writes an error entry with the request's headers.
             self.close_connection = True
@@ -171,7 +171,7 @@ class CaddyRoutingTests(unittest.TestCase):
         self.assertIsNone(response.getheader('Server'))
 
     def test_api_and_discovery_documents_reach_the_api_with_a_strict_policy(self):
-        for path, cache in [('/', 'private, no-store'), ('/v1/apps?q=notes', 'private, no-store'),
+        for path, cache in [('/v1', 'private, no-store'), ('/v1/apps?q=notes', 'private, no-store'),
                             ('/v1/events', 'private, no-store'), ('/v1/apps/ring/events', 'private, no-store'),
                             ('/health', 'no-store'), ('/openapi.json', 'public, max-age=300'),
                             ('/.well-known/agent.json', 'public, max-age=300'),
@@ -188,7 +188,7 @@ class CaddyRoutingTests(unittest.TestCase):
 
     def test_no_page_or_old_address_is_served_here(self):
         for path in ('/', '/apps/ring', '/llms.txt', '/developer', '/docs',
-                     '/_next/static/chunks/app.js', '/robots.txt', '/x'):
+                     '/_next/static/chunks/app.js', '/robots.txt', '/v1x'):
             with self.subTest(path=path):
                 response, _ = self.request(path)
                 self.assertEqual((response.status, response.getheader('X-Upstream')), (404, 'api'))

@@ -224,7 +224,7 @@ async fn every_documented_operation_is_served() {
 #[tokio::test]
 async fn openapi_and_agent_card_are_served_from_the_api() {
     let (_dir, _state, app) = fresh().await;
-    for path in ["/openapi.json", "/openapi.json"] {
+    for path in ["/openapi.json", "/v1/openapi.json"] {
         let r = send(&app, "GET", path, None, None, None, &[]).await;
         assert_eq!(r.status, 200);
         assert_eq!(r.headers["content-type"], "application/json");
@@ -618,7 +618,7 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
 async fn unknown_paths_and_methods_get_structured_errors() {
     let (_dir, _state, app) = fresh().await;
     for (method, path, status, code) in [
-        ("GET", "/v1/nope", 404, "not_found"),
+        ("GET", "/nope", 404, "not_found"),
         ("GET", "/v1/nope", 404, "not_found"),
         // Apps runs no MCP server.
         ("GET", "/mcp", 404, "not_found"),

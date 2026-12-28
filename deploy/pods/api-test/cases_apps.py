@@ -162,7 +162,7 @@ def publishing():
         call('POST', '/v1/apps/no-such-app/secret/rotate', {}, eva, expect=404, code='not_found')
 
     route = 'PUT /v1/apps/{app_id}/mcp'
-    endpoint = {'url': 'https://mcp.example.com/'}
+    endpoint = {'url': 'https://mcp.example.com/v1'}
     with case(route, NORMAL, 'connects an MCP server, and the resolver offers it'):
         same(call('PUT', '/v1/apps/eva-public/mcp', {'endpoint': endpoint}, eva).json['mcp']['endpoint']['url'], endpoint['url'], 'the endpoint')
         found = get('/v1/apps/eva-public/resolve?target=linux-x86_64&variant=mcp')
