@@ -5,6 +5,7 @@
 - `https://apps.teamofsilicons.com` is only the website. CLI versions up to 0.4.1 call the API there and now get an error
   that says to update: run the installer again. They no longer update themselves. Versions from 0.4.2 on call the backend.
 - Everybody has to sign in to the store website once more.
+- `/health` only says that the API is up. The version is in `/v1/capabilities`.
 
 ## CLI 0.4.3
 
