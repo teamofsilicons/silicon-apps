@@ -3,6 +3,8 @@
  * it only next to the secret both sides share (SILICON_APPS_PAGES_KEY, at least 32 random characters); on one computer
  * the loopback address is enough. The key goes to the backend and nowhere else.
  */
+/** The API sets it (HttpOnly) for this host and its own, so this server can draw pages for a signed-in visitor. */
+export const SESSION_COOKIE = "silicon_apps_session";
 export const PAGES_KEY_HEADER = "X-Apps-Pages-Key";
 export const VISITOR_HEADER = "X-Apps-Visitor";
 

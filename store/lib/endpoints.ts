@@ -1,6 +1,6 @@
 /**
- * Every teamofsilicons.com address the store calls or links to. `backend.<app>` is a service, called by this server;
- * `<app>` is a website, opened by people. Each is read from the environment when it is used, never baked into the
+ * Every teamofsilicons.com address the store calls or links to. `backend.<app>` is a service, called by this server
+ * and by its pages; `<app>` is a website, opened by people. Each is read from the environment when it is used, never baked into the
  * build:
  *
  *   SILICON_APPS_BACKEND_URL   the Silicon Apps backend   [https://backend.apps.teamofsilicons.com;
@@ -37,7 +37,7 @@ function address(name: string, fallback: string): string {
   return url.href.replace(/\/+$/, "");
 }
 
-/** Where this server calls the Apps API. */
+/** Where this server and its pages call the Apps API. */
 export const appsBackendUrl = () => address("SILICON_APPS_BACKEND_URL", process.env.NODE_ENV === "development" ? "http://127.0.0.1:4310" : APPS_BACKEND);
 export const appsUrl = () => new URL(address("SILICON_APPS_URL", APPS)).origin;
 export const accountsUrl = () => address("SILICON_ACCOUNTS_URL", ACCOUNTS);

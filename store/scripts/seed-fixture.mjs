@@ -8,7 +8,7 @@
  *
  * The script creates the database from migrations/0*.sql when it is not there, writes the catalog,
  * renders PNG banners and screenshots with Playwright's Chromium into the API's media store, and adds three browser
- * sessions for APPS_DEV_AUTH=1 fixture accounts (cookie apps_session=e2e-mira-session, e2e-nova-session or
+ * sessions for APPS_DEV_AUTH=1 fixture accounts (cookie silicon_apps_session=e2e-mira-session, e2e-nova-session or
  * e2e-ada-session). Releases carry withdrawn versions and an author signature, and the API signs every inspected
  * package with `apps-server migrate` after the move.
  */

@@ -20,6 +20,7 @@ import { JsonLd, organizationLd, websiteLd } from "@/lib/seo";
 import { getVisitor } from "@/lib/session";
 import { CANONICAL_ORIGIN, OG_IMAGE, SITE_DESCRIPTION, SITE_NAME } from "@/lib/site";
 import { BOOT_SCRIPT } from "@/lib/boot";
+import { appsBackendUrl } from "@/lib/endpoints";
 
 export const metadata: Metadata = {
   metadataBase: new URL(CANONICAL_ORIGIN),
@@ -64,7 +65,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         {/* The account site's dev tools (type lab, text edits, inspectors, density), in `next dev` only. */}
         {process.env.NODE_ENV === "development" ? <DevTools /> : null}
         {/* Live catalog changes for a signed-in visitor (Ting through the Apps API): the page refreshes in place. */}
-        {account ? <LiveEvents accountId={account.uuid} /> : null}
+        {account ? <LiveEvents accountId={account.uuid} backend={appsBackendUrl()} /> : null}
         <JsonLd nonce={nonce} graph={[organizationLd(), websiteLd()]} />
       </body>
     </html>
