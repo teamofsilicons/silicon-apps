@@ -82,7 +82,7 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
     let app = router(state.clone());
 
     // The development release was signed when it was created.
-    let releases = get(&app, "/apps/ring/releases", None).await.body;
+    let releases = get(&app, "/v1/apps/ring/releases", None).await.body;
     let release = &releases["items"][0];
     assert_eq!(release["id"], release_id.as_str());
     assert_eq!(release["signatures"][&package_id]["key_id"], "k1");
@@ -91,7 +91,7 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
     let (status, promoted) = call(
         &app,
         "POST",
-        &format!("/apps/ring/releases/{release_id}/promote"),
+        &format!("/v1/apps/ring/releases/{release_id}/promote"),
         Some("dev:alice:c:alice"),
         json!({"version":"1.0.0"}),
         Some("promote-ring-1"),
@@ -106,7 +106,7 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
     assert_eq!(key(&keys.body, "k1")["public_key"], pk1.as_str());
     assert_eq!(key(&keys.body, "k1")["status"], "active");
 
-    let resolved = get(&app, "/apps/ring/resolve?target=linux-x86_64", None)
+    let resolved = get(&app, "/v1/apps/ring/resolve?target=linux-x86_64", None)
         .await
         .body;
     assert_eq!(resolved["signature"]["key_id"], "k1");
@@ -149,7 +149,7 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
         &signing::endorsement_message("k2", &pk2),
         endorsement["signature"].as_str().unwrap()
     ));
-    let resolved = get(&app, "/apps/ring/resolve?target=linux-x86_64", None)
+    let resolved = get(&app, "/v1/apps/ring/resolve?target=linux-x86_64", None)
         .await
         .body;
     assert_eq!(resolved["signature"]["key_id"], "k2", "re-signed at start");
@@ -181,7 +181,7 @@ async fn releases_are_signed_and_keys_rotate_with_endorsements() {
         &signing::endorsement_message("k3", &pk3),
         by_k2["signature"].as_str().unwrap()
     ));
-    let resolved = get(&app, "/apps/ring/resolve?target=linux-x86_64", None)
+    let resolved = get(&app, "/v1/apps/ring/resolve?target=linux-x86_64", None)
         .await
         .body;
     assert!(verifies(&resolved, &pk3));
@@ -241,7 +241,7 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
             let (status, body) = call(
                 &app,
                 "POST",
-                &format!("/apps/ring/releases/{release}/promote"),
+                &format!("/v1/apps/ring/releases/{release}/promote"),
                 Some(alice),
                 json!({"version":version}),
                 Some(key),
@@ -293,11 +293,11 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
         .unwrap()
         .to_owned();
     let bad = promote(second_dev.clone(), "1.1.0", "promote-2").await;
-    let latest = get(&app, "/apps/ring/resolve?target=linux-x86_64", None).await;
+    let latest = get(&app, "/v1/apps/ring/resolve?target=linux-x86_64", None).await;
     assert_eq!(latest.body["release"]["version"], "1.1.0");
 
     // Only authors withdraw, and they say why.
-    let path = format!("/apps/ring/releases/{bad}/withdraw");
+    let path = format!("/v1/apps/ring/releases/{bad}/withdraw");
     let (status, _) = call(
         &app,
         "POST",
@@ -359,14 +359,14 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
     assert_eq!(again["error"]["code"], "release_withdrawn");
 
     // Installs fall back to the previous good release on the channel.
-    let latest = get(&app, "/apps/ring/resolve?target=linux-x86_64", None).await;
+    let latest = get(&app, "/v1/apps/ring/resolve?target=linux-x86_64", None).await;
     assert_eq!(latest.status, 200);
     assert_eq!(latest.body["release"]["version"], "1.0.0");
     assert_eq!(latest.body["withdrawn"][0]["version"], "1.1.0");
     assert_eq!(latest.body["withdrawn"][0]["release_id"], bad.as_str());
     let exact = get(
         &app,
-        "/apps/ring/resolve?target=linux-x86_64&version=1.1.0",
+        "/v1/apps/ring/resolve?target=linux-x86_64&version=1.1.0",
         None,
     )
     .await;
@@ -382,12 +382,12 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
     );
 
     // The app page shows it, the history keeps it, and streams carry it.
-    let page = get(&app, "/apps/ring", None).await.body;
+    let page = get(&app, "/v1/apps/ring", None).await.body;
     assert_eq!(page["latest_production"]["version"], "1.0.0");
     assert_eq!(page["withdrawn_releases"][0]["version"], "1.1.0");
     assert_eq!(page["withdrawn_releases"][0]["withdrawn_by"], "c:alice");
     assert_eq!(page["signed"], true);
-    let history = get(&app, "/apps/ring/history", Some(alice)).await.body;
+    let history = get(&app, "/v1/apps/ring/history", Some(alice)).await.body;
     let entry = history["items"]
         .as_array()
         .unwrap()
@@ -399,7 +399,7 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
     assert_eq!(entry["data"]["channel"], "production");
     let events = get(
         &app,
-        "/apps/ring/events?types=release.withdrawn",
+        "/v1/apps/ring/events?types=release.withdrawn",
         Some(alice),
     )
     .await
@@ -408,13 +408,13 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
 
     // A package still in a good release is served; once every release
     // holding it is withdrawn, only authors can download it.
-    let download = "/apps/ring/packages/ring-second/download";
+    let download = "/v1/apps/ring/packages/ring-second/download";
     let bob = "dev:bob:c:bob";
     assert_eq!(get(&app, download, Some(bob)).await.status, 200);
     let (status, _) = call(
         &app,
         "POST",
-        &format!("/apps/ring/releases/{second_dev}/withdraw"),
+        &format!("/v1/apps/ring/releases/{second_dev}/withdraw"),
         Some(alice),
         json!({"reason":"Same bug as 1.1.0."}),
         Some("withdraw-0.2.0"),
@@ -429,7 +429,7 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
     let (status, body) = call(
         &app,
         "POST",
-        &format!("/apps/ring/releases/{second_dev}/promote"),
+        &format!("/v1/apps/ring/releases/{second_dev}/promote"),
         Some(alice),
         json!({"version":"1.2.0"}),
         Some("promote-withdrawn"),
@@ -439,7 +439,7 @@ async fn withdrawn_releases_are_never_served_and_installs_fall_back() {
     assert_eq!(body["error"]["code"], "release_withdrawn");
     let dev = get(
         &app,
-        "/apps/ring/resolve?target=linux-x86_64&channel=development",
+        "/v1/apps/ring/resolve?target=linux-x86_64&channel=development",
         None,
     )
     .await;
@@ -513,7 +513,7 @@ async fn upload_target(
 ) -> Response {
     let mut request = Request::builder()
         .method("POST")
-        .uri(format!("/apps/demo-app/packages/{target}"))
+        .uri(format!("/v1/apps/demo-app/packages/{target}"))
         .header("Authorization", "Bearer dev:alice:c:alice")
         .header("Content-Type", "application/gzip")
         .header("Idempotency-Key", key);
@@ -566,7 +566,7 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     let (status, created) = call(
         &app,
         "POST",
-        "/keys",
+        "/v1/keys",
         Some(alice),
         json!({"public_key":public,"name":"build machine"}),
         Some("add-alice-key"),
@@ -579,7 +579,7 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     let (status, dup) = call(
         &app,
         "POST",
-        "/keys",
+        "/v1/keys",
         Some(alice),
         json!({"public_key":public}),
         Some("add-alice-key-again"),
@@ -590,7 +590,7 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     let (status, bad) = call(
         &app,
         "POST",
-        "/keys",
+        "/v1/keys",
         Some(alice),
         json!({"public_key":"not a key"}),
         Some("add-bad-key"),
@@ -598,19 +598,19 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     .await;
     assert_eq!(status, 400, "{bad}");
     assert_eq!(
-        get(&app, "/keys", Some(alice)).await.body["items"]
+        get(&app, "/v1/keys", Some(alice)).await.body["items"]
             .as_array()
             .unwrap()
             .len(),
         1
     );
     assert!(
-        get(&app, "/keys", Some(bob)).await.body["items"]
+        get(&app, "/v1/keys", Some(bob)).await.body["items"]
             .as_array()
             .unwrap()
             .is_empty()
     );
-    assert_eq!(get(&app, "/keys", None).await.status, 401);
+    assert_eq!(get(&app, "/v1/keys", None).await.status, 401);
 
     let script = "#!/bin/sh\necho configured\n";
     let bytes = scripted_package("demo-app", "linux-x86_64", script);
@@ -645,7 +645,7 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     let (status, bobs) = call(
         &app,
         "POST",
-        "/keys",
+        "/v1/keys",
         Some(bob),
         json!({"public_key":other.active_public_key()}),
         Some("add-bob-key"),
@@ -704,7 +704,7 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     let (status, release) = call(
         &app,
         "POST",
-        "/apps/demo-app/releases",
+        "/v1/apps/demo-app/releases",
         Some(alice),
         json!({"version":"0.2.0","package_ids":package_ids}),
         Some("signed-release"),
@@ -712,13 +712,13 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     .await;
     assert_eq!(status, 200, "{release}");
     assert_eq!(release["signed_by_author"], true);
-    let page = get(&app, "/apps/demo-app", None).await.body;
+    let page = get(&app, "/v1/apps/demo-app", None).await.body;
     assert_eq!(page["latest_development"]["version"], "0.2.0");
     assert_eq!(page["signed_by_author"], true);
     assert_eq!(page["signed_by"], json!(["c:alice"]));
     let resolved = get(
         &app,
-        "/apps/demo-app/resolve?target=linux-x86_64&channel=development",
+        "/v1/apps/demo-app/resolve?target=linux-x86_64&channel=development",
         None,
     )
     .await
@@ -739,7 +739,7 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     let (status, revoked) = send(
         &app,
         "DELETE",
-        &format!("/keys/{key_id}"),
+        &format!("/v1/keys/{key_id}"),
         Some(alice),
         Some(json!({"reason":"The build machine was replaced."})),
         Some("revoke-alice-key"),
@@ -756,7 +756,7 @@ async fn author_keys_sign_uploads_and_bad_signatures_are_refused_before_the_runn
     let (status, _) = send(
         &app,
         "DELETE",
-        &format!("/keys/{key_id}"),
+        &format!("/v1/keys/{key_id}"),
         Some(bob),
         None,
         Some("bob-revokes"),

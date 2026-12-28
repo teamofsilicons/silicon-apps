@@ -45,10 +45,10 @@ export async function mock(
     body: Record<string, unknown>;
     headers: Record<string, string>;
   }[] = [];
-  await page.route(/\/(?:session|apps|authors|auth|reports|platforms|keys|organizations|subscriptions|updates|invites|people)(?:\/|\?|$)/, async (route) => {
+  await page.route("**/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const path = url.pathname;
+    const path = url.pathname.replace("/v1", "");
     const method = request.method();
     let body = {};
     try {

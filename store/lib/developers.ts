@@ -1,6 +1,6 @@
 /**
  * What an app page's Developer section needs from the catalog (Anil, 2026-11-18): each author's published apps
- * (GET /authors/{uuid}), so the page can say how many apps each has and show more of their work. Read-only.
+ * (GET /v1/authors/{uuid}), so the page can say how many apps each has and show more of their work. Read-only.
  */
 import { apiOrNull } from "@/lib/api";
 import type { App, AuthorProfile } from "@/lib/types";
@@ -14,7 +14,7 @@ export type DeveloperWork = {
 
 export async function developerWork(app: App, limit = 6): Promise<DeveloperWork> {
   const profiles = await Promise.all(
-    app.authors.map(author => apiOrNull<AuthorProfile>(`/authors/${encodeURIComponent(author.uuid)}?limit=24`).catch(() => null)),
+    app.authors.map(author => apiOrNull<AuthorProfile>(`/v1/authors/${encodeURIComponent(author.uuid)}?limit=24`).catch(() => null)),
   );
   const totals: Record<string, number> = {};
   const seen = new Set([app.app_id]);

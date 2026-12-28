@@ -3,7 +3,7 @@
  * for Accounts and the store (2026-11-28). A native popover, so it opens without script. No head: the first row says
  * who is signed in.
  *
- * The store knows only its own session's account (the Apps API's /session), not every account signed in on this
+ * The store knows only its own session's account (the Apps API's /v1/session), not every account signed in on this
  * browser (that list is Silicon Accounts' own), so the switcher lists the current account alone, ticked. Add another
  * account opens Accounts' sign-in asking for a fresh sign-in (prompt=login), Your accounts opens Accounts' Your accounts
  * page, both in a new tab, and Sign Out is a form post to /sign-out that comes back to this page.

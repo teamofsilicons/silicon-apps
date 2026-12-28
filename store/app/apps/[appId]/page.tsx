@@ -38,7 +38,7 @@ type Props = { params: Promise<{ appId: string }>; searchParams?: Promise<Record
 
 async function load(appId: string): Promise<App | null> {
   if (!APP_ID_PATTERN.test(appId)) return null;
-  return apiOrNull<App>(`/apps/${encodeURIComponent(appId)}`);
+  return apiOrNull<App>(`/v1/apps/${encodeURIComponent(appId)}`);
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -62,7 +62,7 @@ export default async function AppPage({ params, searchParams }: Props) {
   const [history, work, reviews, account] = await Promise.all([
     releaseHistory(app),
     developerWork(app),
-    api<ReviewList>(`/apps/${encodeURIComponent(app.app_id)}/reviews`).catch((): ReviewList => ({ items: [], rating: null, count: 0 })),
+    api<ReviewList>(`/v1/apps/${encodeURIComponent(app.app_id)}/reviews`).catch((): ReviewList => ({ items: [], rating: null, count: 0 })),
     getAccount(),
   ]);
   return (

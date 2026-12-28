@@ -43,7 +43,7 @@ fn session_cookie(s: &Shared, id: &str, max_age: i64) -> String {
 const STATE_COOKIE: &str = "apps_oauth_state";
 fn state_cookie(s: &Shared, name: &str, value: &str, max_age: i64) -> String {
     format!(
-        "{name}={value}; Path=/auth; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
+        "{name}={value}; Path=/v1/auth; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
         if s.config.pages_url.starts_with("https:") {
             "; Secure"
         } else {
@@ -573,7 +573,7 @@ pub async fn handle_auth(
             .bind(&origin)
             .execute(&s.store.pool)
             .await?;
-        let params = AuthorizeParams::new(APP_ID, format!("{origin}/auth/callback"))
+        let params = AuthorizeParams::new(APP_ID, format!("{origin}/v1/auth/callback"))
             .state(&state)
             .pkce(&pkce)
             .scopes(["profile", "email"]);
@@ -631,7 +631,7 @@ pub async fn handle_auth(
             .exchange_code(
                 code,
                 &format!(
-                    "{}/auth/callback",
+                    "{}/v1/auth/callback",
                     if origin.is_empty() {
                         &s.config.pages_url
                     } else {

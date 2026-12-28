@@ -6,9 +6,12 @@ export default defineConfig({
     port: 4311,
     strictPort: true,
     proxy: {
-      "/": {
+      "/v1": {
         target: process.env.APPS_API_PROXY || "http://127.0.0.1:4310",
         changeOrigin: true,
+      },
+      "/health": {
+        target: process.env.APPS_API_PROXY || "http://127.0.0.1:4310",
       },
     },
   },

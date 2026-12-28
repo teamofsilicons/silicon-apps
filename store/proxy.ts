@@ -16,7 +16,7 @@
  * - The four things a page needs from the API in the browser itself come through here, because they use the sign-in
  *   cookie, which belongs to this address: app pictures and videos, live events, and the start and end of signing in.
  *   The backend is told which visitor each request is for (lib/visitor.ts).
- * - Installed programs know only this address and update themselves through it: /openapi.json and
+ * - Installed programs know only this address and update themselves through it: every other /v1 path, /openapi.json and
  *   the files under /.well-known (the signing keys) are passed on to the backend, and its answer comes back as it is.
  *   They sign in with a token, so the browser's cookie never goes along: no other site can act for a signed-in visitor.
  *   Every other /api path is a 404 that names the backend.
@@ -26,10 +26,10 @@ import { appsBackendUrl, appsUrl, developersUrl, OLD_DEVELOPERS_HOST } from "./l
 import { PAGES_KEY_HEADER, VISITOR_HEADER, visitorHeaders } from "./lib/visitor";
 
 const isDev = process.env.NODE_ENV === "development";
-/** What browsers read from the API through this site. /auth/callback is the return address Silicon Accounts knows. */
-const BROWSER_PATH = /^(?:\/api(\/(?:events\/stream|auth\/login|apps\/[^/]+\/media\/[^/]+))|(\/auth\/callback))$/;
+/** What browsers read from the API through this site. /v1/auth/callback is the return address Silicon Accounts knows. */
+const BROWSER_PATH = /^(?:\/api(\/v1\/(?:events\/stream|auth\/login|apps\/[^/]+\/media\/[^/]+))|(\/v1\/auth\/callback))$/;
 /** What installed programs call at this address. /.well-known/security.txt is this site's own page. */
-const PROGRAM_PATH = /^\/(?:openapi\.json$|\.well-known\/(?!security\.txt$))/;
+const PROGRAM_PATH = /^\/(?:v1(?:\/|$)|openapi\.json$|\.well-known\/(?!security\.txt$))/;
 
 function contentSecurityPolicy(nonce: string): string {
   return [
@@ -114,7 +114,7 @@ async function hidden(request: NextRequest): Promise<boolean> {
   if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) headers.Cookie = `apps_session=${session}`;
   Object.assign(headers, visitorHeaders(request.headers), { "X-Apps-Telemetry": "off" });
   try {
-    const path = app ? `/apps/${encodeURIComponent(id)}` : `/authors/${encodeURIComponent(id)}?limit=1`;
+    const path = app ? `/v1/apps/${encodeURIComponent(id)}` : `/v1/authors/${encodeURIComponent(id)}?limit=1`;
     const response = await fetch(`${appsBackendUrl()}${path}`, { headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(5_000) });
     await response.body?.cancel();
     return response.status === 404;
@@ -182,6 +182,7 @@ export const config = {
       ],
     },
     // Always, a browser's prefetch included.
+    "/v1/:path*",
     "/.well-known/:path*",
     "/openapi.json",
     "/api/:path*",

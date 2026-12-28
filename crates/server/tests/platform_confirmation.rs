@@ -19,7 +19,7 @@ async fn upload(
 ) -> (StatusCode, Value) {
     let mut req = Request::builder()
         .method("POST")
-        .uri(format!("/apps/test-app/packages/{target}"))
+        .uri(format!("/v1/apps/test-app/packages/{target}"))
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", "application/gzip")
         .header("Idempotency-Key", key);
@@ -43,7 +43,7 @@ async fn nonlinux_requires_explicit_author_confirmation_and_preserves_archive_ch
         call(
             &app,
             "POST",
-            "/apps",
+            "/v1/apps",
             Some(ALICE),
             json!({"app_id":"test-app","name":"Test"}),
             Some("create-test-app")
@@ -97,7 +97,7 @@ async fn nonlinux_requires_explicit_author_confirmation_and_preserves_archive_ch
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
-    let caps = send(&app, "GET", "/capabilities", None, None, None, &[])
+    let caps = send(&app, "GET", "/v1/capabilities", None, None, None, &[])
         .await
         .body;
     assert_eq!(
@@ -117,7 +117,7 @@ async fn confirmation_cannot_bypass_linux_runner_validation() {
     call(
         &app,
         "POST",
-        "/apps",
+        "/v1/apps",
         Some(ALICE),
         json!({"app_id":"test-app","name":"Test"}),
         Some("create-test-app"),

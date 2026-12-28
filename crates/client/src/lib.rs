@@ -166,7 +166,7 @@ impl Client {
             .await
     }
     pub async fn organization_publishers(&self) -> Result<Value> {
-        self.request("GET", &["organizations"], &[], None, None)
+        self.request("GET", &["v1", "organizations"], &[], None, None)
             .await
     }
     pub async fn organization_access(&self, app: &str) -> Result<Value> {
@@ -326,13 +326,13 @@ impl Client {
         })
     }
     pub async fn me(&self) -> Result<Value> {
-        self.request("GET", &["me"], &[], None, None).await
+        self.request("GET", &["v1", "me"], &[], None, None).await
     }
     /// Record this signed-in account's platform for the author-visible target population.
     pub async fn register_platform(&self, target: &str) -> Result<Value> {
         self.request(
             "POST",
-            &["platforms"],
+            &["v1", "platforms"],
             &[],
             Some(json!({"target":target})),
             None,
@@ -360,15 +360,15 @@ impl Client {
         if private {
             params.push(("visibility", "private".into()));
         }
-        self.request("GET", &["apps"], &params, None, None)
+        self.request("GET", &["v1", "apps"], &params, None, None)
             .await
     }
     pub async fn app(&self, id: &str) -> Result<Value> {
-        self.request("GET", &["apps", id], &[], None, None)
+        self.request("GET", &["v1", "apps", id], &[], None, None)
             .await
     }
     pub async fn available(&self, id: &str) -> Result<Value> {
-        self.request("GET", &["apps", "availability", id], &[], None, None)
+        self.request("GET", &["v1", "apps", "availability", id], &[], None, None)
             .await
     }
     pub async fn create(
@@ -397,11 +397,11 @@ impl Client {
         if let Some(tagline) = tagline {
             body["tagline"] = json!(tagline);
         }
-        self.request("POST", &["apps"], &[], Some(body), key)
+        self.request("POST", &["v1", "apps"], &[], Some(body), key)
             .await
     }
     pub async fn edit(&self, id: &str, changes: Value, key: Option<&str>) -> Result<Value> {
-        self.request("PATCH", &["apps", id], &[], Some(changes), key)
+        self.request("PATCH", &["v1", "apps", id], &[], Some(changes), key)
             .await
     }
     pub async fn action(
@@ -412,7 +412,7 @@ impl Client {
         body: Option<Value>,
         key: Option<&str>,
     ) -> Result<Value> {
-        let mut p = vec!["apps", app];
+        let mut p = vec!["v1", "apps", app];
         p.extend_from_slice(rest);
         self.request(method, &p, &[], body, key).await
     }
@@ -423,7 +423,7 @@ impl Client {
         let answer = self
             .request(
                 "POST",
-                &["updates"],
+                &["v1", "updates"],
                 &[],
                 Some(json!({"items":items})),
                 None,
@@ -466,7 +466,7 @@ impl Client {
         let value = self
             .request(
                 "GET",
-                &["apps", &spec.app_id, "resolve"],
+                &["v1", "apps", &spec.app_id, "resolve"],
                 &query,
                 None,
                 None,
@@ -524,7 +524,7 @@ impl Client {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let mut request = self
             .http
-            .post(self.url(&["apps", app, "packages", target])?)
+            .post(self.url(&["v1", "apps", app, "packages", target])?)
             .header("Content-Type", "application/gzip")
             .header(TELEMETRY_HEADER.0, TELEMETRY_HEADER.1)
             .header("Idempotency-Key", &operation_key);
@@ -628,7 +628,7 @@ impl Client {
     }
     /// Your registered author keys.
     pub async fn author_keys(&self) -> Result<Value> {
-        self.request("GET", &["keys"], &[], None, None).await
+        self.request("GET", &["v1", "keys"], &[], None, None).await
     }
     /// Register an author public key (base64 Ed25519).
     pub async fn add_author_key(
@@ -641,7 +641,7 @@ impl Client {
         if let Some(name) = name {
             body["name"] = json!(name);
         }
-        self.request("POST", &["keys"], &[], Some(body), key)
+        self.request("POST", &["v1", "keys"], &[], Some(body), key)
             .await
     }
     /// Revoke an author key so nothing new can be signed with it.
@@ -654,7 +654,7 @@ impl Client {
         let body = reason
             .map(|r| json!({"reason":r}))
             .unwrap_or_else(|| json!({}));
-        self.request("DELETE", &["keys", key_id], &[], Some(body), key)
+        self.request("DELETE", &["v1", "keys", key_id], &[], Some(body), key)
             .await
     }
     /// What this server supports, answering `require` queries such as
@@ -665,7 +665,7 @@ impl Client {
         } else {
             vec![("require", require.join(","))]
         };
-        self.request("GET", &["capabilities"], &query, None, None)
+        self.request("GET", &["v1", "capabilities"], &query, None, None)
             .await
     }
     /// One page of a feed as JSON, after the event seq `after`.
@@ -752,11 +752,11 @@ impl Client {
         let query = status
             .map(|s| vec![("status", s.to_owned())])
             .unwrap_or_default();
-        self.request("GET", &["subscriptions"], &query, None, None)
+        self.request("GET", &["v1", "subscriptions"], &query, None, None)
             .await
     }
     pub async fn subscription(&self, id: &str) -> Result<Value> {
-        self.request("GET", &["subscriptions", id], &[], None, None)
+        self.request("GET", &["v1", "subscriptions", id], &[], None, None)
             .await
     }
     /// Subscribe. A webhook subscription's `secret` is in the result once.
@@ -767,7 +767,7 @@ impl Client {
     ) -> Result<Value> {
         self.request(
             "POST",
-            &["subscriptions"],
+            &["v1", "subscriptions"],
             &[],
             Some(subscription.body()),
             key,
@@ -783,7 +783,7 @@ impl Client {
     ) -> Result<Value> {
         self.request(
             "PATCH",
-            &["subscriptions", id],
+            &["v1", "subscriptions", id],
             &[],
             Some(changes),
             key,
@@ -799,7 +799,7 @@ impl Client {
             .await
     }
     pub async fn cancel_subscription(&self, id: &str, key: Option<&str>) -> Result<Value> {
-        self.request("DELETE", &["subscriptions", id], &[], None, key)
+        self.request("DELETE", &["v1", "subscriptions", id], &[], None, key)
             .await
     }
     pub async fn subscription_deliveries(&self, id: &str, status: Option<&str>) -> Result<Value> {
@@ -808,7 +808,7 @@ impl Client {
             .unwrap_or_default();
         self.request(
             "GET",
-            &["subscriptions", id, "deliveries"],
+            &["v1", "subscriptions", id, "deliveries"],
             &query,
             None,
             None,
@@ -818,7 +818,7 @@ impl Client {
     pub async fn rotate_subscription_secret(&self, id: &str, key: Option<&str>) -> Result<Value> {
         self.request(
             "POST",
-            &["subscriptions", id, "secret", "rotate"],
+            &["v1", "subscriptions", id, "secret", "rotate"],
             &[],
             None,
             key,
@@ -827,7 +827,7 @@ impl Client {
     }
     /// Queue a signed `ping` delivery to a webhook subscription.
     pub async fn ping_subscription(&self, id: &str, key: Option<&str>) -> Result<Value> {
-        self.request("POST", &["subscriptions", id, "ping"], &[], None, key)
+        self.request("POST", &["v1", "subscriptions", id, "ping"], &[], None, key)
             .await
     }
     pub async fn report(
@@ -838,7 +838,7 @@ impl Client {
     ) -> Result<Value> {
         self.request(
             "POST",
-            &["reports"],
+            &["v1", "reports"],
             &[],
             Some(json!({"message":message,"pr":pr})),
             key,

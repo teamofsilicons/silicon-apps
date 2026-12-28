@@ -71,13 +71,13 @@ async fn accounts(key: SigningKey) -> (String, Arc<Mutex<Vec<HashMap<String, Str
             }),
         )
         .route(
-            "/userinfo",
+            "/v1/userinfo",
             get(|| async {
                 Json(json!({"uuid":"alice","kind":"carbon","id":"c:alice","display_name":"Alice"}))
             }),
         )
         .route(
-            "/oauth/token",
+            "/v1/oauth/token",
             post(
                 move |headers: HeaderMap, Form(form): Form<HashMap<String, String>>| {
                     let (seen, key) = (seen.clone(), key.clone());
@@ -127,7 +127,7 @@ async fn session(app: &Router, cookie: &str) -> Response {
     send(
         app,
         "GET",
-        "/session",
+        "/v1/session",
         None,
         None,
         None,
@@ -142,14 +142,14 @@ async fn a_sign_in_started_on_one_copy_is_finished_on_the_other() {
     let (address, _) = accounts(SigningKey::from_bytes(&[7; 32])).await;
     let (a, b) = with_accounts(dir.path(), &address).await;
     let (a, b) = (router(a), router(b));
-    let started = read(&a, "/auth/login?return_to=%2Fapps", None).await;
+    let started = read(&a, "/v1/auth/login?return_to=%2Fapps", None).await;
     assert_eq!(started.status, 303, "{}", started.body);
     let set = started.headers["Set-Cookie"].to_str().unwrap();
     let cookie = set.split(';').next().unwrap();
     let state = cookie
         .trim_start_matches("apps_oauth_state_")
         .trim_end_matches("=1");
-    let back = format!("/auth/callback?state={state}&code=from-accounts");
+    let back = format!("/v1/auth/callback?state={state}&code=from-accounts");
     let finished = send(&b, "GET", &back, None, None, None, &[("Cookie", cookie)]).await;
     assert_eq!(finished.status, 303, "{}", finished.body);
     assert_eq!(finished.headers["Location"], "/apps");
@@ -219,7 +219,7 @@ async fn parallel_changes_on_both_copies_lose_nothing() {
     let apps = [router(first.clone()), router(second.clone())];
     // Fill the cache of both, so a change has to replace it.
     for app in &apps {
-        assert_eq!(read(app, "/apps", None).await.body["total"], 0);
+        assert_eq!(read(app, "/v1/apps", None).await.body["total"], 0);
     }
     let create = |n: usize, id: String, key: String| {
         let app = apps[n % 2].clone();
@@ -228,7 +228,7 @@ async fn parallel_changes_on_both_copies_lose_nothing() {
             send(
                 &app,
                 "POST",
-                "/apps",
+                "/v1/apps",
                 Some(ALICE),
                 Some(body),
                 Some(&key),
@@ -269,7 +269,7 @@ async fn parallel_changes_on_both_copies_lose_nothing() {
         let r = send(
             &apps[n % 2],
             "PATCH",
-            "/apps/only-one",
+            "/v1/apps/only-one",
             Some(ALICE),
             Some(json!({"name":name})),
             Some(&format!("rename-{n:03}")),
@@ -277,7 +277,7 @@ async fn parallel_changes_on_both_copies_lose_nothing() {
         )
         .await;
         assert_eq!(r.status, 200, "{}", r.body);
-        let seen = read(&apps[(n + 1) % 2], "/apps/only-one", Some(ALICE)).await;
+        let seen = read(&apps[(n + 1) % 2], "/v1/apps/only-one", Some(ALICE)).await;
         assert_eq!(seen.body["name"], name);
     }
 }
@@ -288,13 +288,13 @@ async fn a_live_stream_receives_what_happens_on_the_other_copy() {
     let (first, second) = copies(dir.path(), |_| {}).await;
     let (_, release) = seed_app(&first, "alice", "live-app", &[], "linux-x86_64", true).await;
     let (base, _task) = serve(first).await;
-    let path = "/apps/live-app/events/stream?types=release.promoted";
+    let path = "/v1/apps/live-app/events/stream?types=release.promoted";
     let mut stream = Sse::open(&base, path, ALICE, None).await;
     assert!(stream.next(Duration::from_millis(500)).await.is_none());
     let promoted = send(
         &router(second),
         "POST",
-        &format!("/apps/live-app/releases/{release}/promote"),
+        &format!("/v1/apps/live-app/releases/{release}/promote"),
         Some(ALICE),
         Some(json!({"version":"1.0.0"})),
         Some("promote-live-app"),
@@ -344,7 +344,7 @@ async fn a_reader_never_skips_events_that_are_written_in_parallel() {
                 "SELECT COUNT(*) FROM events WHERE id LIKE 'parallel-%'",
             )
             .await;
-            let path = format!("/apps/log-app/events?after={after}&limit=7");
+            let path = format!("/v1/apps/log-app/events?after={after}&limit=7");
             let page = read(&app, &path, Some(ALICE)).await.body;
             for event in page["items"].as_array().unwrap() {
                 seen.push(event["seq"].as_i64().unwrap());
@@ -395,7 +395,7 @@ async fn webhooks_and_mails_are_sent_once_by_one_of_the_copies() {
     let subscribed = send(
         &router(second.clone()),
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(ALICE),
         Some(body),
         Some("subscribe-to-notes"),
@@ -464,16 +464,16 @@ async fn both_copies_count_the_same_limits() {
     .await;
     let apps = [router(first.clone()), router(second.clone())];
     for n in 0..6 {
-        let r = read(&apps[n % 2], "/apps", Some(BOB)).await;
+        let r = read(&apps[n % 2], "/v1/apps", Some(BOB)).await;
         assert_eq!(r.status, 200, "{n} {}", r.body);
     }
     for app in &apps {
-        let r = read(app, "/apps", Some(BOB)).await;
+        let r = read(app, "/v1/apps", Some(BOB)).await;
         assert_eq!(r.status, 429, "{}", r.body);
         assert_eq!(r.body["error"]["code"], "rate_limited");
     }
     // Somebody else is not affected, and nobody is saved by name.
-    assert_eq!(read(&apps[0], "/apps", Some(CAROL)).await.status, 200);
+    assert_eq!(read(&apps[0], "/v1/apps", Some(CAROL)).await.status, 200);
     let clients: Vec<String> = sqlx::query_scalar("SELECT client FROM rate_limits")
         .fetch_all(&first.store.pool)
         .await
@@ -487,7 +487,7 @@ async fn both_copies_count_the_same_limits() {
 
     seed_app(&first, "alice", "live-app", &[], "linux-x86_64", true).await;
     let ((a, _), (b, _)) = (serve(first.clone()).await, serve(second).await);
-    let path = "/apps/live-app/events/stream";
+    let path = "/v1/apps/live-app/events/stream";
     let open = Sse::open(&a, path, ALICE, None).await;
     let refused = reqwest::Client::new()
         .get(format!("{b}{path}"))
@@ -514,7 +514,7 @@ async fn a_package_signed_before_is_served_unchanged_by_another_copy() {
     let cfg = config(dir.path());
     let first = open_state(cfg.clone()).await;
     seed_app(&first, "alice", "ring", &[], "linux-x86_64", true).await;
-    let resolve = "/apps/ring/resolve?target=linux-x86_64&channel=development";
+    let resolve = "/v1/apps/ring/resolve?target=linux-x86_64&channel=development";
     let before = read(&router(first.clone()), resolve, None).await.body;
     let saved = document(&first.store).await;
     drop(first);
@@ -527,7 +527,7 @@ async fn a_package_signed_before_is_served_unchanged_by_another_copy() {
     let package = &second.store.app("ring").await.unwrap().packages[0];
     let (base, _task) = serve(second.clone()).await;
     let download = reqwest::get(format!(
-        "{base}/apps/ring/packages/{}/download",
+        "{base}/v1/apps/ring/packages/{}/download",
         package.id
     ))
     .await
@@ -588,7 +588,7 @@ async fn a_copy_that_stops_says_so_first_and_ends_its_streams() {
     };
     assert_eq!(status("/readyz").await, 200);
     assert_eq!(status("/healthz").await, 200);
-    let mut stream = Sse::open(&base, "/apps/live-app/events/stream", ALICE, None).await;
+    let mut stream = Sse::open(&base, "/v1/apps/live-app/events/stream", ALICE, None).await;
     assert!(stream.next(Duration::from_millis(300)).await.is_none());
 
     let began = std::time::Instant::now();
@@ -597,7 +597,7 @@ async fn a_copy_that_stops_says_so_first_and_ends_its_streams() {
     // No new requests should come, but those that still do are answered.
     assert_eq!(status("/readyz").await, 503);
     assert_eq!(status("/healthz").await, 200);
-    assert_eq!(status("/apps").await, 200);
+    assert_eq!(status("/v1/apps").await, 200);
     // The stream ends, so its client connects again, to another copy.
     assert!(stream.next(Duration::from_secs(10)).await.is_none());
     server.await.unwrap().unwrap();

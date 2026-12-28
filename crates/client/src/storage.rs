@@ -77,7 +77,7 @@ impl Client {
         if let Some(tagline) = tagline {
             body["tagline"] = json!(tagline);
         }
-        self.request("POST", &["apps"], &[], Some(body), key)
+        self.request("POST", &["v1", "apps"], &[], Some(body), key)
             .await
     }
 
@@ -165,7 +165,7 @@ impl Client {
         body: Option<Value>,
         key: Option<&str>,
     ) -> Result<StorageRecord> {
-        let mut path = vec!["apps", app, "storage", "users", user];
+        let mut path = vec!["v1", "apps", app, "storage", "users", user];
         if reset {
             path.push("reset");
         }

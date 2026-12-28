@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
   const back = localPath(form?.get("return_to"), "/");
   const session = request.cookies.get("apps_session")?.value;
   if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) {
-    await fetch(`${appsBackendUrl()}/auth/logout`, {
+    await fetch(`${appsBackendUrl()}/v1/auth/logout`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: `apps_session=${session}`, Origin: appsUrl(), ...visitorHeaders(request.headers) },
       body: "{}",

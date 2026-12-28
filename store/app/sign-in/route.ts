@@ -17,6 +17,6 @@ export function GET(request: NextRequest) {
       target = "/";
     }
   }
-  if (!target || target.startsWith("/sign-in") || /^\/api\//.test(target)) target = "/";
-  return new Response(null, { status: 303, headers: { Location: `/api/auth/login?return_to=${encodeURIComponent(target)}`, "Cache-Control": "no-store" } });
+  if (!target || target.startsWith("/sign-in") || /^\/(v1|api)\//.test(target)) target = "/";
+  return new Response(null, { status: 303, headers: { Location: `/api/v1/auth/login?return_to=${encodeURIComponent(target)}`, "Cache-Control": "no-store" } });
 }

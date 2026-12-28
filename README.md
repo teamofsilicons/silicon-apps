@@ -20,7 +20,7 @@ cp deploy/local.env.example .env
 bash scripts/dev.sh
 ```
 
-Open [the store](http://127.0.0.1:4311/store). The API listens at `127.0.0.1:4310`; Vite proxies `` to it. Creation and management links open [the shared developer portal](https://developers.teamofsilicons.com); use `VITE_DEVELOPERS_URL` to select a local instance of the Accounts developer project. With a runner token configured, the helper also starts the isolated runner at `127.0.0.1:4312`. Service logs are under `.dev/logs/`.
+Open [the store](http://127.0.0.1:4311/store). The API listens at `127.0.0.1:4310`; Vite proxies `/v1` to it. Creation and management links open [the shared developer portal](https://developers.teamofsilicons.com); use `VITE_DEVELOPERS_URL` to select a local instance of the Accounts developer project. With a runner token configured, the helper also starts the isolated runner at `127.0.0.1:4312`. Service logs are under `.dev/logs/`.
 
 Without configured Accounts or runners, public browsing still works, but there are initially no published apps. Sign-in, global app creation, and package validation report their missing dependencies. The frontend does not insert demo listings. For a CLI-only isolated fixture environment, see [development authentication](docs/operations.md#isolated-development-authentication).
 
