@@ -39,7 +39,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let first = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         Some(create.clone()),
         Some("subscribe-briefcase"),
@@ -60,13 +60,13 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     );
     assert_eq!(
         sub["stream_url"],
-        format!("/events/stream?subscription={id}")
+        format!("/v1/events/stream?subscription={id}")
     );
     // Same key and body: the same result, not a second subscription.
     let replay = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         Some(create.clone()),
         Some("subscribe-briefcase"),
@@ -79,7 +79,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let conflict = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         Some(json!({"delivery":{"mode":"stream"}})),
         Some("subscribe-briefcase"),
@@ -91,7 +91,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let feed = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         Some(json!({"delivery":{"mode":"stream"}})),
         Some("subscribe-feed"),
@@ -106,7 +106,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let defaults = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(CAROL),
         Some(json!({"app_id":"briefcase","delivery":{"mode":"stream"}})),
         Some("carol-defaults"),
@@ -169,7 +169,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
         let r = send(
             &app,
             "POST",
-            "/subscriptions",
+            "/v1/subscriptions",
             Some(BOB),
             Some(body.clone()),
             Some(&format!("bad-{}", rand_key())),
@@ -182,7 +182,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let r = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         None,
         Some(create.clone()),
         Some("anonymous-key"),
@@ -193,7 +193,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let r = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         Some(create.clone()),
         None,
@@ -206,7 +206,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let r = send(
         &app,
         "GET",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(ALICE),
         None,
         None,
@@ -218,7 +218,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let r = send(
         &app,
         "GET",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(BOB),
         None,
         None,
@@ -266,7 +266,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let switched = send(
         &app,
         "PATCH",
-        &format!("/subscriptions/{feed_id}"),
+        &format!("/v1/subscriptions/{feed_id}"),
         Some(BOB),
         Some(json!({"delivery":{"mode":"webhook","url":"http://127.0.0.1:9/feed"}})),
         Some("feed-to-webhook"),
@@ -282,7 +282,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let rotated = send(
         &app,
         "POST",
-        &format!("/subscriptions/{feed_id}/secret/rotate"),
+        &format!("/v1/subscriptions/{feed_id}/secret/rotate"),
         Some(BOB),
         None,
         Some("rotate-feed"),
@@ -291,12 +291,12 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     .await;
     assert_ne!(rotated.body["secret"], switched.body["secret"]);
 
-    let listed = send(&app, "GET", "/subscriptions", Some(BOB), None, None, &[]).await;
+    let listed = send(&app, "GET", "/v1/subscriptions", Some(BOB), None, None, &[]).await;
     assert_eq!(listed.body["items"].as_array().unwrap().len(), 2);
     let cancelled = send(
         &app,
         "DELETE",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(BOB),
         None,
         Some("cancel-briefcase"),
@@ -309,7 +309,7 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     let again = send(
         &app,
         "DELETE",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(BOB),
         None,
         Some("cancel-again"),
@@ -317,12 +317,12 @@ async fn subscriptions_are_created_once_paused_resumed_and_cancelled() {
     )
     .await;
     assert_eq!(again.body["subscription"]["status"], "cancelled");
-    let listed = send(&app, "GET", "/subscriptions", Some(BOB), None, None, &[]).await;
+    let listed = send(&app, "GET", "/v1/subscriptions", Some(BOB), None, None, &[]).await;
     assert_eq!(listed.body["items"].as_array().unwrap().len(), 1);
     let all = send(
         &app,
         "GET",
-        "/subscriptions?status=all",
+        "/v1/subscriptions?status=all",
         Some(BOB),
         None,
         None,
@@ -339,7 +339,7 @@ async fn patch(app: &axum::Router, id: &str, body: Value, key: &str) -> Response
     send(
         app,
         "PATCH",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(BOB),
         Some(body),
         Some(key),
@@ -395,7 +395,7 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
     let created = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         Some(json!({"app_id":"briefcase","delivery":{"mode":"webhook","url":url}})),
         Some("before-cutover-sub"),
@@ -408,7 +408,7 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
     let ping = send(
         &app,
         "POST",
-        &format!("/subscriptions/{id}/ping"),
+        &format!("/v1/subscriptions/{id}/ping"),
         Some(BOB),
         Some(json!({})),
         Some("before-cutover-ping"),
@@ -429,7 +429,7 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
     let feed = send(
         &app,
         "GET",
-        "/apps/briefcase/events?after=0",
+        "/v1/apps/briefcase/events?after=0",
         Some(&fresh_alice),
         None,
         None,
@@ -476,7 +476,7 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
     let fresh_ping = send(
         &app,
         "POST",
-        &format!("/subscriptions/{id}/ping"),
+        &format!("/v1/subscriptions/{id}/ping"),
         Some(&fresh_bob),
         Some(json!({})),
         Some("after-cutover-ping"),
@@ -517,7 +517,7 @@ async fn uuid_cutover_keeps_event_bytes_but_fences_webhook_and_feed_replay() {
     let (base, server_task) = serve(state.clone()).await;
     let mut stream = Sse::open(
         &base,
-        "/apps/briefcase/events/stream",
+        "/v1/apps/briefcase/events/stream",
         &fresh_alice,
         Some("0"),
     )
@@ -537,7 +537,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
         seed_app(&state, "alice", "briefcase", &[], "linux-x86_64", true).await;
     let (url, hook, task) = receiver().await;
     silicon_apps_server::start_background(state.clone());
-    let created = send(&app, "POST", "/subscriptions", Some(BOB), Some(json!({"app_id":"briefcase","types":["release.*"],"channels":["production"],"delivery":{"mode":"webhook","url":url}})), Some("bob-briefcase-hook"), &[]).await;
+    let created = send(&app, "POST", "/v1/subscriptions", Some(BOB), Some(json!({"app_id":"briefcase","types":["release.*"],"channels":["production"],"delivery":{"mode":"webhook","url":url}})), Some("bob-briefcase-hook"), &[]).await;
     assert_eq!(created.status, 201, "{}", created.body);
     let secret = created.body["secret"].as_str().unwrap().to_owned();
     let id = created.body["subscription"]["id"]
@@ -559,7 +559,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     let (status, promoted) = call(
         &app,
         "POST",
-        &format!("/apps/briefcase/releases/{release}/promote"),
+        &format!("/v1/apps/briefcase/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.0"}),
         Some("promote-briefcase"),
@@ -574,7 +574,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
         send(
             &app,
             "GET",
-            &format!("/subscriptions/{id}/deliveries"),
+            &format!("/v1/subscriptions/{id}/deliveries"),
             Some(BOB),
             None,
             None,
@@ -662,7 +662,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     send(
         &app,
         "PATCH",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(BOB),
         Some(json!({"status":"paused"})),
         Some("pause-hook"),
@@ -672,7 +672,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     call(
         &app,
         "POST",
-        &format!("/apps/briefcase/releases/{release}/promote"),
+        &format!("/v1/apps/briefcase/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.1"}),
         Some("promote-paused"),
@@ -683,7 +683,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     send(
         &app,
         "PATCH",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(BOB),
         Some(json!({"status":"active"})),
         Some("resume-hook"),
@@ -699,7 +699,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     let ping = send(
         &app,
         "POST",
-        &format!("/subscriptions/{id}/ping"),
+        &format!("/v1/subscriptions/{id}/ping"),
         Some(BOB),
         None,
         Some("ping-hook"),
@@ -718,7 +718,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
         send(
             &app,
             "GET",
-            "/events?after=0",
+            "/v1/events?after=0",
             Some(BOB),
             None,
             None,
@@ -737,7 +737,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     call(
         &app,
         "POST",
-        &format!("/apps/briefcase/releases/{release}/promote"),
+        &format!("/v1/apps/briefcase/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.2"}),
         Some("promote-expire"),
@@ -757,7 +757,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     let failed_list = send(
         &app,
         "GET",
-        &format!("/subscriptions/{id}/deliveries?status=failed"),
+        &format!("/v1/subscriptions/{id}/deliveries?status=failed"),
         Some(BOB),
         None,
         None,
@@ -774,7 +774,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     send(
         &app,
         "DELETE",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(BOB),
         None,
         Some("cancel-hook"),
@@ -785,7 +785,7 @@ async fn webhook_deliveries_are_signed_retried_held_while_paused_and_expire() {
     call(
         &app,
         "POST",
-        &format!("/apps/briefcase/releases/{release}/promote"),
+        &format!("/v1/apps/briefcase/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.3"}),
         Some("promote-cancelled"),
@@ -826,7 +826,7 @@ async fn only_the_beginning_of_a_receivers_answer_is_read() {
     let (status, created) = call(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         subscription,
         Some("bob-endless"),
@@ -836,7 +836,7 @@ async fn only_the_beginning_of_a_receivers_answer_is_read() {
     let (status, _) = call(
         &app,
         "POST",
-        &format!("/apps/briefcase/releases/{release}/promote"),
+        &format!("/v1/apps/briefcase/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.0"}),
         Some("promote-endless"),
@@ -844,7 +844,7 @@ async fn only_the_beginning_of_a_receivers_answer_is_read() {
     .await;
     assert_eq!(status, 200);
     let path = format!(
-        "/subscriptions/{}/deliveries",
+        "/v1/subscriptions/{}/deliveries",
         created["subscription"]["id"].as_str().unwrap()
     );
     // Well before the 10 seconds after which a delivery is given up.
@@ -877,7 +877,7 @@ async fn losing_access_stops_deliveries() {
     let created = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(BOB),
         Some(json!({"app_id":"secretive","delivery":{"mode":"webhook","url":url}})),
         Some("bob-secretive"),
@@ -901,7 +901,7 @@ async fn losing_access_stops_deliveries() {
     call(
         &app,
         "POST",
-        &format!("/apps/secretive/releases/{release}/promote"),
+        &format!("/v1/apps/secretive/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.0"}),
         Some("promote-secret"),
@@ -919,7 +919,7 @@ async fn stream_subscriptions_remember_where_they_stopped() {
     let created = send(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(ALICE),
         Some(json!({"app_id":"notes","types":["release.promoted"],"delivery":{"mode":"stream"}})),
         Some("alice-notes-stream"),
@@ -931,12 +931,12 @@ async fn stream_subscriptions_remember_where_they_stopped() {
         .unwrap()
         .to_owned();
     let (base, task) = serve(state.clone()).await;
-    let path = format!("/events/stream?subscription={id}");
+    let path = format!("/v1/events/stream?subscription={id}");
     let mut stream = Sse::open(&base, &path, ALICE, None).await;
     call(
         &app,
         "POST",
-        &format!("/apps/notes/releases/{release}/promote"),
+        &format!("/v1/apps/notes/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.0"}),
         Some("notes-promote-1"),
@@ -950,7 +950,7 @@ async fn stream_subscriptions_remember_where_they_stopped() {
     call(
         &app,
         "POST",
-        &format!("/apps/notes/releases/{release}/promote"),
+        &format!("/v1/apps/notes/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.1"}),
         Some("notes-promote-2"),
@@ -977,7 +977,7 @@ async fn stream_subscriptions_remember_where_they_stopped() {
     let sub = send(
         &app,
         "GET",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(ALICE),
         None,
         None,
@@ -989,7 +989,7 @@ async fn stream_subscriptions_remember_where_they_stopped() {
     let page = send(
         &app,
         "GET",
-        &format!("/events?subscription={id}&after=0"),
+        &format!("/v1/events?subscription={id}&after=0"),
         Some(ALICE),
         None,
         None,
@@ -1003,7 +1003,7 @@ async fn stream_subscriptions_remember_where_they_stopped() {
     send(
         &app,
         "PATCH",
-        &format!("/subscriptions/{id}"),
+        &format!("/v1/subscriptions/{id}"),
         Some(ALICE),
         Some(json!({"status":"paused"})),
         Some("pause-notes"),

@@ -4,7 +4,7 @@
     "title": "Silicon Apps API",
     "version": "2026-10-09",
     "summary": "Create, publish, find, install and follow command-line apps for Carbons and Silicons.",
-    "description": "Silicon Apps is the app store and developer platform for Carbons and Silicons.\n\nPublic catalog reads need no token. Runtime user storage uses scoped Accounts proofs as documented on its operations. Authoring and other account operations take `Authorization: Bearer <Silicon Accounts access token for the silicon-apps audience>`; a Silicon gets one without a browser by exchanging a single-use token at `POST /auth/exchange`.\n\nEvery POST, PUT, PATCH and DELETE outside `/auth` and `/updates` needs an `Idempotency-Key`. Retry with the same key and body after an unknown outcome; the response then carries `Idempotent-Replayed: true`.\n\nChoose an API version with the `Apps-Version` request header (current: `2026-10-09`). Each response names the version it used. Unknown versions return 400 `unsupported_api_version`.\n\nEach client gets 600 reads and 120 writes per minute by default and 10 open event streams. Responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a 429 carries `Retry-After`.\n\nErrors are always `{\"error\":{\"code\",\"message\",\"hint\",\"details\"}}`.\n\nEvery package Apps serves is signed with Ed25519. `resolve` returns the signature and the signed manifest; the public keys are at `/.well-known/silicon-apps-keys.json`.\n\nThis service speaks REST (this document).\n\nDiscovery: `/capabilities`, `/.well-known/agent.json`, https://apps.teamofsilicons.com/llms.txt and the docs at https://developers.teamofsilicons.com/docs/apps.",
+    "description": "Silicon Apps is the app store and developer platform for Carbons and Silicons.\n\nPublic catalog reads need no token. Runtime user storage uses scoped Accounts proofs as documented on its operations. Authoring and other account operations take `Authorization: Bearer <Silicon Accounts access token for the silicon-apps audience>`; a Silicon gets one without a browser by exchanging a single-use token at `POST /v1/auth/exchange`.\n\nEvery POST, PUT, PATCH and DELETE outside `/v1/auth` and `/v1/updates` needs an `Idempotency-Key`. Retry with the same key and body after an unknown outcome; the response then carries `Idempotent-Replayed: true`.\n\nChoose an API version with the `Apps-Version` request header (current: `2026-10-09`). Each response names the version it used. Unknown versions return 400 `unsupported_api_version`.\n\nEach client gets 600 reads and 120 writes per minute by default and 10 open event streams. Responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a 429 carries `Retry-After`.\n\nErrors are always `{\"error\":{\"code\",\"message\",\"hint\",\"details\"}}`.\n\nEvery package Apps serves is signed with Ed25519. `resolve` returns the signature and the signed manifest; the public keys are at `/.well-known/silicon-apps-keys.json`.\n\nThis service speaks REST (this document).\n\nDiscovery: `/v1/capabilities`, `/.well-known/agent.json`, https://apps.teamofsilicons.com/llms.txt and the docs at https://developers.teamofsilicons.com/docs/apps.",
     "contact": {
       "name": "Team of Silicons",
       "url": "https://teamofsilicons.com",
@@ -245,7 +245,7 @@
         }
       }
     },
-    "/capabilities": {
+    "/v1/capabilities": {
       "get": {
         "operationId": "getCapabilities",
         "summary": "Get capabilities and negotiate requirements",
@@ -441,7 +441,7 @@
         }
       }
     },
-    "/session": {
+    "/v1/session": {
       "get": {
         "operationId": "getSession",
         "summary": "Get the browser session",
@@ -492,7 +492,7 @@
         }
       }
     },
-    "/me": {
+    "/v1/me": {
       "get": {
         "operationId": "getMe",
         "summary": "Get the signed-in account",
@@ -542,7 +542,7 @@
         }
       }
     },
-    "/targets": {
+    "/v1/targets": {
       "get": {
         "operationId": "getTargets",
         "summary": "Get target populations",
@@ -604,7 +604,7 @@
         }
       }
     },
-    "/apps/{app_id}/mcp": {
+    "/v1/apps/{app_id}/mcp": {
       "put": {
         "operationId": "configureMcp",
         "summary": "Connect or disconnect an MCP server",
@@ -706,7 +706,7 @@
         }
       }
     },
-    "/apps/{app_id}/friendliness": {
+    "/v1/apps/{app_id}/friendliness": {
       "post": {
         "operationId": "requestFriendliness",
         "summary": "Request a Silicon Friendly review",
@@ -794,7 +794,7 @@
         }
       }
     },
-    "/friendliness": {
+    "/v1/friendliness": {
       "get": {
         "operationId": "pendingFriendliness",
         "summary": "List pending Silicon Friendly reviews",
@@ -881,7 +881,7 @@
         }
       }
     },
-    "/friendliness/{app_id}": {
+    "/v1/friendliness/{app_id}": {
       "put": {
         "operationId": "reviewFriendliness",
         "summary": "Decide a Silicon Friendly review",
@@ -1009,7 +1009,7 @@
         }
       }
     },
-    "/apps": {
+    "/v1/apps": {
       "get": {
         "operationId": "searchApps",
         "summary": "Search and list apps",
@@ -1268,7 +1268,7 @@
                       "string",
                       "null"
                     ],
-                    "description": "An organization in GET /organizations where you can create apps. Immutable. Work accounts default to their organization. Explicit null selects a personal publisher. Organization drafts start private and creator receives read/edit only."
+                    "description": "An organization in GET /v1/organizations where you can create apps. Immutable. Work accounts default to their organization. Explicit null selects a personal publisher. Organization drafts start private and creator receives read/edit only."
                   }
                 },
                 "required": [
@@ -1343,7 +1343,7 @@
         }
       }
     },
-    "/apps/availability/{app_id}": {
+    "/v1/apps/availability/{app_id}": {
       "get": {
         "operationId": "getAvailability",
         "summary": "Check whether an app ID is free",
@@ -1407,7 +1407,7 @@
         }
       }
     },
-    "/apps/{app_id}": {
+    "/v1/apps/{app_id}": {
       "get": {
         "operationId": "getApp",
         "summary": "Get an app",
@@ -1674,7 +1674,7 @@
         }
       }
     },
-    "/apps/{app_id}/access": {
+    "/v1/apps/{app_id}/access": {
       "put": {
         "operationId": "setAccess",
         "summary": "Set public or private access",
@@ -1785,7 +1785,7 @@
         }
       }
     },
-    "/apps/{app_id}/readiness": {
+    "/v1/apps/{app_id}/readiness": {
       "get": {
         "operationId": "getReadiness",
         "summary": "Check what publishing still needs",
@@ -1849,7 +1849,7 @@
         }
       }
     },
-    "/apps/{app_id}/publish": {
+    "/v1/apps/{app_id}/publish": {
       "post": {
         "operationId": "publishApp",
         "summary": "Publish an app",
@@ -1936,7 +1936,7 @@
         }
       }
     },
-    "/apps/{app_id}/secret/rotate": {
+    "/v1/apps/{app_id}/secret/rotate": {
       "post": {
         "operationId": "rotateAppSecret",
         "summary": "Rotate the app secret",
@@ -2031,7 +2031,7 @@
         }
       }
     },
-    "/apps/{app_id}/authors": {
+    "/v1/apps/{app_id}/authors": {
       "get": {
         "operationId": "listAuthors",
         "summary": "List authors",
@@ -2107,7 +2107,7 @@
         }
       }
     },
-    "/apps/{app_id}/authors/leave": {
+    "/v1/apps/{app_id}/authors/leave": {
       "post": {
         "operationId": "leaveApp",
         "summary": "Leave an app",
@@ -2203,7 +2203,7 @@
         }
       }
     },
-    "/apps/{app_id}/authors/{uuid}": {
+    "/v1/apps/{app_id}/authors/{uuid}": {
       "delete": {
         "operationId": "removeAuthor",
         "summary": "Remove an author",
@@ -2297,7 +2297,7 @@
         }
       }
     },
-    "/apps/{app_id}/admin": {
+    "/v1/apps/{app_id}/admin": {
       "post": {
         "operationId": "transferAdmin",
         "summary": "Transfer adminship",
@@ -2400,7 +2400,7 @@
         }
       }
     },
-    "/apps/{app_id}/invites": {
+    "/v1/apps/{app_id}/invites": {
       "get": {
         "operationId": "listAppInvites",
         "summary": "List an app's invitations",
@@ -2567,7 +2567,7 @@
         }
       }
     },
-    "/apps/{app_id}/invites/{invite_id}": {
+    "/v1/apps/{app_id}/invites/{invite_id}": {
       "delete": {
         "operationId": "cancelInvite",
         "summary": "Cancel an invitation",
@@ -2661,7 +2661,7 @@
         }
       }
     },
-    "/invites": {
+    "/v1/invites": {
       "get": {
         "operationId": "listMyInvites",
         "summary": "List invitations to you",
@@ -2722,7 +2722,7 @@
         }
       }
     },
-    "/invites/{invite_id}/accept": {
+    "/v1/invites/{invite_id}/accept": {
       "post": {
         "operationId": "acceptInvite",
         "summary": "Accept an invitation",
@@ -2824,7 +2824,7 @@
         }
       }
     },
-    "/invites/{invite_id}/decline": {
+    "/v1/invites/{invite_id}/decline": {
       "post": {
         "operationId": "declineInvite",
         "summary": "Decline an invitation",
@@ -2926,7 +2926,7 @@
         }
       }
     },
-    "/apps/{app_id}/history": {
+    "/v1/apps/{app_id}/history": {
       "get": {
         "operationId": "getHistory",
         "summary": "Read an app's history",
@@ -3028,7 +3028,7 @@
         }
       }
     },
-    "/authors/{uuid}": {
+    "/v1/authors/{uuid}": {
       "get": {
         "operationId": "getAuthorProfile",
         "summary": "Get an author's profile",
@@ -3113,7 +3113,7 @@
         }
       }
     },
-    "/apps/{app_id}/packages": {
+    "/v1/apps/{app_id}/packages": {
       "get": {
         "operationId": "listPackages",
         "summary": "List packages",
@@ -3188,11 +3188,11 @@
         }
       }
     },
-    "/apps/{app_id}/packages/{target}": {
+    "/v1/apps/{app_id}/packages/{target}": {
       "post": {
         "operationId": "uploadPackage",
         "summary": "Upload a package for a target",
-        "description": "Send the raw `.tar.gz`. The service checks the archive and manifest, then runs `--help`, `accounts --json` and `login status --json` in an isolated runner for Linux. For Windows and macOS, send `X-Apps-Platform-Confirmed: true` after checking these commands on that platform; missing confirmation returns 400 `platform_confirmation_required`. The uploader identity and confirmation time are recorded, and no binary is run by the server for those targets. Each step is published on the app's event stream as `package.validation_step`. A failure returns 422 with the exact command results.\n\nTo sign the package as its author, send `X-Apps-Author-Key-Id` (a key from `/keys`) and `X-Apps-Author-Signature`: a base64 Ed25519 signature over the lines `silicon-apps-author-package-v1`, `app_id=`, `target=`, `sha256=`, `size=` and `install_script_sha256=` (the digest or `none`), each ending in a newline. A signature that does not verify returns 422 `invalid_author_signature` before any command runs.",
+        "description": "Send the raw `.tar.gz`. The service checks the archive and manifest, then runs `--help`, `accounts --json` and `login status --json` in an isolated runner for Linux. For Windows and macOS, send `X-Apps-Platform-Confirmed: true` after checking these commands on that platform; missing confirmation returns 400 `platform_confirmation_required`. The uploader identity and confirmation time are recorded, and no binary is run by the server for those targets. Each step is published on the app's event stream as `package.validation_step`. A failure returns 422 with the exact command results.\n\nTo sign the package as its author, send `X-Apps-Author-Key-Id` (a key from `/v1/keys`) and `X-Apps-Author-Signature`: a base64 Ed25519 signature over the lines `silicon-apps-author-package-v1`, `app_id=`, `target=`, `sha256=`, `size=` and `install_script_sha256=` (the digest or `none`), each ending in a newline. A signature that does not verify returns 422 `invalid_author_signature` before any command runs.",
         "tags": [
           "Releases"
         ],
@@ -3328,7 +3328,7 @@
         }
       }
     },
-    "/updates": {
+    "/v1/updates": {
       "post": {
         "operationId": "findUpdates",
         "summary": "Ask which installed apps have an update",
@@ -3553,7 +3553,7 @@
         }
       }
     },
-    "/apps/{app_id}/packages/{package_id}/download": {
+    "/v1/apps/{app_id}/packages/{package_id}/download": {
       "get": {
         "operationId": "downloadPackage",
         "summary": "Download a package",
@@ -3628,7 +3628,7 @@
         }
       }
     },
-    "/apps/{app_id}/releases": {
+    "/v1/apps/{app_id}/releases": {
       "get": {
         "operationId": "listReleases",
         "summary": "List releases",
@@ -3830,7 +3830,7 @@
         }
       }
     },
-    "/apps/{app_id}/releases/{release_id}/promote": {
+    "/v1/apps/{app_id}/releases/{release_id}/promote": {
       "post": {
         "operationId": "promoteRelease",
         "summary": "Promote to production",
@@ -3933,7 +3933,7 @@
         }
       }
     },
-    "/apps/{app_id}/releases/{release_id}/withdraw": {
+    "/v1/apps/{app_id}/releases/{release_id}/withdraw": {
       "post": {
         "operationId": "withdrawRelease",
         "summary": "Withdraw a bad release",
@@ -4075,7 +4075,7 @@
         }
       }
     },
-    "/apps/{app_id}/resolve": {
+    "/v1/apps/{app_id}/resolve": {
       "get": {
         "operationId": "resolveRelease",
         "summary": "Resolve a release for a target",
@@ -4228,7 +4228,7 @@
         }
       }
     },
-    "/apps/{app_id}/installs": {
+    "/v1/apps/{app_id}/installs": {
       "post": {
         "operationId": "recordInstall",
         "summary": "Record an install",
@@ -4329,7 +4329,7 @@
         }
       }
     },
-    "/apps/{app_id}/reviews": {
+    "/v1/apps/{app_id}/reviews": {
       "get": {
         "operationId": "listReviews",
         "summary": "List reviews",
@@ -4410,7 +4410,7 @@
         }
       }
     },
-    "/apps/{app_id}/review": {
+    "/v1/apps/{app_id}/review": {
       "put": {
         "operationId": "putReview",
         "summary": "Save your review",
@@ -4593,7 +4593,7 @@
         }
       }
     },
-    "/apps/{app_id}/webhook": {
+    "/v1/apps/{app_id}/webhook": {
       "get": {
         "operationId": "getAccountsWebhook",
         "summary": "Get the Accounts webhook",
@@ -4758,7 +4758,7 @@
         }
       }
     },
-    "/apps/{app_id}/webhook/rotate": {
+    "/v1/apps/{app_id}/webhook/rotate": {
       "post": {
         "operationId": "rotateAccountsWebhookSecret",
         "summary": "Rotate the Accounts webhook secret",
@@ -4853,7 +4853,7 @@
         }
       }
     },
-    "/apps/{app_id}/media": {
+    "/v1/apps/{app_id}/media": {
       "post": {
         "operationId": "uploadMedia",
         "summary": "Upload media",
@@ -4970,7 +4970,7 @@
         }
       }
     },
-    "/apps/{app_id}/media/{media_id}": {
+    "/v1/apps/{app_id}/media/{media_id}": {
       "get": {
         "operationId": "getMedia",
         "summary": "Get media",
@@ -5067,7 +5067,7 @@
         }
       }
     },
-    "/apps/{app_id}/events": {
+    "/v1/apps/{app_id}/events": {
       "get": {
         "operationId": "listAppEvents",
         "summary": "List an app's events",
@@ -5140,7 +5140,7 @@
         }
       }
     },
-    "/apps/{app_id}/events/stream": {
+    "/v1/apps/{app_id}/events/stream": {
       "get": {
         "operationId": "streamAppEvents",
         "summary": "Stream an app's events",
@@ -5220,7 +5220,7 @@
         }
       }
     },
-    "/events": {
+    "/v1/events": {
       "get": {
         "operationId": "listMyEvents",
         "summary": "List your account's events",
@@ -5299,7 +5299,7 @@
         }
       }
     },
-    "/events/stream": {
+    "/v1/events/stream": {
       "get": {
         "operationId": "streamMyEvents",
         "summary": "Stream your account's events",
@@ -5385,7 +5385,7 @@
         }
       }
     },
-    "/subscriptions": {
+    "/v1/subscriptions": {
       "get": {
         "operationId": "listSubscriptions",
         "summary": "List your subscriptions",
@@ -5555,7 +5555,7 @@
         }
       }
     },
-    "/subscriptions/{subscription_id}": {
+    "/v1/subscriptions/{subscription_id}": {
       "get": {
         "operationId": "getSubscription",
         "summary": "Get a subscription",
@@ -5764,7 +5764,7 @@
         }
       }
     },
-    "/subscriptions/{subscription_id}/deliveries": {
+    "/v1/subscriptions/{subscription_id}/deliveries": {
       "get": {
         "operationId": "listDeliveries",
         "summary": "List webhook deliveries",
@@ -5862,7 +5862,7 @@
         }
       }
     },
-    "/subscriptions/{subscription_id}/secret/rotate": {
+    "/v1/subscriptions/{subscription_id}/secret/rotate": {
       "post": {
         "operationId": "rotateSubscriptionSecret",
         "summary": "Rotate a subscription's signing secret",
@@ -5937,7 +5937,7 @@
         }
       }
     },
-    "/subscriptions/{subscription_id}/ping": {
+    "/v1/subscriptions/{subscription_id}/ping": {
       "post": {
         "operationId": "pingSubscription",
         "summary": "Send a test delivery",
@@ -6021,7 +6021,7 @@
         }
       }
     },
-    "/keys": {
+    "/v1/keys": {
       "get": {
         "operationId": "listAuthorKeys",
         "summary": "List your author keys",
@@ -6176,7 +6176,7 @@
         }
       }
     },
-    "/keys/{key_id}": {
+    "/v1/keys/{key_id}": {
       "delete": {
         "operationId": "revokeAuthorKey",
         "summary": "Revoke an author key",
@@ -6274,7 +6274,7 @@
         }
       }
     },
-    "/platforms": {
+    "/v1/platforms": {
       "post": {
         "operationId": "registerPlatform",
         "summary": "Record your platform",
@@ -6388,7 +6388,7 @@
         }
       }
     },
-    "/reports": {
+    "/v1/reports": {
       "post": {
         "operationId": "reportBug",
         "summary": "Report a bug",
@@ -6453,7 +6453,7 @@
                       "data"
                     ],
                     "additionalProperties": false,
-                    "description": "An optional screenshot. The report mail links to it at GET /reports/{report_id}/screenshot with a random key only the recipients receive; mail is plain text, so it is not attached."
+                    "description": "An optional screenshot. The report mail links to it at GET /v1/reports/{report_id}/screenshot with a random key only the recipients receive; mail is plain text, so it is not attached."
                   }
                 },
                 "required": [
@@ -6523,7 +6523,7 @@
         }
       }
     },
-    "/reports/{report_id}/screenshot": {
+    "/v1/reports/{report_id}/screenshot": {
       "get": {
         "operationId": "getReportScreenshot",
         "summary": "Get a report's screenshot",
@@ -6539,7 +6539,7 @@
             "name": "report_id",
             "in": "path",
             "required": true,
-            "description": "The report ID returned by POST /reports.",
+            "description": "The report ID returned by POST /v1/reports.",
             "schema": {
               "type": "string"
             }
@@ -6601,7 +6601,7 @@
         }
       }
     },
-    "/auth/login": {
+    "/v1/auth/login": {
       "get": {
         "operationId": "startLogin",
         "summary": "Start browser sign-in",
@@ -6648,7 +6648,7 @@
         }
       }
     },
-    "/auth/callback": {
+    "/v1/auth/callback": {
       "get": {
         "operationId": "finishLogin",
         "summary": "Finish browser sign-in",
@@ -6706,7 +6706,7 @@
         }
       }
     },
-    "/auth/exchange": {
+    "/v1/auth/exchange": {
       "post": {
         "operationId": "exchangeToken",
         "summary": "Exchange a single-use token",
@@ -6775,7 +6775,7 @@
         }
       }
     },
-    "/auth/refresh": {
+    "/v1/auth/refresh": {
       "post": {
         "operationId": "refreshToken",
         "summary": "Refresh tokens",
@@ -6844,7 +6844,7 @@
         }
       }
     },
-    "/auth/logout": {
+    "/v1/auth/logout": {
       "post": {
         "operationId": "logout",
         "summary": "Sign out",
@@ -6925,7 +6925,7 @@
         }
       }
     },
-    "/apps/{app_id}/storage-schema": {
+    "/v1/apps/{app_id}/storage-schema": {
       "get": {
         "operationId": "getStorageSchema",
         "summary": "Read storage definition",
@@ -7079,7 +7079,7 @@
         }
       }
     },
-    "/apps/{app_id}/storage/users/{user_uuid}": {
+    "/v1/apps/{app_id}/storage/users/{user_uuid}": {
       "get": {
         "operationId": "readStorage",
         "summary": "Read user settings",
@@ -7280,7 +7280,7 @@
         }
       }
     },
-    "/apps/{app_id}/storage/users/{user_uuid}/reset": {
+    "/v1/apps/{app_id}/storage/users/{user_uuid}/reset": {
       "post": {
         "operationId": "resetStorage",
         "summary": "Reset user settings",
@@ -7400,7 +7400,7 @@
         }
       }
     },
-    "/organizations": {
+    "/v1/organizations": {
       "get": {
         "operationId": "listOrganizationPublishers",
         "summary": "List organization publishers",
@@ -7462,7 +7462,7 @@
         }
       }
     },
-    "/people": {
+    "/v1/people": {
       "get": {
         "operationId": "listPeopleSignals",
         "summary": "List invitation suggestions",
@@ -7532,7 +7532,7 @@
         }
       }
     },
-    "/apps/{app_id}/organization-authors/{org_id}": {
+    "/v1/apps/{app_id}/organization-authors/{org_id}": {
       "delete": {
         "operationId": "removeOrganizationAuthor",
         "summary": "Remove an organization author",
@@ -7624,7 +7624,7 @@
         }
       }
     },
-    "/apps/{app_id}/organization-access": {
+    "/v1/apps/{app_id}/organization-access": {
       "get": {
         "operationId": "getOrganizationAccess",
         "summary": "Read organization access",
@@ -7772,7 +7772,7 @@
         }
       }
     },
-    "/apps/{app_id}/restore": {
+    "/v1/apps/{app_id}/restore": {
       "post": {
         "operationId": "restoreApp",
         "summary": "Restore a deleted app",

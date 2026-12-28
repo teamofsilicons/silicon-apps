@@ -205,7 +205,7 @@ pub async fn openid(headers: axum::http::HeaderMap) -> Json<Value> {
     Json(json!({
         "issuer": base,
         "authorization_endpoint": format!("{base}/authorize"),
-        "token_endpoint": format!("{base}/oauth/token"),
+        "token_endpoint": format!("{base}/v1/oauth/token"),
         "jwks_uri": format!("{base}/.well-known/jwks.json"),
     }))
 }

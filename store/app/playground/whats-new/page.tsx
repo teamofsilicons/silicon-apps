@@ -43,7 +43,7 @@ export default async function WhatsNewLab({ searchParams }: Props) {
   const params = await searchParams;
   const design = DESIGNS.find(item => item.id === params.v) ?? DESIGNS[0];
   const appId = typeof params.app === "string" && APP_ID_PATTERN.test(params.app) ? params.app : "briefcase";
-  const app = await apiOrNull<App>(`/apps/${encodeURIComponent(appId)}`).catch(() => null);
+  const app = await apiOrNull<App>(`/v1/apps/${encodeURIComponent(appId)}`).catch(() => null);
   const history = app ? await releaseHistory(app) : [];
   const href = (next: { v?: string; app?: string }) => `/playground/whats-new?${new URLSearchParams({ v: next.v ?? design.id, app: next.app ?? appId })}`;
 

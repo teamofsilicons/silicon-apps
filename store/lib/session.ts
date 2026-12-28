@@ -1,5 +1,5 @@
 /**
- * The visitor's session. The API's browser sign-in (/auth/login, reached through /sign-in) sets the HttpOnly
+ * The visitor's session. The API's browser sign-in (/v1/auth/login, reached through /sign-in) sets the HttpOnly
  * `apps_session` cookie on this origin; the store forwards it to the API with the visitor's own requests and never
  * shows it to page scripts.
  */
@@ -19,7 +19,7 @@ export const getVisitor = cache(async (): Promise<{ account: Account | null; unc
   const jar = await cookies();
   if (!jar.get(SESSION_COOKIE)?.value) return { account: null, unchecked: false };
   try {
-    const session = await api<Session>("/session", { timeoutMs: 25_000 });
+    const session = await api<Session>("/v1/session", { timeoutMs: 25_000 });
     return { account: session.authenticated ? session.account : null, unchecked: false };
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) return { account: null, unchecked: false };

@@ -18,7 +18,7 @@ npm run test:e2e
 
 Serve `dist/` with history fallback to `index.html`, proxy `/` to the service, and configure Accounts redirects on the store origin. The build also copies the reviewed `scripts/install.sh` and `scripts/install.ps1` into `dist/` for same-origin installer downloads; the scripts' network installation requires published release artifacts. The root route resolves to `/store`. Legacy `/developer` routes redirect to the plural shared portal, preserving app IDs and setup steps. Set `VITE_DEVELOPERS_URL` at build time when testing a local shared portal.
 
-Store authentication uses the backend `/auth/login` redirect, `/auth/callback`, `/session`, and `/auth/logout` endpoints. Tokens and app credentials are never stored in browser local storage. The only persisted preference is the theme. The shared developer portal retains its Accounts sign-in and sealed server-side session.
+Store authentication uses the backend `/v1/auth/login` redirect, `/v1/auth/callback`, `/v1/session`, and `/v1/auth/logout` endpoints. Tokens and app credentials are never stored in browser local storage. The only persisted preference is the theme. The shared developer portal retains its Accounts sign-in and sealed server-side session.
 
 ## Screens
 

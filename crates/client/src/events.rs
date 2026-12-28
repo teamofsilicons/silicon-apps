@@ -63,7 +63,7 @@ impl Feed {
 pub enum Delivery {
     /// POST each event to this URL, signed with the subscription's secret.
     Webhook { url: String },
-    /// Read events at `/events/stream?subscription=ID`.
+    /// Read events at `/v1/events/stream?subscription=ID`.
     Stream,
 }
 

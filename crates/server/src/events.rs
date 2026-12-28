@@ -605,7 +605,7 @@ fn cursor_param(q: &BTreeMap<String, String>, headers: Option<&HeaderMap>) -> Re
     .transpose()
 }
 
-/// `GET /events` and `/apps/{app_id}/events`: the same feed as JSON pages.
+/// `GET /v1/events` and `/v1/apps/{app_id}/events`: the same feed as JSON pages.
 pub async fn list(
     s: &Shared,
     who: &Identity,
@@ -698,7 +698,7 @@ async fn still_visible(st: &StreamState, event: &Event) -> Result<bool> {
         })
 }
 
-/// `GET /events/stream` and `/apps/{app_id}/events/stream`.
+/// `GET /v1/events/stream` and `/v1/apps/{app_id}/events/stream`.
 pub async fn stream(
     s: &Shared,
     who: Identity,

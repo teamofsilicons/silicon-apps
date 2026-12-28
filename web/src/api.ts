@@ -97,7 +97,7 @@ export async function api<T>(
 }
 export const login = () => {
   window.location.assign(
-    `${BASE}/auth/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`,
+    `${BASE}/v1/auth/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`,
   );
 };
 export function useResource<T>(path: string | null, revision = 0) {

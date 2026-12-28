@@ -23,7 +23,7 @@ NAMES = {app: 'Silicon ' + name for app, name in {
 # Existing Browser and Ting author/admin; never transfer either application.
 BROWSER_OWNER_UUID = '0080c488-a9e9-4c22-aa91-1c7a639f1d7b'
 API_ORIGINS = {'browser': 'https://backend.browser.teamofsilicons.com',
-               'briefcase': 'https://backend.briefcase.teamofsilicons.com/api/'}
+               'briefcase': 'https://backend.briefcase.teamofsilicons.com/api/v1/'}
 
 TARGETS = {system + '-' + arch for system in ('linux', 'macos', 'windows')
            for arch in ('x86_64', 'aarch64')}

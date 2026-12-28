@@ -353,7 +353,7 @@ pub fn router(state: Shared) -> Router {
             "/install.ps1",
             get(|| discovery::installer(include_str!("../../../scripts/install.ps1"))),
         )
-        .route("/{*path}", any(handle))
+        .route("/v1/{*path}", any(handle))
         .fallback(discovery::not_found)
         .method_not_allowed_fallback(discovery::method_not_allowed)
         .layer(axum::middleware::from_fn_with_state(
@@ -521,7 +521,7 @@ async fn dispatch(
     if path == "apps/apps" || path.starts_with("apps/apps/") {
         if method == Method::GET {
             let target = format!(
-                "/apps/{APP_ID}{}{}",
+                "/v1/apps/{APP_ID}{}{}",
                 &path[9..],
                 uri.query().map(|q| format!("?{q}")).unwrap_or_default()
             );
@@ -935,7 +935,7 @@ async fn dispatch(
             let response = s
                 .http
                 .post(format!(
-                    "{}/integrations/{}/orgs/{org}/publishing-policy/validate",
+                    "{}/v1/integrations/{}/orgs/{org}/publishing-policy/validate",
                     base.trim_end_matches('/'),
                     w.app_audience
                 ))
@@ -1298,7 +1298,7 @@ async fn upload_media(
                 ApiError::unavailable("Cannot save media.")
             }
         })?;
-    let result = json!({"url":format!("/apps/{app_id}/media/{digest}"),"id":digest,"kind":if mime.starts_with("image/"){"image"}else{"video"},"size":size,"content_type":mime});
+    let result = json!({"url":format!("/v1/apps/{app_id}/media/{digest}"),"id":digest,"kind":if mime.starts_with("image/"){"image"}else{"video"},"size":size,"content_type":mime});
     let mut tx = gate.begin().await?;
     let loaded = s.store.load_to_change(&mut tx).await?;
     let mut c = (*loaded.catalog).clone();

@@ -74,7 +74,7 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
     let (status, invite) = call(
         &app,
         "POST",
-        "/apps/demo-app/invites",
+        "/v1/apps/demo-app/invites",
         Some(ALICE),
         json!({"to":"si:bob"}),
         Some("invite-bob"),
@@ -84,7 +84,7 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
     let (status, _) = call(
         &app,
         "POST",
-        &format!("/invites/{}/accept", invite["id"].as_str().unwrap()),
+        &format!("/v1/invites/{}/accept", invite["id"].as_str().unwrap()),
         Some("dev:bob:si:bob"),
         json!({}),
         Some("accept-bob"),
@@ -94,7 +94,7 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
     let (_, pending) = call(
         &app,
         "POST",
-        "/apps/demo-app/invites",
+        "/v1/apps/demo-app/invites",
         Some(ALICE),
         json!({"to":"si:carol"}),
         Some("invite-carol"),
@@ -106,7 +106,7 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/apps/demo-app/media")
+                .uri("/v1/apps/demo-app/media")
                 .header("Authorization", format!("Bearer {ALICE}"))
                 .header("Content-Type", "image/png")
                 .header("Idempotency-Key", "media-upload")
@@ -126,7 +126,7 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
     let (status, sub) = call(
         &app,
         "POST",
-        "/subscriptions",
+        "/v1/subscriptions",
         Some(ALICE),
         json!({"app_id":"demo-app","delivery":{"mode":"webhook","url":"http://127.0.0.1:9/hook"}}),
         Some("seed-subscription"),
@@ -136,7 +136,7 @@ async fn seeded() -> (tempfile::TempDir, axum::Router, Value) {
     let (status, author_key) = call(
         &app,
         "POST",
-        "/keys",
+        "/v1/keys",
         Some(ALICE),
         json!({"public_key":author_public_key(),"name":"laptop"}),
         Some("seed-author-key"),
@@ -167,33 +167,33 @@ async fn every_documented_operation_is_served() {
         for (name, value) in ids.as_object().unwrap() {
             path = path.replace(&format!("{{{name}}}"), value.as_str().unwrap());
         }
-        if *template == "/authors/{uuid}" {
-            path = "/authors/alice".into();
+        if *template == "/v1/authors/{uuid}" {
+            path = "/v1/authors/alice".into();
         }
-        if *template == "/reports/{report_id}/screenshot" {
-            path = "/reports/seed-report/screenshot?key=seed-key".into();
+        if *template == "/v1/reports/{report_id}/screenshot" {
+            path = "/v1/reports/seed-report/screenshot?key=seed-key".into();
         }
-        if *template == "/apps/{app_id}/resolve" {
+        if *template == "/v1/apps/{app_id}/resolve" {
             path.push_str("?target=linux-x86_64&channel=development");
         }
         assert!(!path.contains('{'), "unsubstituted {path}");
-        let token = if template.starts_with("/invites/{invite_id}") {
+        let token = if template.starts_with("/v1/invites/{invite_id}") {
             CAROL
         } else {
             ALICE
         };
         let body = match (*method, *template) {
-            ("POST", "/apps") => json!({"app_id":"another-app","name":"Another"}),
-            ("POST", "/apps/{app_id}/releases/{release_id}/promote") => {
+            ("POST", "/v1/apps") => json!({"app_id":"another-app","name":"Another"}),
+            ("POST", "/v1/apps/{app_id}/releases/{release_id}/promote") => {
                 json!({"version":"1.0.0"})
             }
-            ("POST", "/apps/{app_id}/installs") => {
+            ("POST", "/v1/apps/{app_id}/installs") => {
                 json!({"release_id":ids["release_id"],"package_id":ids["package_id"]})
             }
-            ("POST", "/apps/{app_id}/releases/{release_id}/withdraw") => {
+            ("POST", "/v1/apps/{app_id}/releases/{release_id}/withdraw") => {
                 json!({"reason":"Crashes on start."})
             }
-            ("POST", "/keys") => json!({"public_key":author_public_key()}),
+            ("POST", "/v1/keys") => json!({"public_key":author_public_key()}),
             _ => json!({}),
         };
         let request = Request::builder()
@@ -234,7 +234,7 @@ async fn openapi_and_agent_card_are_served_from_the_api() {
         );
     }
     // Apps distributes MCP commands but does not host an MCP protocol endpoint.
-    assert!(discovery::OPENAPI.contains("/apps/{app_id}/mcp"));
+    assert!(discovery::OPENAPI.contains("/v1/apps/{app_id}/mcp"));
     for path in ["/.well-known/agent.json", "/.well-known/agent-card.json"] {
         let r = send(&app, "GET", path, None, None, None, &[]).await;
         assert_eq!(r.status, 200);
@@ -285,7 +285,7 @@ async fn openapi_and_agent_card_are_served_from_the_api() {
 #[tokio::test]
 async fn capabilities_answer_requirements_and_report_live_workers() {
     let (_dir, _state, app) = fresh().await;
-    let r = send(&app, "GET", "/capabilities", None, None, None, &[]).await;
+    let r = send(&app, "GET", "/v1/capabilities", None, None, None, &[]).await;
     assert_eq!(r.status, 200);
     let c = r.body;
     assert_eq!(c["api"]["current"], "2026-10-09");
@@ -295,7 +295,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
         json!({"minimum":1, "maximum":3, "filter":"min_level"})
     );
     let spec: Value = serde_json::from_str(discovery::OPENAPI).unwrap();
-    let filter = spec["paths"]["/apps"]["get"]["parameters"]
+    let filter = spec["paths"]["/v1/apps"]["get"]["parameters"]
         .as_array()
         .unwrap()
         .iter()
@@ -328,7 +328,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
     let r = send(
         &app,
         "GET",
-        "/capabilities?require=mcp",
+        "/v1/capabilities?require=mcp",
         None,
         None,
         None,
@@ -346,7 +346,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
     let r = send(
         &app,
         "GET",
-        "/capabilities?require=streaming,subscriptions,signing,withdrawal,version:2026-10-09",
+        "/v1/capabilities?require=streaming,subscriptions,signing,withdrawal,version:2026-10-09",
         None,
         None,
         None,
@@ -356,7 +356,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body["requirements"]["satisfied"], true);
     // Something missing: 422 that names it and says why.
-    let r = send(&app, "GET", "/capabilities?require=streaming,subscriptions,version:2026-10-09,auth:bearer,event:release.promoted,target:linux-x86_64,teleportation", None, None, None, &[]).await;
+    let r = send(&app, "GET", "/v1/capabilities?require=streaming,subscriptions,version:2026-10-09,auth:bearer,event:release.promoted,target:linux-x86_64,teleportation", None, None, None, &[]).await;
     assert_eq!(r.status, 422, "{}", r.body);
     assert_eq!(r.body["error"]["code"], "capabilities_missing");
     let results = &r.body["error"]["details"];
@@ -409,7 +409,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
         let r = send(
             &app,
             "GET",
-            "/capabilities?require=target:linux-x86_64,target:macos-aarch64",
+            "/v1/capabilities?require=target:linux-x86_64,target:macos-aarch64",
             None,
             None,
             None,
@@ -431,7 +431,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
                 .unwrap()
                 .contains("uploader confirmation")
         );
-        let r = send(&app, "GET", "/capabilities", None, None, None, &[]).await;
+        let r = send(&app, "GET", "/v1/capabilities", None, None, None, &[]).await;
         assert_eq!(r.body["validation_runner"]["reachable"], live);
         let linux = r.body["targets"]
             .as_array()
@@ -451,7 +451,7 @@ async fn capabilities_answer_requirements_and_report_live_workers() {
 #[tokio::test]
 async fn apps_version_is_negotiated_echoed_and_unknown_versions_are_refused() {
     let (_dir, _state, app) = fresh().await;
-    let plain = send(&app, "GET", "/apps", None, None, None, &[]).await;
+    let plain = send(&app, "GET", "/v1/apps", None, None, None, &[]).await;
     assert_eq!(plain.status, 200);
     assert_eq!(plain.headers["apps-version"], "2026-10-09");
     assert!(
@@ -463,7 +463,7 @@ async fn apps_version_is_negotiated_echoed_and_unknown_versions_are_refused() {
     let pinned = send(
         &app,
         "GET",
-        "/apps",
+        "/v1/apps",
         None,
         None,
         None,
@@ -484,7 +484,7 @@ async fn apps_version_is_negotiated_echoed_and_unknown_versions_are_refused() {
     .await;
     assert_eq!(preferred.status, 200);
     assert_eq!(preferred.headers["apps-version"], "2026-10-09");
-    for path in ["/apps", "/health", "/openapi.json"] {
+    for path in ["/v1/apps", "/health", "/openapi.json"] {
         let refused = send(
             &app,
             "GET",
@@ -518,12 +518,12 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
     let state = open_state(cfg).await;
     let app = router(state.clone());
     for remaining in ["2", "1", "0"] {
-        let r = send(&app, "GET", "/apps", Some(ALICE), None, None, &[]).await;
+        let r = send(&app, "GET", "/v1/apps", Some(ALICE), None, None, &[]).await;
         assert_eq!(r.status, 200);
         assert_eq!(r.headers["ratelimit-limit"], "3");
         assert_eq!(r.headers["ratelimit-remaining"], remaining);
     }
-    let limited = send(&app, "GET", "/apps", Some(ALICE), None, None, &[]).await;
+    let limited = send(&app, "GET", "/v1/apps", Some(ALICE), None, None, &[]).await;
     assert_eq!(limited.status, 429);
     let retry: u64 = limited.headers["retry-after"]
         .to_str()
@@ -537,7 +537,7 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
     assert_eq!(limited.headers["apps-version"], "2026-10-09");
     // Other clients and the health check are unaffected.
     assert_eq!(
-        send(&app, "GET", "/apps", Some(BOB), None, None, &[])
+        send(&app, "GET", "/v1/apps", Some(BOB), None, None, &[])
             .await
             .status,
         200
@@ -552,7 +552,7 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
     let first = send(
         &app,
         "POST",
-        "/platforms",
+        "/v1/platforms",
         Some(BOB),
         Some(json!({"target":"linux-x86_64"})),
         Some("platform-1"),
@@ -563,7 +563,7 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
     let second = send(
         &app,
         "POST",
-        "/platforms",
+        "/v1/platforms",
         Some(BOB),
         Some(json!({"target":"linux-x86_64"})),
         Some("platform-2"),
@@ -576,14 +576,14 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
     // One open stream per client.
     let (base, task) = serve(state).await;
     let first = reqwest::Client::new()
-        .get(format!("{base}/events/stream"))
+        .get(format!("{base}/v1/events/stream"))
         .bearer_auth(CAROL)
         .send()
         .await
         .unwrap();
     assert_eq!(first.status(), 200);
     let second = reqwest::Client::new()
-        .get(format!("{base}/events/stream"))
+        .get(format!("{base}/v1/events/stream"))
         .bearer_auth(CAROL)
         .send()
         .await
@@ -600,7 +600,7 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let again = reqwest::Client::new()
-            .get(format!("{base}/events/stream"))
+            .get(format!("{base}/v1/events/stream"))
             .bearer_auth(CAROL)
             .send()
             .await
@@ -618,8 +618,8 @@ async fn rate_limits_return_429_with_retry_after_and_structured_errors() {
 async fn unknown_paths_and_methods_get_structured_errors() {
     let (_dir, _state, app) = fresh().await;
     for (method, path, status, code) in [
-        ("GET", "/nope", 404, "not_found"),
-        ("GET", "/nope", 404, "not_found"),
+        ("GET", "/v1/nope", 404, "not_found"),
+        ("GET", "/v1/nope", 404, "not_found"),
         // Apps runs no MCP server.
         ("GET", "/mcp", 404, "not_found"),
         ("POST", "/mcp", 404, "not_found"),
@@ -684,7 +684,7 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
         let r = send(
             &app,
             "POST",
-            "/apps/gamma-chat/installs",
+            "/v1/apps/gamma-chat/installs",
             None,
             Some(json!({"release_id":release.id,"package_id":release.package_ids[0]})),
             Some(&format!("install-gamma-{i}")),
@@ -702,18 +702,18 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
             .collect::<Vec<_>>()
     };
     // A tag is found through the search text, and only published apps come back.
-    let r = send(&app, "GET", "/apps?q=cli", None, None, None, &[]).await;
+    let r = send(&app, "GET", "/v1/apps?q=cli", None, None, None, &[]).await;
     assert_eq!(ids(&r.body)[0], "alpha-tool");
     assert!(!ids(&r.body).contains(&"delta-draft".to_owned()));
     // Tags are never a filter of their own: the API says where the tag belongs.
-    let r = send(&app, "GET", "/apps?tags=tools", None, None, None, &[]).await;
+    let r = send(&app, "GET", "/v1/apps?tags=tools", None, None, None, &[]).await;
     assert_eq!(r.status, 400);
     assert_eq!(r.body["error"]["code"], "invalid_input");
     assert_eq!(r.body["error"]["details"]["use"], "q");
     let r = send(
         &app,
         "GET",
-        "/apps?target=linux-aarch64",
+        "/v1/apps?target=linux-aarch64",
         None,
         None,
         None,
@@ -721,12 +721,12 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
     )
     .await;
     assert_eq!(ids(&r.body), ["alpha-tool", "gamma-chat"]);
-    let r = send(&app, "GET", "/apps?sort=installs", None, None, None, &[]).await;
+    let r = send(&app, "GET", "/v1/apps?sort=installs", None, None, None, &[]).await;
     assert_eq!(ids(&r.body)[0], "gamma-chat");
     let r = send(
         &app,
         "GET",
-        "/apps?sort=name&limit=2",
+        "/v1/apps?sort=name&limit=2",
         None,
         None,
         None,
@@ -740,7 +740,7 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
     let r = send(
         &app,
         "GET",
-        "/apps?sort=name&limit=2&offset=2",
+        "/v1/apps?sort=name&limit=2&offset=2",
         None,
         None,
         None,
@@ -749,12 +749,12 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
     .await;
     assert_eq!(ids(&r.body), ["gamma-chat"]);
     assert_eq!(r.body["next_offset"], Value::Null);
-    let r = send(&app, "GET", "/apps?q=gama", None, None, None, &[]).await;
+    let r = send(&app, "GET", "/v1/apps?q=gama", None, None, None, &[]).await;
     assert_eq!(ids(&r.body), ["gamma-chat"]);
     let r = send(
         &app,
         "GET",
-        "/apps?visibility=public&q=chat",
+        "/v1/apps?visibility=public&q=chat",
         None,
         None,
         None,
@@ -773,7 +773,7 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
         let r = send(
             &app,
             "GET",
-            &format!("/apps?{query}"),
+            &format!("/v1/apps?{query}"),
             None,
             None,
             None,
@@ -791,7 +791,7 @@ async fn search_matches_tags_through_q_filters_by_target_and_visibility_sorts_an
     let r = send(
         &app,
         "GET",
-        "/apps?visibility=private",
+        "/v1/apps?visibility=private",
         None,
         None,
         None,

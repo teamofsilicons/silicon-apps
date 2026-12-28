@@ -14,7 +14,7 @@ async function authors(page: Parameters<typeof mock>[0], total = 2) {
     authors: [...makeApp().authors, scout],
   };
   await mock(page, false, app);
-  await page.route("**/authors/*", async (route) => {
+  await page.route("**/v1/authors/*", async (route) => {
     const url = new URL(route.request().url());
     const who = url.pathname.endsWith(scout.uuid) ? scout : account;
     const offset = Number(url.searchParams.get("offset") || "0");

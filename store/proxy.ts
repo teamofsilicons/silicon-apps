@@ -26,7 +26,7 @@ import { appsBackendUrl, appsUrl, developersUrl, OLD_DEVELOPERS_HOST } from "./l
 import { PAGES_KEY_HEADER, VISITOR_HEADER, visitorHeaders } from "./lib/visitor";
 
 const isDev = process.env.NODE_ENV === "development";
-/** What browsers read from the API through this site. /auth/callback is the return address Silicon Accounts knows. */
+/** What browsers read from the API through this site. /v1/auth/callback is the return address Silicon Accounts knows. */
 const BROWSER_PATH = /^(?:\/api(\/(?:events\/stream|auth\/login|apps\/[^/]+\/media\/[^/]+))|(\/auth\/callback))$/;
 /** What installed programs call at this address. /.well-known/security.txt is this site's own page. */
 const PROGRAM_PATH = /^\/(?:openapi\.json$|\.well-known\/(?!security\.txt$))/;
@@ -114,7 +114,7 @@ async function hidden(request: NextRequest): Promise<boolean> {
   if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) headers.Cookie = `apps_session=${session}`;
   Object.assign(headers, visitorHeaders(request.headers), { "X-Apps-Telemetry": "off" });
   try {
-    const path = app ? `/apps/${encodeURIComponent(id)}` : `/authors/${encodeURIComponent(id)}?limit=1`;
+    const path = app ? `/v1/apps/${encodeURIComponent(id)}` : `/v1/authors/${encodeURIComponent(id)}?limit=1`;
     const response = await fetch(`${appsBackendUrl()}${path}`, { headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(5_000) });
     await response.body?.cancel();
     return response.status === 404;
