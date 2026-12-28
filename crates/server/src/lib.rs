@@ -339,14 +339,8 @@ fn send_file<const N: usize>(headers: [(&'static str, String); N], file: OpenFil
 }
 pub fn router(state: Shared) -> Router {
     Router::new()
-        .route(
-            "/health",
-            get(|| async {
-                Json(
-                    json!({"status":"ok","service":"silicon-apps","version":env!("CARGO_PKG_VERSION")}),
-                )
-            }),
-        )
+        // The same answer as /healthz, for people and tools. No more: it is public.
+        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/openapi.json", get(discovery::openapi))
         .route("/v1/openapi.json", get(discovery::openapi))
         .route("/.well-known/agent.json", get(discovery::agent_card))
@@ -369,8 +363,6 @@ pub fn router(state: Shared) -> Router {
         ))
         // For the machine that runs the copies, so without limits.
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
-        // The same answer for people and tools. No counts: it is public.
-        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/readyz", get(ready))
         .with_state(state)
 }

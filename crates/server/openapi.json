@@ -81,7 +81,7 @@
       "get": {
         "operationId": "getHealth",
         "summary": "Check the service is up",
-        "description": "Liveness and version. Not rate limited.",
+        "description": "Whether the service is up, and nothing else. Not rate limited.",
         "tags": [
           "Discovery"
         ],
@@ -8051,19 +8051,12 @@
         "type": "object",
         "properties": {
           "status": {
-            "type": "string"
-          },
-          "service": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
+            "type": "string",
+            "const": "ok"
           }
         },
         "required": [
-          "status",
-          "service",
-          "version"
+          "status"
         ]
       },
       "Identity": {

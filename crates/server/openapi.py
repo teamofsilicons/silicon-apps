@@ -47,7 +47,7 @@ schemas = {
      "hint": {"type": "string", "description": "What to do next."},
      "details": {"description": "Extra structured data, or null."}},
      ["code","message","hint","details"])}, ["error"]),
- "Health": obj({"status": S, "service": S, "version": S}, ["status","service","version"]),
+ "Health": obj({"status": {"type":"string","const":"ok"}}, ["status"]),
  "Identity": obj({"uuid": {"type":"string","description":"Permanent Silicon Accounts UUID."}, "id": {"type":"string","description":"Current public ID, c:name or si:name."}, "display_name": S, "verified_emails": arr(S)}, ["uuid","id"]),
  "Session": obj({"authenticated": B, "account": {"anyOf":[ref("Identity"),{"type":"null"}]}}, ["authenticated","account"]),
  "Author": obj({"uuid": S, "id": S, "display_name": S, "joined_at": {"type":"string","format":"date-time"}}, ["uuid","id","display_name","joined_at"]),
@@ -204,7 +204,7 @@ AUTHED_ERR = ("BadRequest","Unauthorized","Forbidden","NotFound","RateLimited")
 MUT_ERR = ("BadRequest","Unauthorized","Forbidden","NotFound","Conflict","RateLimited","Unavailable")
 
 # Discovery
-op("GET","/health","getHealth","Check the service is up","Discovery","Liveness and version. Not rate limited.",{"200":ok(ref("Health"))},security=PUBLIC,errors=("BadRequest",))
+op("GET","/health","getHealth","Check the service is up","Discovery","Whether the service is up, and nothing else. Not rate limited.",{"200":ok(ref("Health"))},security=PUBLIC,errors=("BadRequest",))
 op("GET","/openapi.json","getOpenApi","Get this OpenAPI document","Discovery","The OpenAPI 3.1 description of every public route.",{"200":ok({"type":"object"},"The OpenAPI document.")},security=PUBLIC,errors=("RateLimited",))
 op("GET","/v1/openapi.json","getOpenApiV1","Get this OpenAPI document under /v1","Discovery","The same document as /openapi.json.",{"200":ok({"type":"object"},"The OpenAPI document.")},security=PUBLIC,errors=("RateLimited",))
 op("GET","/.well-known/agent.json","getAgentCard","Get the A2A agent card","Discovery","The A2A agent card: skills, capabilities, auth and links to this document, llms.txt and the docs.",{"200":ok(ref("AgentCard"))},security=PUBLIC,errors=("RateLimited",))

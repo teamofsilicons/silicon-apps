@@ -14,7 +14,7 @@ Apps may define optional `user_storage` during creation, mapping keys to `{type,
 Runtime `GET`/`PATCH /v1/apps/{app_id}/storage/users/{user_uuid}` and `POST .../reset` use live Accounts proofs, independently of author bearer/session authentication. Each app has separate records for each UUID and one shared `anon` record. Mutations require an `Idempotency-Key`; optional `if_revision` protects against stale writes. See [the storage contract and examples](docs/user-storage.md) for exact proof scopes, request/response bodies, limits, reset behavior and CLI/Rust methods. These proof routes do not accept developer tokens or author sessions.
 
 ## Accounts / discovery endpoints
-- `GET /health` → `{status:"ok",service:"silicon-apps",version:"0.2.0"}`.
+- `GET /health` → `{status:"ok"}`, the same as `/healthz`. The version is in `GET /capabilities`.
 - `GET /me` → `{uuid,id,display_name,pfp_url:string|null,verified_emails:[]}`. `pfp_url` comes from the consented Accounts profile and is nullable when unavailable.
 - `GET /targets?targets=linux-x86_64,macos-aarch64` → `{items:[{target,population,runner_available}],total_population,total_reach,source:"registered_accounts"}`. Populations count observed authenticated accounts; total reach deduplicates accounts across selected targets.
 - `GET /apps/availability/{app_id}` → `{available:boolean}` (invalid IDs false). A historical 1–2 character Accounts ID reserved by `APPS_HISTORICAL_APP_IDS` is true only for its signed-in owner, while free; for anyone else it is an invalid ID.

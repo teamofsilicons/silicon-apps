@@ -1,6 +1,5 @@
 """Public pages, sign-in, tokens, reports, platforms and author keys."""
 import base64
-import re
 import time
 import urllib.parse
 
@@ -27,9 +26,8 @@ def public_pages():
             call('DELETE', path, expect=(404, 405))
 
     def health(answer):
-        same({k: answer.json[k] for k in ('status', 'service')}, {'status': 'ok', 'service': 'silicon-apps'}, 'the health')
-        check(re.fullmatch(r'\d+\.\d+\.\d+', answer.json['version']), 'no version')
-    page('GET /health', health, 'says that it is well and names its version')
+        same(answer.json, {'status': 'ok'}, 'the health')
+    page('GET /health', health, 'says that it is well, and nothing else')
 
     def openapi(answer):
         described = {f'{method.upper()} {path}' for path, methods in answer.json['paths'].items() for method in methods if method in ('get', 'post', 'put', 'patch', 'delete')}
