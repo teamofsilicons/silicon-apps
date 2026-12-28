@@ -1,7 +1,7 @@
 /**
  * Next 16 proxy, run before every page and route of the store.
  *
- * - Old store addresses keep working: /store and /store?q= go to / and /search, /store/{app_id} to /apps/{app_id},
+ * - Old store addresses keep working: /store?q=, /search?q= and /apps?q= go to /?q=, /store to /, /store/{app_id} to /apps/{app_id},
  *   /apps/apps to /apps/silicon-apps, /developer/* and /docs/* to the shared developer portal, and so does everything
  *   on that portal's earlier host.
  * - A fresh CSP nonce per request, as on the developer site: script-src 'self' 'nonce-…' 'strict-dynamic'. Next puts
