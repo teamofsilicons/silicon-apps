@@ -45,14 +45,11 @@ Old store addresses keep working: `/store` and `/store?q=` go to `/` and `/searc
 The store runs on Vercel and the Apps API on its own address, `https://backend.apps.teamofsilicons.com`. The store's
 server calls it there, and so do its pages in the browser: pictures and videos, live events (`EventSource` with
 credentials), signing in and signing out. The Content-Security-Policy in `proxy.ts` names that address, and the API lets
-exactly `SILICON_APPS_URL` read its answers with the visitor's cookie. `/api/*` paths are a JSON 404 that names the
-backend.
+exactly `SILICON_APPS_URL` read its answers with the visitor's cookie.
 
-**Temporary:** the command line up to 0.4.1 knows only this address, updates itself through it and refuses redirects. So
-`proxy.ts` still passes `/v1/*`, `/openapi.json` and `/.well-known/*` (the signing keys) on to the backend and gives its
-answer back unchanged. Two exceptions: `/.well-known/security.txt` is the store's own, and the browser's cookie never goes
-along, so programs sign in with their token. Remove it once the logs show no more calls here from `silicon-apps/0.4.1` or
-older. Newer versions call the backend.
+Nothing is passed on. `/v1`, `/api`, `/openapi.json`, the agent card and the signing keys are a JSON 404 here that names
+the backend. Command lines up to 0.4.1 call this address and show that answer, which says how to update; newer ones call
+the backend.
 
 When the API or Silicon Accounts can't confirm a visitor's session, the page still opens as for a signed-out visitor, with
 a notice at its top, and the cookie stays (`lib/session.ts`, and the second try without the cookie in `lib/api.ts`).
@@ -148,7 +145,7 @@ node scripts/screens.mjs    # with both running: home, search and an app page, 3
 The Playwright suite (`e2e/`) checks browsing, search and filters, the app page, signatures and withdrawn releases, the
 sign-in redirect through the API to Silicon Accounts, sign-out, writing, editing and removing a review with JavaScript
 off, the 600-character limit, private apps signed in and out, 404s, old addresses, no sideways scrolling at 320 pixels,
-the agent files, the paths that reach the API and those that do not, that pages register no browser tools, and that `/mcp` answers 404 (the store runs no
+the agent files, that no path of the API is passed on, that pages register no browser tools, and that `/mcp` answers 404 (the store runs no
 MCP server). It reuses servers already listening on those ports outside CI. `E2E_STORE_PORT` and `E2E_API_PORT` change
 the ports, and `E2E_DEV=1` tests `next dev` instead of the build.
 

@@ -16,22 +16,19 @@
  * - What a page needs from the API in the browser it asks the backend itself, at its own address: pictures and videos,
  *   live events, signing in and out. The Content-Security-Policy names that address.
  * - /v1/auth/callback, where Silicon Accounts sends people back, only redirects to the backend, which ends the sign-in.
- * - TEMPORARY, for the command line up to 0.4.1: it knows only this address, and it refuses redirects, also for its own
- *   update (crates/client/src/lib.rs at tag v0.4.0). So every other /v1 path, /openapi.json and the files under
- *   /.well-known (the signing keys) are still passed on to the backend, and its answer comes back as it is. Programs
- *   sign in with a token, so the browser's cookie never goes along: no other site can act for a signed-in visitor.
- *   Remove PROGRAM_PATH and its branch below once the logs show no more calls here from silicon-apps/0.4.1 or older.
- *   Every /api path is a 404 that names the backend.
+ * - No other address of the API is served or passed on here: /v1, /api, /openapi.json, the agent card and the signing keys
+ *   are a JSON 404 that names the backend. Command lines up to 0.4.1 call this address; they show the answer's hint, which
+ *   says how to update.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { appsBackendUrl, appsUrl, developersUrl, OLD_DEVELOPERS_HOST } from "./lib/endpoints";
-import { PAGES_KEY_HEADER, SESSION_COOKIE, VISITOR_HEADER, visitorHeaders } from "./lib/visitor";
+import { SESSION_COOKIE, visitorHeaders } from "./lib/visitor";
 
 const isDev = process.env.NODE_ENV === "development";
 /** The return address Silicon Accounts knows. */
 const SIGN_IN_RETURN = "/v1/auth/callback";
-/** TEMPORARY (see above): what old programs call at this address. /.well-known/security.txt is this site's own page. */
-const PROGRAM_PATH = /^\/(?:v1(?:\/|$)|openapi\.json$|\.well-known\/(?!security\.txt$))/;
+/** What the API answers at its own address. */
+const API_PATH = /^\/(?:(?:api|v1)(?:\/|$)|openapi\.json$|\.well-known\/(?:agent|agent-card|silicon-apps-keys)\.json$)/;
 
 function contentSecurityPolicy(nonce: string): string {
   const backend = new URL(appsBackendUrl()).origin;
@@ -136,14 +133,8 @@ export async function proxy(request: NextRequest) {
   if (pathname === SIGN_IN_RETURN) {
     return new NextResponse(null, { status: 307, headers: { Location: `${appsBackendUrl()}${pathname}${search}`, "Cache-Control": "no-store" } });
   }
-  if (PROGRAM_PATH.test(pathname)) {
-    const headers = new Headers(request.headers);
-    for (const name of [PAGES_KEY_HEADER, VISITOR_HEADER, "Cookie"]) headers.delete(name);
-    for (const [name, value] of Object.entries(visitorHeaders(request.headers))) headers.set(name, value);
-    return NextResponse.rewrite(new URL(`${appsBackendUrl()}${pathname}${search}`), { request: { headers } });
-  }
-  if (/^\/api(\/|$)/.test(pathname)) {
-    return NextResponse.json({ error: { code: "not_found", message: `The Silicon Apps API is at ${appsBackendUrl()}.`, hint: "Update silicon-apps, or call that address." } }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  if (API_PATH.test(pathname)) {
+    return NextResponse.json({ error: { code: "not_found", message: `The Silicon Apps API is at ${appsBackendUrl()}.`, hint: `Update silicon-apps with the installer at ${appsUrl()}/install.sh (Windows: ${appsUrl()}/install.ps1), or call that address.` } }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
   const moved = legacy(request);
@@ -153,7 +144,8 @@ export async function proxy(request: NextRequest) {
   const csp = contentSecurityPolicy(nonce);
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
-  requestHeaders.set("x-store-path", `${pathname}${search}`);
+  // When a page refreshes itself, Next.js puts its own _rsc last. It is no part of the page's address.
+  requestHeaders.set("x-store-path", `${pathname}${search.replace(/[?&]_rsc=[^&]*$/, "")}`);
   requestHeaders.set("Content-Security-Policy", csp);
 
   // An unmatched address renders the root not-found page in full, with a 404; the visitor keeps the URL they asked for.

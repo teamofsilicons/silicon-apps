@@ -1,7 +1,7 @@
 /**
  * The store and its backend at two addresses: the store serves the installers itself, its pages use the backend at the
- * backend's own address, and the way back from Silicon Accounts is only a redirect there. Command lines up to 0.4.1 are
- * still passed on.
+ * backend's own address, and the way back from Silicon Accounts is only a redirect there. No call to the API is passed
+ * on.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,44 +27,20 @@ test("sign-in opens the page Accounts names and returns to the store's address",
   expect(response.headers()["set-cookie"]).toMatch(/^apps_oauth_state_[^;]+; Path=\/v1\/auth; HttpOnly; SameSite=Lax/);
 });
 
-test("programs up to 0.4.1 reach the backend through this address, but never with the browser's sign-in", async ({ request }) => {
-  const apps = await request.get("/v1/apps?q=briefcase");
-  expect(apps.status()).toBe(200);
-  expect((await apps.json()).items.length).toBeGreaterThan(0);
-  for (const path of ["/openapi.json", "/.well-known/agent.json", "/.well-known/silicon-apps-keys.json"]) {
-    expect((await request.get(path)).status(), path).toBe(200);
-  }
-  expect((await request.get("/v1/me", { headers: { Authorization: "Bearer dev:mira:c:mira" } })).status()).toBe(200);
-  expect((await request.get("/v1/me", { headers: { Cookie: `${SESSION_COOKIE}=e2e-mira-session` } })).status()).toBe(401);
-  // They refuse redirects, so each of their calls gets here what the backend itself answers. These are the calls of an
-  // update, a renewed sign-in and a signed-in write (crates/client/src/lib.rs at tag v0.4.0).
-  const mira = { Authorization: "Bearer dev:mira:c:mira" };
-  const calls = [
-    ["GET", "/v1/capabilities", {}, undefined],
-    ["GET", "/v1/apps/briefcase/resolve?channel=production&target=macos-aarch64", {}, undefined],
-    ["GET", "/v1/apps/briefcase/resolve?channel=production&target=unknown", {}, undefined],
-    ["GET", "/.well-known/silicon-apps-keys.json", {}, undefined],
-    ["POST", "/v1/auth/refresh", {}, { refresh_token: "unknown" }],
-    ["POST", "/v1/platforms", { ...mira, "Idempotency-Key": "e2e-old-program" }, { target: "macos-aarch64" }],
-  ] as const;
-  for (const [method, path, headers, data] of calls) {
-    const [here, there] = await Promise.all([path, `${API}${path}`].map(url => request.fetch(url, { method, headers, data, maxRedirects: 0 })));
-    expect(here.status(), path).toBe(there.status());
-    expect(await here.text(), path).toBe(await there.text());
-    expect(here.status() < 300 || here.status() >= 400, path).toBe(true);
-  }
-  expect(await (await request.get("/.well-known/security.txt")).text()).toContain("Canonical:");
-});
-
-test("other /api calls get a 404 that names the backend, whoever signs them", async ({ request }) => {
-  const calls = [["GET", "/api/v1/apps"], ["GET", "/api/v1/me"], ["POST", "/api/v1/auth/login"], ["GET", "/api/v1/auth/login"], ["GET", "/api/v1/events/stream"], ["GET", `/api/v1/apps/briefcase/media/${"a".repeat(64)}`]];
+test("the API's addresses get a 404 here that names the backend and says how to update, whoever asks", async ({ request, baseURL }) => {
+  const calls = [["GET", "/api/v1/apps"], ["GET", "/api/v1/me"], ["POST", "/api/v1/auth/login"], ["GET", "/api/v1/events/stream"], ["GET", "/v1"], ["GET", "/v1/apps?q=briefcase"], ["GET", "/v1/apps/briefcase/resolve?channel=production&target=macos-aarch64"], ["POST", "/v1/auth/refresh"], ["POST", "/v1/platforms"], ["GET", "/openapi.json"], ["GET", "/.well-known/agent.json"], ["GET", "/.well-known/silicon-apps-keys.json"]];
   for (const [method, path] of calls) {
     for (const headers of [{}, { Authorization: "Bearer dev:mira:c:mira" }, { Cookie: `${SESSION_COOKIE}=e2e-mira-session` }]) {
-      const response = await request.fetch(path, { method, headers: headers as Record<string, string> });
+      const response = await request.fetch(path, { method, headers: headers as Record<string, string>, maxRedirects: 0 });
       expect(response.status(), `${method} ${path}`).toBe(404);
-      expect((await response.json()).error.message, path).toMatch(/^The Silicon Apps API is at http:\/\/127\.0\.0\.1:\d+\.$/);
+      // Command lines up to 0.4.1 call this address, and print the code, the message and the hint.
+      const { error } = await response.json();
+      expect(error.code, path).toBe("not_found");
+      expect(error.message, path).toBe(`The Silicon Apps API is at ${API}.`);
+      expect(error.hint, path).toContain(`${baseURL}/install.sh`);
     }
   }
+  expect(await (await request.get("/.well-known/security.txt")).text()).toContain("Canonical:");
 });
 
 test("an app's pictures load from the API's own address", async ({ request, page: tab }) => {
