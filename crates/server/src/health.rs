@@ -99,7 +99,7 @@ pub async fn health() -> impl IntoResponse {
     let (memory_used, memory_total) = memory();
     let (storage_used, storage_total) = storage();
     Json(
-        json!({"status":"ok","service":"silicon-apps","uptime_seconds":m.started.elapsed().as_secs(),"memory":{"used_bytes":memory_used,"total_bytes":memory_total},"storage":{"used_bytes":storage_used,"total_bytes":storage_total},"requests_total":m.total.load(Ordering::Relaxed),"requests_by_endpoint":m.by_endpoint.lock().map(|v|v.clone()).unwrap_or_default(),"process":{"pid":std::process::id()}}),
+        json!({"status":"ok","service":"silicon-apps","version":env!("CARGO_PKG_VERSION"),"uptime_seconds":m.started.elapsed().as_secs(),"memory":{"used_bytes":memory_used,"total_bytes":memory_total},"storage":{"used_bytes":storage_used,"total_bytes":storage_total},"requests_total":m.total.load(Ordering::Relaxed),"requests_by_endpoint":m.by_endpoint.lock().map(|v|v.clone()).unwrap_or_default(),"process":{"pid":std::process::id()}}),
     )
 }
 
