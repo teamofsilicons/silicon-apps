@@ -369,6 +369,8 @@ pub fn router(state: Shared) -> Router {
         ))
         // For the machine that runs the copies, so without limits.
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
+        // The same answer for people and tools. No counts: it is public.
+        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/readyz", get(ready))
         .with_state(state)
 }

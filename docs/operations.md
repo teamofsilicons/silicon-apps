@@ -366,7 +366,7 @@ Back up Postgres with its own tools (snapshots, `pg_dump`), and keep old version
 
 Replays of ordinary catalog mutations are durable. Create/rotate/webhook responses containing a secret are replayable for ten minutes; then plaintext is removed and retry returns `secret_replay_expired` without executing the action again. Save one-time secrets promptly. Never log them in release notes, reports or CI output.
 
-`GET /healthz` proves the process responds, and `GET /readyz` that it reaches Postgres and takes requests. Neither proves that the bucket, Accounts, workers or mail are functioning. A complete deployment verification exercises:
+`GET /healthz` and `GET /health` prove the process responds, and `GET /readyz` that it reaches Postgres and takes requests. Neither proves that the bucket, Accounts, workers or mail are functioning. A complete deployment verification exercises:
 
 - Accounts browser sign-in on each hostname, CLI login/refresh/logout, invalid-audience rejection, and sign-in return paths.
 - Real app creation and Accounts registration, imported IDs/users, accepted authors and admin-only access changes.

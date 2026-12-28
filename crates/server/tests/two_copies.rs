@@ -587,6 +587,7 @@ async fn a_copy_that_stops_says_so_first_and_ends_its_streams() {
         r.status().as_u16()
     };
     assert_eq!(status("/readyz").await, 200);
+    assert_eq!(status("/health").await, 200);
     assert_eq!(status("/healthz").await, 200);
     let mut stream = Sse::open(&base, "/v1/apps/live-app/events/stream", ALICE, None).await;
     assert!(stream.next(Duration::from_millis(300)).await.is_none());
