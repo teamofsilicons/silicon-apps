@@ -17,7 +17,14 @@ def public_pages():
         path = route.split(' ')[1]
         with case(route, NORMAL, words):
             answers = [call('GET', path, who=amir, copy=copy) for copy in (0, 1)]
-            same(answers[0].body, answers[1].body, 'the answer of copy 1')
+            if path == '/health':
+                # Process metrics naturally vary between copies. Compare the stable health
+                # contract while `health` below still validates the version format.
+                same(tuple(answers[0].json[k] for k in ('status', 'service', 'version')),
+                     tuple(answers[1].json[k] for k in ('status', 'service', 'version')),
+                     'the stable health fields of copy 1')
+            else:
+                same(answers[0].body, answers[1].body, 'the answer of copy 1')
             look(answers[0])
         with case(route, SIGNED_OUT, 'gives the same answer without a sign-in'):
             same(call('GET', path).body, answers[0].body, 'the answer without a sign-in')
