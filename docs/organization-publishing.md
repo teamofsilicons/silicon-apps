@@ -1,14 +1,12 @@
 # Organization publishing, contacts and interface access
 
-The original organization publishing release is recorded in the [production verification](../deploy/verification-organization-publishing-2026-11-18.md). The subsequent release added organization author invitations and resource settings. [Release verification](../deploy/verification-developer-organization-authors-2026-11-18.md)
-
 ## Ownership and permissions
 
 Create an app with `POST /v1/apps` and an optional `organization_id`. A work account defaults to its home organization. Send an explicit JSON null to choose a personal publisher. The service checks Create permission before reserving an organization app. `GET /v1/organizations` returns the caller's live organization publishing context. The portal's Publisher selector shows organizations for which the caller has Create permission for that resource kind.
 
 Organization IDs own resources independently of the creator. Author records are attribution, not an authorization fallback. Every organization operation requires current membership, current access to the product and the relevant permission. Removing a member or team grant takes effect on the next request, including idempotency replays. Operations that continue in the background recheck Organizations through service credentials.
 
-Permissions are `create`, `read`, `edit`, `publish` and `manage`. Manage implies Read, Edit and Publish for existing resources; it does not imply Create. Edit and Publish imply Read. Organization owners/admins retain authority. A creator receives Read/Edit on the new resource; Create alone never grants Publish or Manage. Creation responses for organization resources omit server secrets. A manager issues a secret/key through the normal credential controls. Existing personal creation responses are unchanged.
+Permissions are `create`, `read`, `edit`, `publish` and `manage`. Manage implies Read, Edit and Publish for existing resources; it does not imply Create. Edit and Publish imply Read. Organization owners/admins retain authority. A creator receives Read/Edit on the new resource; Create alone never grants Publish or Manage. Creation responses for organization resources omit server secrets. A manager issues a secret/key through the normal credential controls. For a personal app the creation response has the `app_secret`.
 
 The **Organization** tab opens `/organizations` for organization owners and admins. Its settings apply grants to Apps, Interfaces, Cells, or all three. A grant names a current account UUID or team ID:
 
@@ -23,7 +21,6 @@ Per-resource policies omit resource kinds and cannot grant Create. Managers can 
 ```
 
 Private organization apps default to the whole organization. A restricted audience includes selected people/teams. Exclusions win over audience inclusion. Resource managers/readers retain their separately granted management access. Publishing permission is separate from audience access. Apps enforce this for listing, details, packages, downloads, storage and event visibility. Interfaces apply their audience to published listings and uploads. Cells management grants do not replace database RLS, linked-app user authentication or object-storage rules.
-
 
 ### Invite an organization as an author
 
@@ -52,11 +49,3 @@ Use `/openapi.json`, `/v1/capabilities` and `/.well-known/agent-card.json` to di
 Interfaces can search the catalog, display a listing and its API documentation, use cases, license, reviews and media, and resolve or download signed releases. Guarded app storage uses separate account and app proofs. Publishing, recovery, event streams and webhooks use the first-party Apps or Developer permissions documented in OpenAPI. Organization webhooks recheck authority for the target app before delivery.
 
 New publication requires a one-line tagline (maximum 60 characters) and an HTTPS interface API documentation URL. Existing publications are grandfathered. Listing metadata describes the app's actual API; it does not generate arbitrary endpoints for third-party apps.
-
-## Rollout and local verification
-
-Apply Accounts migrations `0040_organization_publishers.sql` and `0041_app_registry_lifecycle.sql`, and deploy Organizations' publishing/service-context routes first. The organization-author update also needs the exact publisher lookup in Organizations and Cells migration `0040_organization_authors.sql`. Then deploy Apps, Interfaces (migration `0008_resource_creator.sql`) and Cells (migrations `0038_organization_publishers.sql` and `0039_resource_creator.sql`) against that Organizations URL; deploy Contacts' `0004_developer_connection.sql` migration and API before the portal. Keep every vendored `silicon-publishing-policy` identical to the Organizations source. Apps/Cells/Interfaces service credentials are checked by Accounts for background authorization. Do not copy user sessions or service secrets into browser configuration.
-
-Environment settings: `SILICON_ORGANIZATIONS_BACKEND_URL` (Apps), `ACCOUNTS_ORGANIZATIONS_URL`, `INTERFACES_ORGANIZATIONS_URL`, `CELLS_ORGANIZATIONS_URL`, and the portal's `ORGANIZATIONS_API_URL` / `CONTACTS_API_URL`. All live context fetches fail closed for organization resources. Automatic app/interface Cell creation additionally requires Create and Manage on Cells because it configures credentials and links.
-
-Tests cover the shared evaluator, live team removal, departed members, cross-audience/service credential rejection, durable Accounts ownership, draft credential redaction, private visibility, scoped Contacts connect/disconnect, deletion/replay behavior and desktop/mobile portal flows. See the repositories' test commands and the developer portal E2E specification `organizations-contacts-delete.spec.ts`.
