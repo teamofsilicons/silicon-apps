@@ -18,6 +18,7 @@
  */
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import { About } from "@/components/app/about";
 import { SidebarLayout } from "@/components/app/app-layout";
 import { Compatibility } from "@/components/app/compatibility";
@@ -36,10 +37,11 @@ import type { App, Reviews as ReviewList } from "@/lib/types";
 
 type Props = { params: Promise<{ appId: string }>; searchParams?: Promise<Record<string, string | string[] | undefined>> };
 
-async function load(appId: string): Promise<App | null> {
+/** Asked once per request: the metadata and the page need the same answer. */
+const load = cache(async (appId: string): Promise<App | null> => {
   if (!APP_ID_PATTERN.test(appId)) return null;
   return apiOrNull<App>(`/v1/apps/${encodeURIComponent(appId)}`);
-}
+});
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { appId } = await params;

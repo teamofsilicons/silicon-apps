@@ -13,6 +13,7 @@
  */
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import { Avatar } from "@teamofsilicons/silicon-ui/avatar";
 import { Badge } from "@teamofsilicons/silicon-ui/badge";
 import { appsCount, nameOf } from "@/components/app/developer";
@@ -30,10 +31,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Props = { params: Promise<{ uuid: string }> };
 
-async function load(uuid: string): Promise<AuthorProfile | null> {
+/** Asked once per request: the metadata and the page need the same answer. */
+const load = cache(async (uuid: string): Promise<AuthorProfile | null> => {
   if (!UUID.test(uuid)) return null;
   return apiOrNull<AuthorProfile>(`/v1/authors/${encodeURIComponent(uuid)}?limit=${LIMIT}`);
-}
+});
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { uuid } = await params;
