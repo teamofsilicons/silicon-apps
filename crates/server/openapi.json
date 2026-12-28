@@ -8084,6 +8084,13 @@
           "display_name": {
             "type": "string"
           },
+          "pfp_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the photo, or null."
+          },
           "verified_emails": {
             "type": "array",
             "items": {
