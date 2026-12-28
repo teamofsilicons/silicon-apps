@@ -59,11 +59,13 @@ For the production store, register this callback on the `apps` Accounts applicat
 https://apps.teamofsilicons.com/v1/auth/callback
 ```
 
+The store redirects it to the same path of the backend, which ends the sign-in.
+
 The shared developer frontend retains the first-party `developer` application and uses `https://developers.teamofsilicons.com/auth/callback`. It keeps its session sealed on the server and forwards the verified developer bearer token through its Apps proxy. The Apps API accepts that exact audience only on authoring routes, checks live token-family/account state and still enforces app author/admin UUIDs. Store reviews, install accounting and reports require Apps-scoped authorization.
 
 The store's own origin (`SILICON_APPS_URL`) is always allowed. Add any other website that calls the API from a browser to `APPS_ALLOWED_ORIGINS`. Store OAuth attempts bind the selected allowed origin to their browser state. Unlisted origins cannot perform cookie-authenticated mutations.
 
-Cookies are HttpOnly, SameSite=Lax and Secure when `SILICON_APPS_URL` is HTTPS. They belong to the store's address and are never set for the backend's. They are host-specific: the two websites may each need their own Accounts sign-in redirect. The API names uploaded media `/v1/apps/.../media/...`; the store reads it for its pages at `/api/v1/apps/.../media/...`, so private and draft images use the session of the current website. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
+Cookies are HttpOnly, SameSite=Lax and Secure when `SILICON_APPS_URL` is HTTPS. The API sets the session cookie, `silicon_apps_session`. When its own host is below the store's, as `backend.apps.teamofsilicons.com` is below `apps.teamofsilicons.com`, the cookie gets the store's host as its `Domain`, so the browser sends it to both: the API serves the pages' own requests, and the store's server draws pages for the visitor. Otherwise, as on this computer, it has no `Domain`. Every host below the store's receives this cookie, so never serve pages there that other people write. Only the store's origin may read answers in a browser with the cookie (CORS); a change with the cookie also needs an allowed `Origin`. Until 30 days after the website of 2026-12-29 is live, the API also sets and accepts the cookie's old name, `apps_session`, for the API's host only. The API names uploaded media `/v1/apps/.../media/...`, and pages load it from the API's address, so private and draft images use the visitor's session. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
 
 OAuth codes, SLTs and rotating refresh tokens are one-use credentials. Catalog idempotency does not make an already consumed auth credential reusable. If an auth exchange has an unknown outcome, use the appropriate new sign-in/refresh flow rather than repeatedly submitting the consumed credential.
 
@@ -116,9 +118,9 @@ Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Emp
 | `APPS_STOP_DELAY_SECONDS`     | `5`                                   | How long a stopping copy still takes requests while `/readyz` already says 503, at most 15. |
 | `TRUSTED_PROXY_NETWORKS`      | Empty                                 | Networks of the load balancers whose `X-Forwarded-For` is believed. The infrastructure sets it. |
 | `SILICON_APPS_BACKEND_URL`         | `http://<bind>`                       | This API's own public address. |
-| `SILICON_APPS_URL`                 | The official store, or this API's address | The store's address: links, sign-in's return address, secure cookies, and the browser origin that may write. |
+| `SILICON_APPS_URL`                 | The official store, or this API's address | The store's address: links, sign-in's return address, the session cookie's host and `Secure`, and the browser origin that may read with the cookie and write. |
 | `SILICON_APPS_PAGES_KEY`           | Unset                                 | At least 32 random characters, the same on the store's server, so each visitor keeps their own request limit. |
-| `APPS_ALLOWED_ORIGINS`             | Empty                                 | More comma-separated HTTP(S) origins that may call from a browser, with no path/query/fragment. |
+| `APPS_ALLOWED_ORIGINS`             | Empty                                 | More comma-separated HTTP(S) origins whose requests may change something with the session cookie, with no path/query/fragment. They cannot read answers across origins; only `SILICON_APPS_URL` can. |
 | `APPS_DEV_AUTH`               | Off                                   | `1` enables explicit loopback fixture bearer identities. Never expose this mode through a public proxy. |
 | `SILICON_ACCOUNTS_BACKEND_URL`     | `https://backend.accounts.teamofsilicons.com` | Accounts' backend; its sign-in page, token issuer and keys are read from there. |
 | `SILICON_ORGANIZATIONS_BACKEND_URL` | `https://backend.organizations.teamofsilicons.com` | Organizations' backend. |
@@ -139,7 +141,7 @@ Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Emp
 
 Silicon Apps records no telemetry. The retired `APPS_TELEMETRY`, `APPS_TELEMETRY_ENABLED`, `APPS_TELEMETRY_KEY`, `APPS_TELEMETRY_TABLE_KEY`, `APPS_TELEMETRY_URL`, `SPACE_STATION_URL` and `SPACE_STATION_HOME` variables are ignored; the API names any that are set when it starts so they can be removed.
 
-The frontend’s preferred production configuration leaves `VITE_APPS_API_URL` unset and proxies `/v1` on each website to the same backend. `APPS_API_PROXY` changes the Vite development proxy target. A cross-origin `VITE_APPS_API_URL` additionally needs correctly configured credentialed proxy/CORS/cookie behavior; the deployment examples use same-origin requests.
+The frontend’s preferred production configuration leaves `VITE_APPS_API_URL` unset and proxies `/v1` on each website to the same backend. `APPS_API_PROXY` changes the Vite development proxy target. The API answers cross-origin reads only for `SILICON_APPS_URL` and allows no cross-origin writes from scripts, so this older frontend (`web/`) needs same-origin requests.
 
 ### Isolated development authentication
 
@@ -281,7 +283,7 @@ The selected registry needs a signed, public `silicon-mcp` production build for 
 
 Build the store with `npm --prefix web ci` and `npm --prefix web run build`. Install `web/dist` as static files, with history fallback to `index.html`. Its root opens `/store`; `/docs` and `/settings` remain store routes. Creation and management links go to the common developer frontend, and legacy `/developer` routes redirect there. Build and deploy the existing Next.js frontend in `silicon-accounts/developer` with the Accounts deployment tooling; it owns authoring and Accounts configuration in one workspace.
 
-The live store is the Next.js project in [store/](../store/README.md), hosted on Vercel at `apps.teamofsilicons.com`. It is no API: its server calls `backend.apps.teamofsilicons.com`, and passes on only what its pages read in the browser (pictures, live events and signing in). [deploy/Caddyfile](../deploy/Caddyfile) serves only the API, there. The common Apps and Accounts developer frontend is at `developers.teamofsilicons.com`; the store redirects the singular hostname and its old management paths there. Configure both websites' distinct Accounts callbacks and use the values in [the API environment example](../deploy/api.env.example). Keep backend and runner listeners private. The API systemd unit is distinct from the per-user CLI updater service.
+The live store is the Next.js project in [store/](../store/README.md), hosted on Vercel at `apps.teamofsilicons.com`. It is no API: its server and its pages call `backend.apps.teamofsilicons.com`. Only for the command line up to 0.4.1 it still passes `/v1` on ([store/README.md](../store/README.md#the-api-and-this-address)). [deploy/Caddyfile](../deploy/Caddyfile) serves only the API, there. The common Apps and Accounts developer frontend is at `developers.teamofsilicons.com`; the store redirects the singular hostname and its old management paths there. Configure both websites' distinct Accounts callbacks and use the values in [the API environment example](../deploy/api.env.example). Keep backend and runner listeners private. The API systemd unit is distinct from the per-user CLI updater service.
 
 Any number of API copies may share one Postgres and one bucket. Changes, limits, webhooks and mail are coordinated through Postgres, so nothing happens twice, and a copy that stops loses nothing. [deploy/pods/README.md](../deploy/pods/README.md) has the test for it.
 

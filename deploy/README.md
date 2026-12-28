@@ -15,7 +15,7 @@ These files are installation templates. No infrastructure, domains, credentials,
 
 Create the named service users and install reviewed environment files with restricted permissions. Each release at `/opt/silicon-apps/releases/<revision>` holds `bin/`, `deploy/` and `runner/`, and the `current` symlink selects one atomically; `install.py` does all of this. Use the corresponding release's API executable in the supervised service. Do not run a development server as the public web service. Linux units are examples for systemd; macOS validation hosts need their own supervised Python runner with `sandbox-exec` available. Windows hosts need compatible Hyper-V container infrastructure or a separate isolated protocol worker. These examples do not provision either. The user’s `apps daemon install` manages the client updater and is separate from these backend units.
 
-Register the store callback on the `apps` Accounts application. It stays on the store's address, because that is where the session cookie belongs:
+Register the store callback on the `apps` Accounts application. It is on the store's address, and the store redirects it to the API, which ends the sign-in and sets the session cookie for both hosts:
 
 ```text
 https://apps.teamofsilicons.com/v1/auth/callback
