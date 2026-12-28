@@ -15,19 +15,23 @@ def public_pages():
 
     def page(route, look, words, signed_in=True):
         path = route.split(' ')[1]
+        def stable_health(answer):
+            return tuple(answer.json[k] for k in ('status', 'service', 'version'))
         with case(route, NORMAL, words):
             answers = [call('GET', path, who=amir, copy=copy) for copy in (0, 1)]
             if path == '/health':
                 # Process metrics naturally vary between copies. Compare the stable health
                 # contract while `health` below still validates the version format.
-                same(tuple(answers[0].json[k] for k in ('status', 'service', 'version')),
-                     tuple(answers[1].json[k] for k in ('status', 'service', 'version')),
-                     'the stable health fields of copy 1')
+                same(stable_health(answers[0]), stable_health(answers[1]), 'the stable health fields of copy 1')
             else:
                 same(answers[0].body, answers[1].body, 'the answer of copy 1')
             look(answers[0])
         with case(route, SIGNED_OUT, 'gives the same answer without a sign-in'):
-            same(call('GET', path).body, answers[0].body, 'the answer without a sign-in')
+            answer = call('GET', path)
+            if path == '/health':
+                same(stable_health(answer), stable_health(answers[0]), 'the stable health fields without a sign-in')
+            else:
+                same(answer.body, answers[0].body, 'the answer without a sign-in')
         no_sense(route, SOMEONE_ELSE, OPEN)
         with case(route, WRONG, 'refuses an unknown version of the API and another method'):
             call('GET', path, headers={'Apps-Version': '1999-01-01'}, expect=400, code='unsupported_api_version')
