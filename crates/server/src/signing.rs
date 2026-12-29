@@ -564,7 +564,7 @@ fn key_not_found() -> ApiError {
         StatusCode::NOT_FOUND,
         "author_key_not_found",
         "No author key with this ID belongs to your account.",
-        "List your keys with GET /keys or silicon-apps keys list.",
+        "List your keys with GET /v1/keys or silicon-apps keys list.",
     )
 }
 async fn author_key(conn: &mut PgConnection, owner_uuid: &str, key_id: &str) -> Result<Value> {
@@ -610,7 +610,7 @@ pub fn invalid_author_signature(message: String, details: Value) -> ApiError {
     error
 }
 
-/// `GET /keys`, `POST /keys` and `DELETE /keys/{key_id}`: the
+/// `GET /v1/keys`, `POST /v1/keys` and `DELETE /v1/keys/{key_id}`: the
 /// signed-in account's author keys.
 pub async fn handle(
     s: &crate::Shared,

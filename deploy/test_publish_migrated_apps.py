@@ -231,7 +231,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(p.verified_packages(self.bundle, self.meta)[0]), 6)
         path = self.bundle / self.meta['reports'][0]; report = json.loads(path.read_text())
         original = report['command_results'][1]['stdout']
-        for invalid in ['https://backend.briefcase.teamofsilicons.com/api/', 'https://api.briefcase.teamofsilicons.com', 'https://api.briefcase.teamofsilicons.com/api/other']:
+        for invalid in ['https://backend.briefcase.teamofsilicons.com/api/v1/', 'https://api.briefcase.teamofsilicons.com', 'https://api.briefcase.teamofsilicons.com/api/v1/other']:
             report['command_results'][1]['stdout'] = original.replace(p.API_ORIGINS['briefcase'], invalid)
             path.write_text(json.dumps(report))
             with self.subTest(invalid=invalid), self.assertRaises(ValueError): p.verified_packages(self.bundle, self.meta)

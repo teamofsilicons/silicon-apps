@@ -2,7 +2,7 @@
 
 Live event feeds support Ting 0.4 receiver sessions with cursor recovery and direct-delivery fallback. See [Ting session integration](docs/ting-sessions.md) for the API, CLI, privacy model and deployment setup.
 
-Create, publish, discover, and install native CLIs and hosted MCP tools for Carbons and Silicons. This repository contains the Apps service, its primary Rust client, package tooling, the `silicon-apps` CLI and updater, and the store frontend. The shared Apps and Accounts developer frontend lives in the sibling `silicon-accounts/developer` project and is served at `developers.teamofsilicons.com`.
+Create, publish, discover, and install native CLIs and hosted MCP tools for Carbons and Silicons. This repository contains the Apps service, its primary Rust client, package tooling, the `silicon-apps` CLI and updater, and the store frontend. The shared Apps and Accounts developer frontend lives in the `silicon-developers` repository and is served at `developers.teamofsilicons.com`.
 
 The requirements live in [understanding/UNDERSTANDING.md](understanding/UNDERSTANDING.md). Authors can publish a CLI, an MCP endpoint, or both. Publication is immediate. The team reviews each newly published app separately for a Silicon Friendly level.
 
@@ -10,7 +10,7 @@ Apps can optionally define [per-user settings storage](docs/user-storage.md): a 
 
 ## Run locally
 
-Requirements: Rust 1.98 or newer, a C compiler, Node.js 22.12 or newer, npm, and Python 3.11 or newer for the package runner. The official Silicon Accounts Rust client comes from crates.io (`silicon-accounts-client`); building Apps does not require a sibling checkout. Real sign-in and authoring require a running Silicon Accounts deployment with the Apps integration described in [operations](docs/operations.md#connect-silicon-accounts).
+Requirements: Rust 1.98 or newer, a C compiler, Docker or a Postgres 18 of your own, Node.js 24 or newer, npm, pnpm 10 for the store, and Python 3.11 or newer for the package runner. The official Silicon Accounts Rust client comes from crates.io (`silicon-accounts-client`); building Apps does not require a sibling checkout. Real sign-in and authoring require a running Silicon Accounts deployment with the Apps integration described in [operations](docs/operations.md#connect-silicon-accounts).
 
 From this directory:
 
@@ -20,7 +20,17 @@ cp deploy/local.env.example .env
 bash scripts/dev.sh
 ```
 
-Open [the store](http://127.0.0.1:4311/store). The API listens at `127.0.0.1:4310`; Vite proxies `` to it. Creation and management links open [the shared developer portal](https://developers.teamofsilicons.com); use `VITE_DEVELOPERS_URL` to select a local instance of the Accounts developer project. With a runner token configured, the helper also starts the isolated runner at `127.0.0.1:4312`. Service logs are under `.dev/logs/`.
+The API listens at `127.0.0.1:4310`. The helper also starts the earlier frontend, [`web/`](web/README.md), at [127.0.0.1:4311](http://127.0.0.1:4311/store). With a runner token configured, it starts the isolated runner at `127.0.0.1:4312` too. Service logs are under `.dev/logs/`.
+
+The store itself is [`store/`](store/README.md). Start it against that API in another terminal:
+
+```sh
+cd store
+pnpm install
+pnpm dev
+```
+
+Open [the store](http://127.0.0.1:8710). Its server and its pages call the API at the API's own address. To sign in there, set `SILICON_APPS_URL=http://127.0.0.1:8710` in `.env`. Creation and management links open [the shared developer portal](https://developers.teamofsilicons.com); set `SILICON_DEVELOPERS_URL` for the store to use a local one.
 
 Without configured Accounts or runners, public browsing still works, but there are initially no published apps. Sign-in, global app creation, and package validation report their missing dependencies. The frontend does not insert demo listings. For a CLI-only isolated fixture environment, see [development authentication](docs/operations.md#isolated-development-authentication).
 
@@ -131,19 +141,22 @@ Search and categories include published apps without a badge by default, even wh
 | `crates/cli`                                 | Stateful `silicon-apps` CLI built on the client package; bundled command tree and instructive docs.                                                                                                   |
 | `crates/server`                              | Accounts authorization, catalog/access/reviews/history, records in Postgres, packages and media in S3, idempotency and delivery outbox.                                                                  |
 | [`runner`](runner/README.md)                 | Authenticated target-routing gateway and isolated worker: native macOS, Linux Docker and a Windows Hyper-V container command path. Provisioning and target verification remain operator work. |
-| [`web`](web/README.md)                       | React store using actual [Arc UI](https://uiarc.dev/) free components. Creation and management open the common Apps and Accounts portal. [Source provenance and MIT notice](web/vendor/uiarc/PROVENANCE.md) are retained. |
+| `crates/storage`                             | How the server and `crates/move-data` reach Postgres and S3.                                                                                                                                  |
+| `crates/move-data`                           | Copies the SQLite database and files of the old server to Postgres and S3, and compares them. See [the move](deploy/pods/README.md).                                                          |
+| [`store`](store/README.md)                   | The store at `apps.teamofsilicons.com`: a Next.js site on Vercel that calls the API at `backend.apps.teamofsilicons.com`.                                                                     |
+| [`web`](web/README.md)                       | The earlier Vite store, which `scripts/dev.sh` starts. It is not deployed. [Source provenance](web/vendor/silicon-ui/PROVENANCE.md) and the MIT notices are retained.                         |
 | [`API_CONTRACT.md`](API_CONTRACT.md)         | User-facing HTTP contract, payloads, authentication and error semantics.                                                                                                                      |
 | [`docs/operations.md`](docs/operations.md)   | Accounts integration, environment variables, nine-target runner provisioning, mail, deployment and recovery.                                                                                  |
-| [`deploy`](deploy/README.md)                 | Example environment files, Caddy routing and systemd units.                                                                                                                                   |
+| [`deploy`](deploy/README.md)                 | The pods of the live API, example environment files, Caddy routing and systemd units.                                                                                                                                   |
 
 ## Verify
 
-The [requirements audit](docs/requirements-coverage.md) maps each capability to its implementation and evidence. [Local verification](docs/verification.md) records the initial service flows. [Deployment status](docs/deployment-status.md) records published artifacts, live infrastructure and the remaining public activation gates.
+The [requirements audit](docs/requirements-coverage.md) maps each capability to its implementation and evidence. [Local verification](docs/verification.md) records the initial service flows. [Deployment status](docs/deployment-status.md) is the record of 8 October 2026.
 
 ```sh
 cargo fmt --all -- --check
 cargo check --workspace --locked
-cargo test --workspace --locked
+scripts/with-postgres.sh scripts/with-files.sh cargo test --workspace --locked
 python3 -m venv .dev/runner-venv
 .dev/runner-venv/bin/pip install -r runner/requirements.txt
 .dev/runner-venv/bin/python -m unittest discover -s runner -v
@@ -154,6 +167,8 @@ npx playwright install --with-deps chrome
 npm test
 ```
 
+`scripts/with-postgres.sh` and `scripts/with-files.sh` start a Postgres and an S3 service in Docker for the tests. The store's checks are in [store/README.md](store/README.md#check-it).
+
 Browser tests use API fixtures to verify contract behavior, private views, one-time secrets, review writes, upload failures, save failure recovery, keyboard focus and responsive layouts. They do not prove a deployed Accounts flow or a provisioned native runner. macOS runner isolation tests execute only on supported macOS hosts; native Windows and all Linux target execution need their own provisioned validation evidence.
 
-CI runs these checks. A manually triggered package-artifact workflow builds a limited native target matrix and retains archives/checksums as workflow artifacts. It does not publish an app, push a GitHub release, publish crates, or deploy either domain. See [release delivery](docs/operations.md#build-and-deliver-releases) for the remaining operations and external integration checks.
+CI runs these checks. A manually triggered package-artifact workflow builds all nine native targets and retains archives/checksums as workflow artifacts. It can stage them on a draft GitHub release. It does not publish an app, a GitHub release or crates, or deploy either domain. See [release delivery](docs/operations.md#build-and-deliver-releases) for the remaining operations and external integration checks.

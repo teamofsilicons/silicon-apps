@@ -17,6 +17,7 @@ import uuid
 STATE = '/tmp/state.json'
 HOOKS = '/tmp/hooks'
 ALICE = 'dev:alice:c:alice'
+OLD_SESSION = 'apps_session'  # the cookie of the old server
 PHOTOGRAPH = '/tmp/photograph.json'
 ONE_COPY = os.environ.get('ONE_COPY') == '1'  # the old server is only one: it gets what is meant for copy 2 too
 REASON = 'This target is left out because the app only exists for the two copies test. ' * 3
@@ -70,7 +71,7 @@ UPLOAD = {'Content-Type': 'application/gzip', 'X-Apps-Platform-Confirmed': 'true
 
 
 def release(port, app, package_id, version):
-    return ok(port, 'POST', f'/apps/{app}/releases', {
+    return ok(port, 'POST', f'/v1/apps/{app}/releases', {
         'version': version, 'package_ids': [package_id], 'notes': 'x',
         'unsupported_targets': {'linux-x86_64': REASON, 'windows-x86_64': REASON}})
 
@@ -87,7 +88,7 @@ class Neighbour(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         base = 'http://127.0.0.1:8090'
-        self.answer({'issuer': base, 'authorization_endpoint': base + '/authorize', 'token_endpoint': base + '/oauth/token',
+        self.answer({'issuer': base, 'authorization_endpoint': base + '/authorize', 'token_endpoint': base + '/v1/oauth/token',
                      'jwks_uri': base + '/.well-known/jwks.json', 'keys': []})
 
     def do_POST(self):
@@ -140,35 +141,35 @@ def cookies(response):
 
 def share():
     app = 'two-copies'
-    ok(8081, 'POST', '/apps', {'app_id': app, 'name': 'Two copies'})
-    check(ok(8082, 'GET', f'/apps/{app}')['name'] == 'Two copies', 'copy 2 does not know the new app')
+    ok(8081, 'POST', '/v1/apps', {'app_id': app, 'name': 'Two copies'})
+    check(ok(8082, 'GET', f'/v1/apps/{app}')['name'] == 'Two copies', 'copy 2 does not know the new app')
     # Changes in turn on both copies: none may write over the other's.
     for n in range(20):
-        ok(8081 + n % 2, 'PATCH', f'/apps/{app}', {'description': f'description {n}', 'tags': [f'tag-{n}']})
-        seen = ok(8082 - n % 2, 'GET', f'/apps/{app}')
+        ok(8081 + n % 2, 'PATCH', f'/v1/apps/{app}', {'description': f'description {n}', 'tags': [f'tag-{n}']})
+        seen = ok(8082 - n % 2, 'GET', f'/v1/apps/{app}')
         check(seen['description'] == f'description {n}', f'change {n} is not on the other copy')
     # And at the same time.
     results = []
     def create(n):
-        results.append(request(8081 + n % 2, 'POST', '/apps', {'app_id': f'same-time-{n}', 'name': str(n)})[0])
+        results.append(request(8081 + n % 2, 'POST', '/v1/apps', {'app_id': f'same-time-{n}', 'name': str(n)})[0])
     together([lambda n=n: create(n) for n in range(16)])
     check(results == [200] * 16, f'16 changes at the same time gave {results}')
     for n in range(16):
-        ok(8082 - n % 2, 'GET', f'/apps/same-time-{n}')
+        ok(8082 - n % 2, 'GET', f'/v1/apps/same-time-{n}')
     # The same request to both copies counts once.
     key, body = str(uuid.uuid4()), {'app_id': 'only-once', 'name': 'Once'}
     results.clear()
-    together([lambda port=port: results.append(request(port, 'POST', '/apps', body, key=key)[0]) for port in (8081, 8082) * 4])
+    together([lambda port=port: results.append(request(port, 'POST', '/v1/apps', body, key=key)[0]) for port in (8081, 8082) * 4])
     check(results == [200] * 8, f'the same request 8 times gave {results}')
 
     data = package(app, 3_000_000)
-    uploaded = ok(8081, 'POST', f'/apps/{app}/packages/macos-aarch64', data, UPLOAD)
+    uploaded = ok(8081, 'POST', f'/v1/apps/{app}/packages/macos-aarch64', data, UPLOAD)
     release(8082, app, uploaded['id'], '1.0.0')
-    path = f'/apps/{app}/packages/{uploaded["id"]}/download'
+    path = f'/v1/apps/{app}/packages/{uploaded["id"]}/download'
     for port in (8081, 8082):
         status, got, _ = request(port, 'GET', path)
         check(status == 200 and got == data, f'port {port} sends another package ({status})')
-    resolved = [ok(port, 'GET', f'/apps/{app}/resolve?target=macos-aarch64&channel=development') for port in (8081, 8082)]
+    resolved = [ok(port, 'GET', f'/v1/apps/{app}/resolve?target=macos-aarch64&channel=development') for port in (8081, 8082)]
     check(resolved[0] == resolved[1], 'the copies describe the release differently')
     signature = resolved[1].get('signature') or {}
     check(signature.get('signature') and signature['manifest']['sha256'] == hashlib.sha256(data).hexdigest(), 'the release is not signed')
@@ -176,20 +177,20 @@ def share():
     check(keys[0] == keys[1] and signature['key_id'] in [k['key_id'] for k in keys[0]], 'the copies have different signing keys')
 
     picture = b'\x89PNG\r\n\x1a\n' + random.randbytes(50_000)
-    media = ok(8082, 'POST', f'/apps/{app}/media', picture, {'Content-Type': 'image/png'})
+    media = ok(8082, 'POST', f'/v1/apps/{app}/media', picture, {'Content-Type': 'image/png'})
     status, got, response = request(8081, 'GET', media['url'])
     check(status == 200 and got == picture and response.getheader('Content-Type') == 'image/png', 'the picture is not on the other copy')
 
     # Sign-in starts on copy 1, comes back to copy 2, and copy 1 knows the person.
-    status, _, response = request(8081, 'GET', '/auth/login?return_to=/', token=None)
+    status, _, response = request(8081, 'GET', '/v1/auth/login?return_to=/', token=None)
     check(status in (302, 303, 307), f'sign-in says {status}')
     state = urllib.parse.parse_qs(urllib.parse.urlsplit(response.getheader('Location')).query)['state'][0]
-    status, body, response = request(8082, 'GET', f'/auth/callback?state={state}&code=x', token=None, headers={'Cookie': cookies(response)})
+    status, body, response = request(8082, 'GET', f'/v1/auth/callback?state={state}&code=x', token=None, headers={'Cookie': cookies(response)})
     check(status in (302, 303, 307), f'the way back from sign-in says {status}: {body[:300]!r}')
     session = cookies(response).split(';')[0]
-    check(session.startswith('apps_session='), 'no session was given')
+    check(session.split('=')[0] in ('silicon_apps_session', OLD_SESSION), 'no session was given')
     for port in (8081, 8082):
-        check(ok(port, 'GET', '/me', token=None, headers={'Cookie': session})['id'] == 'c:alice', 'the session is not known')
+        check(ok(port, 'GET', '/v1/me', token=None, headers={'Cookie': session})['id'] == 'c:alice', 'the session is not known')
     with open(STATE, 'w') as out:
         json.dump({'app': app, 'package': uploaded['id'], 'sha256': hashlib.sha256(data).hexdigest(), 'resolved': resolved[0],
                    'picture': media['url'], 'picture_sha256': hashlib.sha256(picture).hexdigest(), 'session': session}, out)
@@ -208,7 +209,7 @@ class Stream:
     def __init__(self, port):
         self.events, self.ended = [], False
         self.connection = http.client.HTTPConnection('127.0.0.1', port, timeout=60)
-        self.connection.request('GET', '/events/stream', headers={'Authorization': 'Bearer ' + ALICE, 'Accept': 'text/event-stream'})
+        self.connection.request('GET', '/v1/events/stream', headers={'Authorization': 'Bearer ' + ALICE, 'Accept': 'text/event-stream'})
         self.response = self.connection.getresponse()
         check(self.response.status == 200, f'the stream says {self.response.status}')
         threading.Thread(target=self.read, daemon=True).start()
@@ -238,7 +239,7 @@ def live():
         time.sleep(0.5)
         for n in range(5):
             app = f'live-{listen}-{n}'
-            ok(change, 'POST', '/apps', {'app_id': app, 'name': 'Live'})
+            ok(change, 'POST', '/v1/apps', {'app_id': app, 'name': 'Live'})
             start = time.time()
             check(stream.wait(app), f'an event from port {change} did not reach the stream on port {listen}')
             slowest = max(slowest, time.time() - start)
@@ -270,10 +271,10 @@ def delivered(want, seconds=40):
 
 
 def once():
-    ok(8081, 'POST', '/apps', {'app_id': 'hooked', 'name': 'Hooked'})
-    ok(8082, 'POST', '/subscriptions', {'app_id': 'hooked', 'types': ['*'], 'delivery': {'mode': 'webhook', 'url': 'http://127.0.0.1:8090/hook'}})
+    ok(8081, 'POST', '/v1/apps', {'app_id': 'hooked', 'name': 'Hooked'})
+    ok(8082, 'POST', '/v1/subscriptions', {'app_id': 'hooked', 'types': ['*'], 'delivery': {'mode': 'webhook', 'url': 'http://127.0.0.1:8090/hook'}})
     data = package('hooked', 1000)
-    package_id = ok(8081, 'POST', '/apps/hooked/packages/macos-aarch64', data, UPLOAD)['id']
+    package_id = ok(8081, 'POST', '/v1/apps/hooked/packages/macos-aarch64', data, UPLOAD)['id']
     want = [f'1.0.{n}' for n in range(12)]
     for n, version in enumerate(want):
         release(8081 + n % 2, 'hooked', package_id, version)
@@ -282,8 +283,8 @@ def once():
 
 def stopping():
     """Slow uploads, many small requests and webhooks run on copy 1 while it is stopped."""
-    ok(8082, 'POST', '/apps', {'app_id': 'stopping', 'name': 'Stopping'})
-    hooked = ok(8082, 'POST', '/apps/hooked/packages/macos-aarch64', package('hooked', 1000), UPLOAD)['id']
+    ok(8082, 'POST', '/v1/apps', {'app_id': 'stopping', 'name': 'Stopping'})
+    hooked = ok(8082, 'POST', '/v1/apps/hooked/packages/macos-aarch64', package('hooked', 1000), UPLOAD)['id']
     released = []
     stream = Stream(8081)
     uploads, problems, counts, moved = [], [], {8081: 0, 8082: 0}, []
@@ -293,7 +294,7 @@ def stopping():
         data = package('stopping', 400_000)
         connection = http.client.HTTPConnection('127.0.0.1', 8081, timeout=60)
         try:
-            connection.putrequest('POST', '/apps/stopping/packages/macos-aarch64')
+            connection.putrequest('POST', '/v1/apps/stopping/packages/macos-aarch64')
             for name, value in {**UPLOAD, 'Authorization': 'Bearer ' + ALICE, 'Idempotency-Key': str(uuid.uuid4()), 'Content-Length': str(len(data))}.items():
                 connection.putheader(name, value)
             connection.endheaders()
@@ -320,14 +321,14 @@ def stopping():
             began = time.time()
             early = not os.path.exists('/tmp/stopping')
             try:
-                status = request(port, 'POST', '/apps', body, key=key)[0]
+                status = request(port, 'POST', '/v1/apps', body, key=key)[0]
             except (OSError, http.client.HTTPException) as error:
                 status = error
             if port == 8081 and status != 200 and not early:
                 # A stopping copy takes no new work. The same request goes to the other copy, as a load balancer does it.
                 moved.append(repr(status))
                 port = 8082
-                status = request(port, 'POST', '/apps', body, key=key)[0]
+                status = request(port, 'POST', '/v1/apps', body, key=key)[0]
             if status != 200:
                 problems.append(f'a request to port {port} got {status!r}, {time.time() - began:.2f} s after it began')
             counts[port] += 1
@@ -359,7 +360,7 @@ def stopping():
     for thread in threads[4:]:
         thread.join()
     for package_id, data in uploads:
-        status, got, _ = request(8082, 'GET', f'/apps/stopping/packages/{package_id}/download')
+        status, got, _ = request(8082, 'GET', f'/v1/apps/stopping/packages/{package_id}/download')
         if status != 200 or got != data:
             problems.append(f'copy 2 cannot send an upload that copy 1 accepted ({status})')
     end = time.time() + 5
@@ -378,22 +379,26 @@ def again():
     with open(STATE) as file:
         state = json.load(file)
     for port in (8081, 8082):
-        got = request(port, 'GET', f'/apps/{state["app"]}/packages/{state["package"]}/download')[1]
+        got = request(port, 'GET', f'/v1/apps/{state["app"]}/packages/{state["package"]}/download')[1]
         check(hashlib.sha256(got).hexdigest() == state['sha256'], 'the package is gone')
         check(hashlib.sha256(request(port, 'GET', state['picture'])[1]).hexdigest() == state['picture_sha256'], 'the picture is gone')
-        now = ok(port, 'GET', f'/apps/{state["app"]}/resolve?target=macos-aarch64&channel=development')
+        now = ok(port, 'GET', f'/v1/apps/{state["app"]}/resolve?target=macos-aarch64&channel=development')
         found = list(differences(state['resolved'], now, 'the release'))
         check(not found, '\n  '.join(found[:5]))
-        check(ok(port, 'GET', '/me', token=None, headers={'Cookie': state['session']})['id'] == 'c:alice', 'the person is signed out')
-        ok(port, 'POST', '/apps', {'app_id': f'again-{port}', 'name': 'Again'})
+        if state['session'].startswith(OLD_SESSION + '='):
+            # Everybody signs in once more with the first server that knows only the new cookie.
+            check(request(port, 'GET', '/v1/me', token=None, headers={'Cookie': state['session']})[0] == 401, 'the old session still works')
+        else:
+            check(ok(port, 'GET', '/v1/me', token=None, headers={'Cookie': state['session']})['id'] == 'c:alice', 'the person is signed out')
+        ok(port, 'POST', '/v1/apps', {'app_id': f'again-{port}', 'name': 'Again'})
 
 
 def old_ready():
-    ok(8081, 'GET', '/apps', token=None)
+    ok(8081, 'GET', '/v1/apps', token=None)
 
 
-PAGES = ['/me', '/apps', '/apps/two-copies', '/apps/hooked', '/apps/only-once', '/subscriptions', '/events',
-         '/apps/two-copies/resolve?target=macos-aarch64&channel=development', '/.well-known/silicon-apps-keys.json']
+PAGES = ['/v1/me', '/v1/apps', '/v1/apps/two-copies', '/v1/apps/hooked', '/v1/apps/only-once', '/v1/subscriptions', '/v1/events',
+         '/v1/apps/two-copies/resolve?target=macos-aarch64&channel=development', '/.well-known/silicon-apps-keys.json']
 
 
 def photograph():
@@ -425,7 +430,7 @@ def compare():
 
 
 def carry_on():
-    package_id = ok(8081, 'POST', '/apps/hooked/packages/macos-aarch64', package('hooked', 1000), UPLOAD)['id']
+    package_id = ok(8081, 'POST', '/v1/apps/hooked/packages/macos-aarch64', package('hooked', 1000), UPLOAD)['id']
     want = [f'3.0.{n}' for n in range(4)]
     for n, version in enumerate(want):
         release(8081 + n % 2, 'hooked', package_id, version)
@@ -434,7 +439,7 @@ def carry_on():
 
 def still():
     for port in (8081, 8082):
-        ok(port, 'GET', f'/apps/again-{port}')
+        ok(port, 'GET', f'/v1/apps/again-{port}')
 
 
 if __name__ == '__main__':

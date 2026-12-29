@@ -83,7 +83,7 @@ async fn concurrent_updates_and_schema_growth_respect_saved_values() {
         call(
             &app,
             "PUT",
-            "/apps/notes/storage-schema",
+            "/v1/apps/notes/storage-schema",
             Some(ALICE),
             definition.clone(),
             Some("large-schema")
@@ -113,7 +113,7 @@ async fn concurrent_updates_and_schema_growth_respect_saved_values() {
         call(
             &app,
             "PUT",
-            "/apps/notes/storage-schema",
+            "/v1/apps/notes/storage-schema",
             Some(ALICE),
             definition,
             Some("overflow-schema")
@@ -149,7 +149,7 @@ async fn fixture() -> (
     let proofs: Proofs = Arc::default();
     let p = proofs.clone();
     let verifier = Router::new().route(
-        "/proofs/verify",
+        "/v1/proofs/verify",
         post(
             move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
                 let p = p.clone();
@@ -176,7 +176,7 @@ async fn fixture() -> (
     );
     let contexts = proofs.clone();
     let verifier = verifier.route(
-        "/integrations/silicon-apps/publishing/accounts/{uuid}",
+        "/v1/integrations/silicon-apps/publishing/accounts/{uuid}",
         get(
             move |axum::extract::Path(uuid): axum::extract::Path<String>| {
                 let contexts = contexts.clone();
@@ -271,7 +271,7 @@ async fn storage(
         headers.push(("X-App-Verification", owner));
     }
     let path = format!(
-        "/apps/{target}/storage/users/{user}{}",
+        "/v1/apps/{target}/storage/users/{user}{}",
         if reset { "/reset" } else { "" }
     );
     send(app, method, &path, None, body, key, &headers).await
@@ -444,7 +444,7 @@ async fn authorization_matrix_and_revoked_idempotent_replays() {
         let r = send(
             &app,
             "GET",
-            &format!("/apps/notes/storage/users/{USER}"),
+            &format!("/v1/apps/notes/storage/users/{USER}"),
             token,
             None,
             None,
@@ -558,7 +558,7 @@ async fn schema_management_and_atomic_validation() {
     let r = send(
         &app,
         "GET",
-        "/apps/notes/storage-schema",
+        "/v1/apps/notes/storage-schema",
         Some(BOB),
         None,
         None,
@@ -571,7 +571,7 @@ async fn schema_management_and_atomic_validation() {
     let r = call(
         &app,
         "PUT",
-        "/apps/notes/storage-schema",
+        "/v1/apps/notes/storage-schema",
         Some(ALICE),
         next.clone(),
         Some("extend-schema"),
@@ -589,7 +589,7 @@ async fn schema_management_and_atomic_validation() {
         call(
             &app,
             "PUT",
-            "/apps/notes/storage-schema",
+            "/v1/apps/notes/storage-schema",
             Some(ALICE),
             next,
             Some("change-default")
@@ -634,7 +634,7 @@ async fn schema_management_and_atomic_validation() {
             call(
                 &app,
                 "PUT",
-                "/apps/disabled/storage-schema",
+                "/v1/apps/disabled/storage-schema",
                 Some(ALICE),
                 definition,
                 Some("invalid-schema")
@@ -647,7 +647,7 @@ async fn schema_management_and_atomic_validation() {
     let r = call(
         &app,
         "PUT",
-        "/apps/disabled/storage-schema",
+        "/v1/apps/disabled/storage-schema",
         Some(ALICE),
         schema(),
         Some("enable-storage"),

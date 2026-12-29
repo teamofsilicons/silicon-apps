@@ -20,7 +20,7 @@ async fn every_required_target_must_be_in_the_same_release() {
         let (status, error) = call(
             &app,
             "POST",
-            "/apps/ring/releases",
+            "/v1/apps/ring/releases",
             Some(ALICE),
             json!({"version":"0.2.0","package_ids":selected}),
             Some(&format!("missing-{index}")),
@@ -40,7 +40,7 @@ async fn every_required_target_must_be_in_the_same_release() {
     let (status, error) = call(
         &app,
         "POST",
-        "/apps/ring/releases",
+        "/v1/apps/ring/releases",
         Some(ALICE),
         json!({"version":"0.2.0","package_ids":[]}),
         Some("empty-release"),
@@ -57,7 +57,7 @@ async fn every_required_target_must_be_in_the_same_release() {
     let (status, release) = call(
         &app,
         "POST",
-        "/apps/ring/releases",
+        "/v1/apps/ring/releases",
         Some(ALICE),
         json!({"version":"0.2.0","package_ids":selected}),
         Some("complete-release"),
@@ -68,7 +68,7 @@ async fn every_required_target_must_be_in_the_same_release() {
         &app,
         "POST",
         &format!(
-            "/apps/ring/releases/{}/promote",
+            "/v1/apps/ring/releases/{}/promote",
             release["id"].as_str().unwrap()
         ),
         Some(ALICE),
@@ -80,7 +80,7 @@ async fn every_required_target_must_be_in_the_same_release() {
     let ready = send(
         &app,
         "GET",
-        "/apps/ring/readiness",
+        "/v1/apps/ring/readiness",
         Some(ALICE),
         None,
         None,
@@ -93,14 +93,14 @@ async fn every_required_target_must_be_in_the_same_release() {
     let (status, published) = call(
         &app,
         "POST",
-        "/apps/ring/publish",
+        "/v1/apps/ring/publish",
         Some(ALICE),
         json!({}),
         Some("complete-publish"),
     )
     .await;
     assert_eq!(status, 200, "{published}");
-    let capabilities = send(&app, "GET", "/capabilities", None, None, None, &[])
+    let capabilities = send(&app, "GET", "/v1/capabilities", None, None, None, &[])
         .await
         .body;
     assert_eq!(
@@ -122,7 +122,7 @@ async fn historical_incomplete_releases_cannot_be_promoted_or_published_but_stil
     let ready = send(
         &app,
         "GET",
-        "/apps/ring/readiness",
+        "/v1/apps/ring/readiness",
         Some(ALICE),
         None,
         None,
@@ -138,7 +138,7 @@ async fn historical_incomplete_releases_cannot_be_promoted_or_published_but_stil
     let (status, error) = call(
         &app,
         "POST",
-        &format!("/apps/ring/releases/{release}/promote"),
+        &format!("/v1/apps/ring/releases/{release}/promote"),
         Some(ALICE),
         json!({"version":"1.0.0"}),
         Some("legacy-promotion"),
@@ -149,7 +149,7 @@ async fn historical_incomplete_releases_cannot_be_promoted_or_published_but_stil
     let (status, _) = call(
         &app,
         "POST",
-        "/apps/ring/publish",
+        "/v1/apps/ring/publish",
         Some(ALICE),
         json!({}),
         Some("legacy-publish"),
@@ -159,7 +159,7 @@ async fn historical_incomplete_releases_cannot_be_promoted_or_published_but_stil
     let resolved = send(
         &app,
         "GET",
-        "/apps/ring/resolve?target=linux-x86_64&channel=development",
+        "/v1/apps/ring/resolve?target=linux-x86_64&channel=development",
         None,
         None,
         None,
@@ -245,7 +245,7 @@ async fn a_required_target_can_be_left_out_with_a_public_reason() {
         let (status, error) = call(
             &app,
             "POST",
-            "/apps/ring/releases",
+            "/v1/apps/ring/releases",
             Some(ALICE),
             json!({"version":"0.2.0","package_ids":packages,"unsupported_targets":unsupported}),
             Some(&format!("invalid-reason-{index}")),
@@ -257,7 +257,7 @@ async fn a_required_target_can_be_left_out_with_a_public_reason() {
     let (status, error) = call(
         &app,
         "POST",
-        "/apps/ring/releases",
+        "/v1/apps/ring/releases",
         Some(ALICE),
         json!({"version":"0.2.0","package_ids":[],"unsupported_targets":{
             "linux-x86_64":reason,"windows-x86_64":reason,"macos-aarch64":reason}}),
@@ -274,7 +274,7 @@ async fn a_required_target_can_be_left_out_with_a_public_reason() {
     let (status, release) = call(
         &app,
         "POST",
-        "/apps/ring/releases",
+        "/v1/apps/ring/releases",
         Some(ALICE),
         json!({"version":"0.2.0","package_ids":packages,"unsupported_targets":{"windows-x86_64":reason}}),
         Some("windows-left-out"),
@@ -289,7 +289,7 @@ async fn a_required_target_can_be_left_out_with_a_public_reason() {
         &app,
         "POST",
         &format!(
-            "/apps/ring/releases/{}/promote",
+            "/v1/apps/ring/releases/{}/promote",
             release["id"].as_str().unwrap()
         ),
         Some(ALICE),
@@ -305,7 +305,7 @@ async fn a_required_target_can_be_left_out_with_a_public_reason() {
     let (status, published) = call(
         &app,
         "POST",
-        "/apps/ring/publish",
+        "/v1/apps/ring/publish",
         Some(ALICE),
         json!({}),
         Some("publish-windows-left-out"),
@@ -313,7 +313,7 @@ async fn a_required_target_can_be_left_out_with_a_public_reason() {
     .await;
     assert_eq!(status, 200, "{published}");
     // The reason is public: anyone reading the app page or installing sees it.
-    let page = send(&app, "GET", "/apps/ring", None, None, None, &[]).await;
+    let page = send(&app, "GET", "/v1/apps/ring", None, None, None, &[]).await;
     assert_eq!(page.status, 200);
     assert_eq!(
         page.body["targets"],
@@ -326,7 +326,7 @@ async fn a_required_target_can_be_left_out_with_a_public_reason() {
     let resolved = send(
         &app,
         "GET",
-        "/apps/ring/resolve?target=windows-x86_64",
+        "/v1/apps/ring/resolve?target=windows-x86_64",
         None,
         None,
         None,

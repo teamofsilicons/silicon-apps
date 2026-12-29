@@ -1,5 +1,5 @@
 /**
- * An app's release history (GET /apps/{app_id}/releases?channel=…; Anil, 2026-11-18, for What's new): production's,
+ * An app's release history (GET /v1/apps/{app_id}/releases?channel=…; Anil, 2026-11-18, for What's new): production's,
  * else development's when it has no production release yet, newest first. The catalog's apps have 3 to 8 each, with
  * notes of 0 to 1,230 characters. Empty when the API doesn't answer.
  */
@@ -10,7 +10,7 @@ const byNewest = (a: Release, b: Release) => b.created_at.localeCompare(a.create
 
 export async function releaseHistory(app: App): Promise<Release[]> {
   const channel = app.latest_production ? "production" : "development";
-  const list = await apiOrNull<{ items: Release[] }>(`/apps/${encodeURIComponent(app.app_id)}/releases?channel=${channel}`).catch(() => null);
+  const list = await apiOrNull<{ items: Release[] }>(`/v1/apps/${encodeURIComponent(app.app_id)}/releases?channel=${channel}`).catch(() => null);
   return [...(list?.items ?? [])].filter(release => !release.withdrawn).sort(byNewest);
 }
 

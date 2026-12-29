@@ -1,9 +1,8 @@
 /**
  * /robots.txt: every public page and agent file is open to every crawler, and the crawlers of answer engines and
- * agents are named and welcome (the same list as the developer site, developer/lib/agent/robots.ts). Sign-in and
- * sign-out, Settings, typed search results and what pages read from the API are kept out.
- * App media (logos, banners, screenshots) stays open so pages show with their pictures, and so do /llms.txt and
- * /llms-full.txt. The API's own documents are at its own address.
+ * agents are named and welcome (the same list as the developer site, developer/lib/agent/robots.ts). Sign-in,
+ * Settings, typed search results and the old /api addresses are kept out. App media (logos, banners, screenshots) and
+ * the API's own documents are at the API's address, which keeps no crawler out.
  */
 import { appsBackendUrl } from "@/lib/endpoints";
 import { CANONICAL_ORIGIN } from "@/lib/site";
@@ -17,8 +16,8 @@ export const AI_CRAWLERS = [
   "CCBot", "cohere-ai", "MistralAI-User",
 ];
 
-export const ALLOWED = ["/", "/api/apps/*/media/"];
-export const DISALLOWED = ["/sign-in", "/sign-out", "/settings", "/?q=", "/api/"];
+export const ALLOWED = ["/"];
+export const DISALLOWED = ["/sign-in", "/settings", "/?q=", "/api/"];
 
 export function robotsTxt(): string {
   return [

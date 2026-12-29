@@ -51,19 +51,19 @@ silicon-apps storage my-app read anon --proof-file app-proof.txt --json
 
 `values.json` is a plain object such as `{"theme":"dark"}`. Writes merge only the supplied keys, validate every value, and commit atomically. Reset with no `--key` restores every default; it never removes declared keys. An unseen record reads defaults at revision 0. Every write/reset increases the revision; `--if-revision` refuses stale writes with 409. Use the same `--idempotency-key` to retry a request with an unknown outcome. A retry replays the original response without applying it twice; reusing the key for a different request returns 409.
 
-The stateless Rust client provides `create_with_storage`, `storage_schema`, `define_storage`, `read_storage`, `write_storage`, and `reset_storage`, plus `StorageSchema`, `StorageAuthorization` and `StorageRecord` in `silicon_apps_client::storage`. Pass proofs explicitly in `StorageAuthorization`; the client never saves them. User values persist in the service's SQLite database and backups, separately from the app catalog.
+The stateless Rust client provides `create_with_storage`, `storage_schema`, `define_storage`, `read_storage`, `write_storage`, and `reset_storage`, plus `StorageSchema`, `StorageAuthorization` and `StorageRecord` in `silicon_apps_client::storage`. Pass proofs explicitly in `StorageAuthorization`; the client never saves them. User values persist in the service's Postgres database and backups, separately from the app catalog.
 
 ## HTTP API
 
-- `POST /apps` accepts optional `user_storage: {key: {type, default}}`.
-- `GET /apps/{app_id}/storage-schema` returns `{app_id, schema}` to authors; `schema` is null when disabled.
-- `PUT /apps/{app_id}/storage-schema` takes the schema object as its body, author authentication and an `Idempotency-Key`.
-- `GET /apps/{app_id}/storage/users/{user_uuid}` reads values, with `anon` as the reserved anonymous identifier.
-- `PATCH /apps/{app_id}/storage/users/{user_uuid}` takes `{values: {key: value}, if_revision?: number}`.
-- `POST /apps/{app_id}/storage/users/{user_uuid}/reset` takes `{keys?: [key], if_revision?: number}`.
+- `POST /v1/apps` accepts optional `user_storage: {key: {type, default}}`.
+- `GET /v1/apps/{app_id}/storage-schema` returns `{app_id, schema}` to authors; `schema` is null when disabled.
+- `PUT /v1/apps/{app_id}/storage-schema` takes the schema object as its body, author authentication and an `Idempotency-Key`.
+- `GET /v1/apps/{app_id}/storage/users/{user_uuid}` reads values, with `anon` as the reserved anonymous identifier.
+- `PATCH /v1/apps/{app_id}/storage/users/{user_uuid}` takes `{values: {key: value}, if_revision?: number}`.
+- `POST /v1/apps/{app_id}/storage/users/{user_uuid}/reset` takes `{keys?: [key], if_revision?: number}`.
 
 Value endpoints return `{app_id, user_uuid, values, revision, updated_at}`. Runtime mutations also need `Idempotency-Key`. Missing storage returns `404 storage_not_defined` after authentication. Invalid authorization returns `403 storage_access_denied`; missing proof-verifier configuration returns 503 and never falls back to author or development authentication.
 
 ## Service configuration
 
-The Apps service must have `SILICON_ACCOUNTS_BACKEND_URL` and its own `silicon-apps` credential in `APPS_ACCOUNTS_APP_SECRET` configured to verify proofs with Accounts. Supply the secret through the deployment's secret mechanism. The authoring service token is not a substitute for this app credential. The storage tables are created automatically by migration 006 in the existing Apps SQLite database; include that database in normal backups.
+The Apps service must have `SILICON_ACCOUNTS_BACKEND_URL` and its own `silicon-apps` credential in `APPS_ACCOUNTS_APP_SECRET` configured to verify proofs with Accounts. Supply the secret through the deployment's secret mechanism. The authoring service token is not a substitute for this app credential. `apps-server migrate` creates the storage tables in the Apps Postgres database; include that database in normal backups.

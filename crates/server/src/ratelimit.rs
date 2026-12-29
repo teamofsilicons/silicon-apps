@@ -105,16 +105,7 @@ impl ClientKey {
         {
             return Self(digest("token", token));
         }
-        if let Some(session) = headers
-            .get("Cookie")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                v.split(';').find_map(|part| {
-                    let (k, v) = part.trim().split_once('=')?;
-                    (k == "apps_session" && !v.is_empty()).then(|| v.to_owned())
-                })
-            })
-        {
+        if let Some(session) = crate::auth::session_id(headers).filter(|id| !id.is_empty()) {
             return Self(digest("session", &session));
         }
         // Compared as digests, so the time taken says nothing about the key.

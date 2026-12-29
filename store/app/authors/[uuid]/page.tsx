@@ -8,11 +8,12 @@
  *   their page) and Publishing since (when they first became an author of one of these apps);
  * - then their apps in the store's grid (components/gallery/gallery.tsx), most installed first, the same rows as All
  *   Apps and a category.
- * GET /authors/{uuid}?limit=100 (published apps the visitor may see; drafts never); unknown authors and authors with
+ * GET /v1/authors/{uuid}?limit=100 (published apps the visitor may see; drafts never); unknown authors and authors with
  * nothing visible answer 404 (proxy.ts asks the API first, and this page asks again). Server-rendered.
  */
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import { Avatar } from "@teamofsilicons/silicon-ui/avatar";
 import { Badge } from "@teamofsilicons/silicon-ui/badge";
 import { appsCount, nameOf } from "@/components/app/developer";
@@ -30,10 +31,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Props = { params: Promise<{ uuid: string }> };
 
-async function load(uuid: string): Promise<AuthorProfile | null> {
+/** Asked once per request: the metadata and the page need the same answer. */
+const load = cache(async (uuid: string): Promise<AuthorProfile | null> => {
   if (!UUID.test(uuid)) return null;
-  return apiOrNull<AuthorProfile>(`/authors/${encodeURIComponent(uuid)}?limit=${LIMIT}`);
-}
+  return apiOrNull<AuthorProfile>(`/v1/authors/${encodeURIComponent(uuid)}?limit=${LIMIT}`);
+});
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { uuid } = await params;

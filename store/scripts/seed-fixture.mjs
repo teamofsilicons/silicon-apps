@@ -8,7 +8,7 @@
  *
  * The script creates the database from migrations/0*.sql when it is not there, writes the catalog,
  * renders PNG banners and screenshots with Playwright's Chromium into the API's media store, and adds three browser
- * sessions for APPS_DEV_AUTH=1 fixture accounts (cookie apps_session=e2e-mira-session, e2e-nova-session or
+ * sessions for APPS_DEV_AUTH=1 fixture accounts (cookie silicon_apps_session=e2e-mira-session, e2e-nova-session or
  * e2e-ada-session). Releases carry withdrawn versions and an author signature, and the API signs every inspected
  * package with `apps-server migrate` after the move.
  */
@@ -121,7 +121,7 @@ async function renderMedia() {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, digest), png);
     writeFileSync(join(dir, `${digest}.mime`), "image/png");
-    shots[key] = `/apps/${appId}/media/${digest}`;
+    shots[key] = `/v1/apps/${appId}/media/${digest}`;
   }
   const panel = (title, lines, accent) => `<div style="width:100%;height:100vh;box-sizing:border-box;padding:48px;background:linear-gradient(135deg,${accent},#02040a);color:#f7f8fa">
     <div style="font-size:38px;font-weight:700;letter-spacing:-1px">${title}</div>

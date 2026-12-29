@@ -59,7 +59,7 @@ The tests of the storage and the move:
 scripts/with-postgres.sh scripts/with-files.sh cargo test -p silicon-apps-storage -p silicon-apps-move-data --locked
 ```
 
-GitHub does all of this for each pull request and each merge that changes the backend (`.github/workflows/pod.yml`). It builds the
+GitHub does all of this for each pull request to `staging` and each push there that changes the backend (`.github/workflows/pod.yml`). It builds the
 server image once and tests exactly that image. When the old server is gone for good, `old-to-new.sh` can go too.
 
 ## The real move, in this order
@@ -67,7 +67,7 @@ server image once and tests exactly that image. When the old server is gone for 
 Names in capitals stand for real values. Everything runs on one ARM machine with Docker that reaches Postgres and S3, or as a job in the
 cluster with the same images, settings and folders. The old server itself will do if it has Docker.
 
-**1. The images.** Nothing uploads them yet. Build both from the same commit on an ARM machine, and push them if they run somewhere else:
+**1. The images.** Build both from the same commit on an ARM machine, and push them if they run somewhere else:
 
 ```sh
 git clone https://github.com/teamofsilicons/silicon-apps && cd silicon-apps && git checkout COMMIT

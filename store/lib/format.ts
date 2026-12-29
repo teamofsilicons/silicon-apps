@@ -102,10 +102,8 @@ export function safeImage(value: string | undefined | null): string | undefined 
   if (!value) return undefined;
   const trimmed = value.trim();
   if (/^data:image\/(png|jpe?g|webp|gif|svg\+xml|avif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed) && trimmed.length < 2_000_000) return trimmed;
-  // What the Apps API keeps is read through this site (proxy.ts): a private app's needs the visitor's sign-in cookie.
-  const backend = `${appsBackendUrl()}/`;
-  const path = trimmed.startsWith(backend) ? trimmed.slice(backend.length - 1) : trimmed;
-  return /^\/apps\/[^/]+\/media\/[^/?#]+$/.test(path) ? `/api${path}` : safeUrl(trimmed);
+  // What the Apps API keeps, it may name by its path alone. The browser reads it there, with the visitor's cookie.
+  return /^\/v1\/apps\/[^/]+\/media\/[^/?#]+$/.test(trimmed) ? `${appsBackendUrl()}${trimmed}` : safeUrl(trimmed);
 }
 
 /** A stable hue per app, for monogram logos and placeholder art. */

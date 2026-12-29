@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26
 
-The API keeps its records in Postgres and its files in S3, or in a folder on your own computer. Parts marked **Old server** describe the server that kept everything in SQLite on its own disk. Its data moved on 26 December 2026, see [deploy/pods/README.md](../deploy/pods/README.md). Since then the live API answers at `https://backend.apps.teamofsilicons.com`, and those parts matter only for going back.
+The API keeps its records in Postgres and its files in S3, or in a folder on your own computer. Parts marked **Old server** describe the server that kept everything in SQLite on its own disk. Its data moved on 26 December 2026, see [deploy/pods/README.md](../deploy/pods/README.md). The live API runs in pods and answers at `https://backend.apps.teamofsilicons.com`.
 
 The `silicon-apps` commands here belong to version 0.4.2 and later. Up to 0.4.1 the settings `apps-backend-url` and `accounts-backend-url` are called `server` and `accounts`, and `--apps-backend-url` is called `--server`.
 
@@ -12,11 +12,11 @@ The repository provides application code and local development tooling. A deploy
 
 1. Build the workspace with Rust 1.98 or newer and a C compiler: `cargo build --workspace --locked`.
 2. Run Silicon Accounts using that service’s own deployment instructions, database migrations, and mail configuration. Its server must include the registry export/sync, accepted-author authorization, private Apps mail bridge, and webhook configuration methods used by this Apps version.
-3. Register the `apps` application and callbacks in Accounts, then copy `deploy/local.env.example` to `.env` and set the Accounts URL, app secret, and internal service token. Use a separate local Accounts environment when developing locally.
-4. Set `SILICON_APPS_URL=http://127.0.0.1:4311`, the store's address. The browser enters through Vite on 4311; the Rust API listens on 4310. For browser sign-in, register `http://127.0.0.1:4311/auth/callback` in the local Accounts app.
+3. Register the `silicon-apps` application and its callback in Accounts, then copy `deploy/local.env.example` to `.env` and set the Accounts URL, app secret, and internal service token. Use a separate local Accounts environment when developing locally.
+4. Set `SILICON_APPS_URL` to the address of the store you open: `http://127.0.0.1:8710` for [the store](../store/README.md), `http://127.0.0.1:4311` for the earlier frontend in `web/`, whose Vite server passes `/v1` on to the API. The Rust API listens on 4310. For browser sign-in, register that address with `/v1/auth/callback` in the local Accounts app.
 5. Configure an isolated runner and a random runner token if Linux package uploads are needed. Windows and macOS uploads require explicit uploader confirmation of the three discovery commands, via `--confirm-platform-checks` or `X-Apps-Platform-Confirmed: true`; Apps inspects these archives without executing them. Set `APPS_RUNNER_TARGETS` only to targets this worker or gateway can execute. On an Apple Silicon Mac, the bundled native target is `macos-aarch64`; an Intel Mac has `macos-x86_64`.
-6. Run `bash scripts/dev.sh`. It builds the workspace, installs frontend dependencies if needed, starts a Postgres 18 in Docker, runs `apps-server migrate`, starts the API and frontend, and starts the Python runner when a runner token exists. The database stays in a Docker volume for the next time, uploads are in `.dev/files`, logs in `.dev/logs/`. With `DATABASE_URL` set it uses that database and needs no Docker. It stops everything it started when interrupted.
-7. Open `/store` on port 4311. Run the common frontend in `silicon-accounts/developer` for authoring, setting its `APPS_API_URL` to this API and the store's `VITE_DEVELOPERS_URL` to that frontend. Sign in through Accounts, create a draft, upload a real package, create a development release, promote it, and publish. Empty catalog data is expected before authors publish.
+6. Run `bash scripts/dev.sh`. It builds the workspace, installs the dependencies of `web/` if needed, starts a Postgres 18 in Docker, runs `apps-server migrate`, starts the API and `web/`, and starts the Python runner when a runner token exists. The database stays in a Docker volume for the next time, uploads are in `.dev/files`, logs in `.dev/logs/`. With `DATABASE_URL` set it uses that database and needs no Docker. It stops everything it started when interrupted.
+7. Run `pnpm install` and `pnpm dev` in `store/` and open port 8710, or open `/store` on port 4311. Run the common frontend, the `silicon-developers` repository, for authoring, setting its `SILICON_APPS_BACKEND_URL` to this API and the store's `SILICON_DEVELOPERS_URL` (`VITE_DEVELOPERS_URL` in `web/`) to that frontend. Sign in through Accounts, create a draft, upload a real package, create a development release, promote it, and publish. Empty catalog data is expected before authors publish.
 
 To run the processes separately, source your reviewed environment file, with `DATABASE_URL` set, in the appropriate shell and run:
 
@@ -34,8 +34,9 @@ python3 -m venv .dev/runner-venv
 ```
 
 ```sh
-npm --prefix web ci
-npm --prefix web run dev
+cd store
+pnpm install
+pnpm dev
 ```
 
 The API reads environment variables; it does not load `.env` itself. The development helper loads `.env` as shell syntax. Do not source an untrusted environment file.
@@ -48,22 +49,24 @@ The backend needs two distinct credentials:
 
 | Credential                    | Purpose                                                                                                                                                                 |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APPS_ACCOUNTS_APP_SECRET`    | Secret for the Accounts app whose ID is exactly `apps`. Used for browser code exchange, one-use token exchange, refresh, user information and account resolution.       |
+| `APPS_ACCOUNTS_APP_SECRET`    | Secret for the Accounts app whose ID is exactly `silicon-apps`. Used for browser code exchange, one-use token exchange, refresh, user information and account resolution.       |
 | `APPS_ACCOUNTS_SERVICE_TOKEN` | Private Accounts integration credential, matching that deployment’s `ACCOUNTS_INTERNAL_TOKEN`. Used for registry availability/import/sync and the private email bridge. |
 
 Neither credential belongs in frontend configuration, JavaScript, a CLI installation, a package runner, or an application package. The browser receives an opaque server-side session cookie. The CLI stores its own user session under its explicit `.apps` home and exchanges one-use Accounts tokens through the Apps backend.
 
-For the production store, register this callback on the `apps` Accounts application:
+For the production store, register this callback on the `silicon-apps` Accounts application:
 
 ```text
-https://apps.teamofsilicons.com/auth/callback
+https://apps.teamofsilicons.com/v1/auth/callback
 ```
+
+The store redirects it to the same path of the backend, which ends the sign-in.
 
 The shared developer frontend retains the first-party `developer` application and uses `https://developers.teamofsilicons.com/auth/callback`. It keeps its session sealed on the server and forwards the verified developer bearer token through its Apps proxy. The Apps API accepts that exact audience only on authoring routes, checks live token-family/account state and still enforces app author/admin UUIDs. Store reviews, install accounting and reports require Apps-scoped authorization.
 
 The store's own origin (`SILICON_APPS_URL`) is always allowed. Add any other website that calls the API from a browser to `APPS_ALLOWED_ORIGINS`. Store OAuth attempts bind the selected allowed origin to their browser state. Unlisted origins cannot perform cookie-authenticated mutations.
 
-Cookies are HttpOnly, SameSite=Lax and Secure when `SILICON_APPS_URL` is HTTPS. They belong to the store's address and are never set for the backend's. They are host-specific: the two websites may each need their own Accounts sign-in redirect. The API names uploaded media `/apps/.../media/...`; the store reads it for its pages at `/api/apps/.../media/...`, so private and draft images use the session of the current website. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
+Cookies are HttpOnly, SameSite=Lax and Secure when `SILICON_APPS_URL` is HTTPS. The API sets the session cookie, `silicon_apps_session`. When its own host is below the store's, as `backend.apps.teamofsilicons.com` is below `apps.teamofsilicons.com`, the cookie gets the store's host as its `Domain`, so the browser sends it to both: the API serves the pages' own requests, and the store's server draws pages for the visitor. Otherwise, as on this computer, it has no `Domain`. Every host below the store's receives this cookie, so never serve pages there that other people write. Only the store's origin may read answers in a browser with the cookie (CORS); a change with the cookie also needs an allowed `Origin`. The API names uploaded media `/v1/apps/.../media/...`, and pages load it from the API's address, so private and draft images use the visitor's session. Do not place a shared public CDN cache in front of authenticated API or private artifact responses.
 
 OAuth codes, SLTs and rotating refresh tokens are one-use credentials. Catalog idempotency does not make an already consumed auth credential reusable. If an auth exchange has an unknown outcome, use the appropriate new sign-in/refresh flow rather than repeatedly submitting the consumed credential.
 
@@ -89,16 +92,16 @@ Creates, explicit secret rotations, and accepted authorship changes synchronize 
 `APPS_HISTORICAL_APP_IDS` lets one account create an app under a historical Silicon Accounts ID that is shorter than a new ID may be, such as `dm`, without importing the Accounts registry. It is for an ID that the Accounts registry does not hold, so there is nothing to import; an ID still in the registry stays taken and is brought in by the import instead. The value is comma-separated `app_id:owner_uuid` entries, for example `dm:zQo`:
 
 - `app_id` is 1 or 2 of `a-z`, `0-9`, `-` and `_`: a valid existing-app ID that is not a valid new ID (3 to 30 characters) and not reserved. Each ID appears once.
-- `owner_uuid` is the permanent Silicon Accounts UUID of the one Carbon or Silicon allowed to create the app, not their c:id or si:id. It is ASCII letters and digits and is compared exactly, so case matters. One owner may hold several IDs.
-- Spaces around entries and parts, and empty entries, are ignored. Anything else that does not fit stops the API at startup with `invalid_historical_app_ids` and a message naming the entry. A valid value is logged at startup as `Historical app IDs, each creatable only by its configured owner: dm.`
+- `owner_uuid` is the permanent Silicon Accounts UUID of the one Carbon or Silicon allowed to create the app, not their c:id or si:id. It is a UUID in lower case, or a legacy ID of 3–12 letters and digits, and is compared exactly, so case matters. One owner may hold several IDs.
+- Spaces around entries and parts, and empty entries, are ignored. Anything else that does not fit stops the API at startup with `invalid_historical_app_ids` and a message naming the entry. A valid value is logged at startup as `Historical app IDs, each creatable only by its configured owner`, with the IDs in `app_ids`.
 
 With the setting:
 
-- `GET /apps/availability/{app_id}` answers `available: true` for a listed ID only when the caller is signed in as its owner and the ID is free, both in Apps and in the Accounts registry. Signed out, or signed in as anyone else, the answer is `available: false`, the same as for any invalid ID, so the list is never revealed.
-- `POST /apps` (`silicon-apps create dm --name DM`) creates the app for its owner exactly like any other creation: the app secret is shown once, the app is registered with Silicon Accounts through the private sync, a retry with the same idempotency key replays the result, and the owner becomes the first author and admin. Its `app.created` history entry and event add `historical_app_id: true`. Anyone else gets the usual `400 invalid_input` answer for an invalid ID.
+- `GET /v1/apps/availability/{app_id}` answers `available: true` for a listed ID only when the caller is signed in as its owner and the ID is free, both in Apps and in the Accounts registry. Signed out, or signed in as anyone else, the answer is `available: false`, the same as for any invalid ID, so the list is never revealed.
+- `POST /v1/apps` (`silicon-apps create dm --name DM`) creates the app for its owner exactly like any other creation: the app secret is shown once, the app is registered with Silicon Accounts through the private sync, a retry with the same idempotency key replays the result, and the owner becomes the first author and admin. Its `app.created` history entry and event add `historical_app_id: true`. Anyone else gets the usual `400 invalid_input` answer for an invalid ID.
 - Once created, the app is an ordinary app. Manifests, uploads, releases, installs, media and the store already accept existing 1 or 2 character IDs. The entry then has no further effect and may stay or be removed.
 
-The setting imports nothing, does not create the app by itself and changes no existing app. The CLI has never checked an app ID before sending it, so released CLIs can already create such an app. The shared developer portal's Apps proxy in `silicon-accounts/developer` forwards only 3 to 30 character IDs, so create and set up such an app with the `silicon-apps` CLI.
+The setting imports nothing, does not create the app by itself and changes no existing app. The CLI has never checked an app ID before sending it, so released CLIs can already create such an app.
 
 ## Configure the API
 
@@ -113,12 +116,13 @@ Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Emp
 | `APPS_FILES_ENDPOINT`         | Unset                                 | Address of an S3 service other than Amazon's. |
 | `APPS_FILES_DIR`              | Unset                                 | A folder instead of the bucket. Only on a loopback address. |
 | `APPS_DATA_DIR`               | `.data`                               | Only the signing key that local development makes for itself. A deployed API writes nothing to its disk. |
+| `APPS_THREADS`                | `2`                                   | Threads that answer requests, 2 to 64. |
 | `APPS_STOP_DELAY_SECONDS`     | `5`                                   | How long a stopping copy still takes requests while `/readyz` already says 503, at most 15. |
 | `TRUSTED_PROXY_NETWORKS`      | Empty                                 | Networks of the load balancers whose `X-Forwarded-For` is believed. The infrastructure sets it. |
 | `SILICON_APPS_BACKEND_URL`         | `http://<bind>`                       | This API's own public address. |
-| `SILICON_APPS_URL`                 | The official store, or this API's address | The store's address: links, sign-in's return address, secure cookies, and the browser origin that may write. |
+| `SILICON_APPS_URL`                 | The official store, or this API's address | The store's address: links, sign-in's return address, the session cookie's host and `Secure`, and the browser origin that may read with the cookie and write. |
 | `SILICON_APPS_PAGES_KEY`           | Unset                                 | At least 32 random characters, the same on the store's server, so each visitor keeps their own request limit. |
-| `APPS_ALLOWED_ORIGINS`             | Empty                                 | More comma-separated HTTP(S) origins that may call from a browser, with no path/query/fragment. |
+| `APPS_ALLOWED_ORIGINS`             | Empty                                 | More comma-separated HTTP(S) origins whose requests may change something with the session cookie, with no path/query/fragment. They cannot read answers across origins; only `SILICON_APPS_URL` can. |
 | `APPS_DEV_AUTH`               | Off                                   | `1` enables explicit loopback fixture bearer identities. Never expose this mode through a public proxy. |
 | `SILICON_ACCOUNTS_BACKEND_URL`     | `https://backend.accounts.teamofsilicons.com` | Accounts' backend; its sign-in page, token issuer and keys are read from there. |
 | `SILICON_ORGANIZATIONS_BACKEND_URL` | `https://backend.organizations.teamofsilicons.com` | Organizations' backend. |
@@ -139,7 +143,7 @@ Use [deploy/api.env.example](../deploy/api.env.example) as a starting point. Emp
 
 Silicon Apps records no telemetry. The retired `APPS_TELEMETRY`, `APPS_TELEMETRY_ENABLED`, `APPS_TELEMETRY_KEY`, `APPS_TELEMETRY_TABLE_KEY`, `APPS_TELEMETRY_URL`, `SPACE_STATION_URL` and `SPACE_STATION_HOME` variables are ignored; the API names any that are set when it starts so they can be removed.
 
-The frontend’s preferred production configuration leaves `VITE_APPS_API_URL` unset and proxies API paths on each website to the same backend. `APPS_API_PROXY` changes the Vite development proxy target. A cross-origin `VITE_APPS_API_URL` additionally needs correctly configured credentialed proxy/CORS/cookie behavior; the deployment examples use same-origin requests.
+The API answers cross-origin reads only for `SILICON_APPS_URL` and allows no cross-origin writes from scripts. The store's settings are in [store/README.md](../store/README.md#environment). The earlier frontend (`web/`) needs same-origin requests: leave `VITE_APPS_API_URL` unset. `APPS_API_PROXY` changes the target of its Vite proxy.
 
 ### Isolated development authentication
 
@@ -164,7 +168,7 @@ In another terminal, use an isolated existing home and explicit fixture token:
 
 ```sh
 mkdir -p .dev/fixture-home
-APPS_TOKEN='dev:alice:c:alice' target/debug/apps \
+APPS_TOKEN='dev:alice:c:alice' target/debug/silicon-apps \
   --home .dev/fixture-home --apps-backend-url http://127.0.0.1:4310 \
   create fixture-app --name 'Fixture app'
 ```
@@ -244,15 +248,15 @@ A worker receives `app_id`, `target`, `package_sha256`, `package_base64` and `ma
 
 The example omits the other two entries for brevity; every real response must include `accounts --json` and `login status --json`. The Apps API independently checks the result, requires the matching `app_id`, and expects `authenticated:false` in the clean signed-out validation environment. It persists exact command output and failed validation history. Missing or unavailable workers fail Linux uploads. Windows and macOS uploads instead require an explicit uploader confirmation, recorded with the author identity and time; their command records have `source: uploader_confirmation`, `execution: not_run` and a null exit code. Installation scripts are not executed during upload validation.
 
-The package library permits at most 512 MiB compressed and 1 GiB expanded archives. The bundled runner is stricter: 128 MiB compressed, 512 MiB expanded and 20,000 entries. The effective upload limit is the smallest configured proxy/API/worker limit. Media uploads accept PNG, JPEG, WebP, GIF, MP4 or WebM up to 100 MiB; new SVG uploads are rejected. Existing Accounts inline logos are handled by the migration path.
+The package library permits at most 512 MiB compressed and 1 GiB expanded archives. The bundled runner is stricter: 128 MiB compressed, 512 MiB expanded and 20,000 entries. The API takes 128 MiB for a Linux target and 512 MiB for Windows and macOS. The effective upload limit is the smallest configured proxy/API/worker limit. Media uploads accept PNG, JPEG, WebP, GIF, MP4 or WebM up to 100 MiB; new SVG uploads are rejected. Existing Accounts inline logos are handled by the migration path.
 
 ## Mail and invitations
 
-Email and `c:id` author invitations use a durable outbox. The preferred transport is Accounts’ private `/internal/apps/mail` bridge, authenticated with the service token. Accounts resolves a Carbon UUID to its verified email and sends the invitation; private contact data is not returned to Apps. A Carbon without a verified email cannot receive the corresponding email delivery until that is corrected. Silicon invitations remain account invitations and do not invent an email address.
+Email and `c:id` author invitations use a durable outbox. The preferred transport is Accounts’ private `/v1/internal/apps/mail` bridge, authenticated with the service token. Accounts resolves a Carbon UUID to its verified email and sends the invitation; private contact data is not returned to Apps. A Carbon without a verified email cannot receive the corresponding email delivery until that is corrected. Silicon invitations remain account invitations and do not invent an email address.
 
-Accounts must have its real mail provider configured and its delivery worker running. An Apps outbox acknowledgement or Accounts `queued` response is not proof of inbox delivery. Check the destination delivery state for an invitation and a test bug report before declaring mail operational. Bug reports go to `saketdev12@gmail.com`, `shubhastro2@gmail.com`, and `bugs@teamofsilicons.com`.
+Accounts must have its real mail provider configured and its delivery worker running. An Apps outbox acknowledgement or Accounts `queued` response is not proof of inbox delivery. Check the destination delivery state for an invitation and a test bug report before declaring mail operational. Bug reports go to the addresses in the Accounts service's `ACCOUNTS_REPORT_RECIPIENTS`.
 
-Set `SILICON_APPS_URL` in the **Accounts service's** environment to the store people open: `http://127.0.0.1:4311` locally or `https://apps.teamofsilicons.com` in production. Set `SILICON_DEVELOPERS_URL` to the common developer frontend, `https://developers.teamofsilicons.com` in production. App invitation links use its `/invitations` page.
+Set `SILICON_APPS_URL` in the **Accounts service's** environment to the store people open: `http://127.0.0.1:8710` locally or `https://apps.teamofsilicons.com` in production. Set `SILICON_DEVELOPERS_URL` to the common developer frontend, `https://developers.teamofsilicons.com` in production. App invitation links use its `/invitations` page.
 
 An optional `APPS_MAIL_URL` adapter receives `{id,kind,data}` with `Idempotency-Key: <outbox-id>` and the optional mail bearer token. It must implement idempotent processing for `mail.invite`, `mail.report` and `mail.friendliness`, including private Carbon contact resolution where needed. A `mail.report` with a screenshot carries `data.screenshot` `{name,content_type,size,url}` and already ends its `message` with that link; the image itself is kept in the `report_screenshots` table, served only to holders of the mailed key, and is never put in the outbox. The durable worker retries undelivered records every ten seconds. Inspect `outbox.attempts`, `last_error` and `delivered_at`; do not delete pending records to hide a delivery failure.
 
@@ -279,9 +283,7 @@ The selected registry needs a signed, public `silicon-mcp` production build for 
 
 ## Host both websites
 
-Build the store with `npm --prefix web ci` and `npm --prefix web run build`. Install `web/dist` as static files, with history fallback to `index.html`. Its root opens `/store`; `/docs` and `/settings` remain store routes. Creation and management links go to the common developer frontend, and legacy `/developer` routes redirect there. Build and deploy the existing Next.js frontend in `silicon-accounts/developer` with the Accounts deployment tooling; it owns authoring and Accounts configuration in one workspace.
-
-The live store is the Next.js project in [store/](../store/README.md), hosted on Vercel at `apps.teamofsilicons.com`. It is no API: its server calls `backend.apps.teamofsilicons.com`, and passes on only what its pages read in the browser (pictures, live events and signing in). [deploy/Caddyfile](../deploy/Caddyfile) serves only the API, there. The common Apps and Accounts developer frontend is at `developers.teamofsilicons.com`; the store redirects the singular hostname and its old management paths there. Configure both websites' distinct Accounts callbacks and use the values in [the API environment example](../deploy/api.env.example). Keep backend and runner listeners private. The API systemd unit is distinct from the per-user CLI updater service.
+The live store is the Next.js project in [store/](../store/README.md), hosted on Vercel at `apps.teamofsilicons.com`. It is no API: its server and its pages call `backend.apps.teamofsilicons.com`. It passes nothing on: `/v1` there is an error that names the backend and says how to update. [deploy/Caddyfile](../deploy/Caddyfile) serves only the API, there. The common Apps and Accounts developer frontend, the `silicon-developers` repository, is on Vercel at `developers.teamofsilicons.com`; the store redirects the singular hostname and its old management paths there. Configure both websites' distinct Accounts callbacks and use the values in [the API environment example](../deploy/api.env.example). Keep backend and runner listeners private. The API systemd unit is distinct from the per-user CLI updater service.
 
 Any number of API copies may share one Postgres and one bucket. Changes, limits, webhooks and mail are coordinated through Postgres, so nothing happens twice, and a copy that stops loses nothing. [deploy/pods/README.md](../deploy/pods/README.md) has the test for it.
 
@@ -328,22 +330,20 @@ Development and production releases each use independent strict `x.y.z` versions
 The CLI artifact helper builds a target-specific `apps.yaml` archive and a SHA-256 sidecar:
 
 ```sh
-bash scripts/build-release.sh --target macos-aarch64 --output dist --version 0.1.4
+bash scripts/build-release.sh --target macos-aarch64 --output dist --version 0.4.3
 ```
 
 Use the version declared by the CLI package; its patch version may differ from the client and package libraries. A version argument does not rewrite Cargo package metadata. Cross compilation needs the matching Rust target, system linker/runtime and any native dependencies; a target name is not a provisioned toolchain.
 
-`.github/workflows/package-artifacts.yml` is manually triggered and builds all nine supported target archives using [GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). Each archive is checked on a native or compatible host; Linux ARMv7 uses QEMU. Evidence records exact archive hashes, source revisions, arguments, exit codes and complete command output. The workflow can reverify existing bytes without rebuilding them. It does not upload to the store, promote releases, publish crates or create GitHub releases. CI artifact retention is not a permanent distribution channel; publish the reviewed archives and their evidence as immutable release assets.
+`.github/workflows/package-artifacts.yml` is manually triggered and builds all nine supported target archives using [GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). Each archive is checked on a native or compatible host; Linux ARMv7 uses QEMU. Evidence records exact archive hashes, source revisions, arguments, exit codes and complete command output. The workflow can reverify existing bytes without rebuilding them. With `stage_release` it adds verified archives to an existing draft GitHub release. It does not upload to the store, promote releases, publish crates or create GitHub releases. CI artifact retention is not a permanent distribution channel; publish the reviewed archives and their evidence as immutable release assets.
 
 To publish in the Apps catalog, check the three discovery commands on the target platform, then upload (Linux runs in the server runner; Windows and macOS require `--confirm-platform-checks`) to the `silicon-apps` app, create a development release, test fresh install/update/uninstall and service behavior, promote it, and verify public resolution/download checksums. Only after artifacts are published at their real distribution URLs should bootstrap installers be advertised as a working network install. Their local-archive modes can be used before public artifact hosting exists.
-
-Our own `silicon-apps` and `silicon-accounts` releases may be deployed from the completed nine-target CI execution evidence with the [operator publication helper](../deploy/README.md#first-party-native-releases). This does not enable additional public upload workers.
 
 The bootstrap installers verify the archive checksum before starting the bundled executable, then delegate installation and store registration to the Rust CLI. To inspect a local artifact without installing a startup service for the real operating-system user:
 
 ```sh
 bash scripts/install.sh \
-  --archive ./dist/apps-0.1.4-macos-aarch64.tar.gz \
+  --archive ./dist/apps-0.4.3-macos-aarch64.tar.gz \
   --sha256 TRUSTED_64_HEX_SHA256_DIGEST \
   --home /existing/test-home \
   --apps-backend-url http://127.0.0.1:4310 \
@@ -366,7 +366,7 @@ Back up Postgres with its own tools (snapshots, `pg_dump`), and keep old version
 
 Replays of ordinary catalog mutations are durable. Create/rotate/webhook responses containing a secret are replayable for ten minutes; then plaintext is removed and retry returns `secret_replay_expired` without executing the action again. Save one-time secrets promptly. Never log them in release notes, reports or CI output.
 
-`GET /healthz` proves the process responds, and `GET /readyz` that it reaches Postgres and takes requests. Neither proves that the bucket, Accounts, workers or mail are functioning. A complete deployment verification exercises:
+`GET /healthz` and `GET /health` prove the process responds, and `GET /readyz` that it reaches Postgres and takes requests. Neither proves that the bucket, Accounts, workers or mail are functioning. A complete deployment verification exercises:
 
 - Accounts browser sign-in on each hostname, CLI login/refresh/logout, invalid-audience rejection, and sign-in return paths.
 - Real app creation and Accounts registration, imported IDs/users, accepted authors and admin-only access changes.

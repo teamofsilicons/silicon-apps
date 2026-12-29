@@ -94,7 +94,7 @@ fn key_entry(id: &str, ring: &Keyring, status: &str, endorsers: &[(&str, &Keyrin
 async fn serve(scenario: Shared) -> (Client, LocalState, Config, tempfile::TempDir) {
     let app = Router::new()
         .route(
-            "/apps/fixture/resolve",
+            "/v1/apps/fixture/resolve",
             get(
                 |State(s): State<Shared>| async move { Json(s.lock().unwrap().resolution.clone()) },
             ),
@@ -108,7 +108,7 @@ async fn serve(scenario: Shared) -> (Client, LocalState, Config, tempfile::TempD
             get(|State(s): State<Shared>| async move { Json(s.lock().unwrap().keys.clone()) }),
         )
         .route(
-            "/apps/fixture/installs",
+            "/v1/apps/fixture/installs",
             post(|| async { Json(json!({"installs":1})) }),
         )
         .with_state(scenario);

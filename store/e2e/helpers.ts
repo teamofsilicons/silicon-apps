@@ -7,6 +7,10 @@
  */
 import { expect, type APIRequestContext, type BrowserContext } from "@playwright/test";
 
+/** The Apps API of this run, at its own address (playwright.config.ts). */
+export const API = `http://127.0.0.1:${process.env.E2E_API_PORT || 4510}`;
+
+export const SESSION_COOKIE = "silicon_apps_session";
 export const SESSIONS = { mira: "e2e-mira-session", nova: "e2e-nova-session", ada: "e2e-ada-session", stuck: "e2e-stuck-session" } as const;
 
 /** The fixture authors' UUIDs (scripts/seed-fixture.mjs). */
@@ -16,9 +20,12 @@ export const AUTHORS = {
   growth: "5a4e7c10-0000-4000-8000-000000000003",
 } as const;
 
-/** Signs a browser context in as a fixture account (APPS_DEV_AUTH=1 only), as the API's callback would. */
+/**
+ * Signs a browser context in as a fixture account (APPS_DEV_AUTH=1 only), as the API's callback would. Cookies know no
+ * ports, so on this computer the store and the API both receive it, as both hosts do in production.
+ */
 export async function signIn(context: BrowserContext, baseURL: string, who: keyof typeof SESSIONS): Promise<void> {
-  await context.addCookies([{ name: "apps_session", value: SESSIONS[who], url: baseURL, httpOnly: true, sameSite: "Lax" }]);
+  await context.addCookies([{ name: SESSION_COOKIE, value: SESSIONS[who], url: baseURL, httpOnly: true, sameSite: "Lax" }]);
 }
 
 /** The page as curl sees it: server-rendered HTML, no script run. */

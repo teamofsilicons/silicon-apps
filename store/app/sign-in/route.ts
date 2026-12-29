@@ -4,7 +4,7 @@
  * signs in as the app `silicon-apps`.
  */
 import type { NextRequest } from "next/server";
-import { appsUrl } from "@/lib/endpoints";
+import { appsBackendUrl, appsUrl } from "@/lib/endpoints";
 import { localPath } from "@/lib/forms";
 
 export function GET(request: NextRequest) {
@@ -17,6 +17,6 @@ export function GET(request: NextRequest) {
       target = "/";
     }
   }
-  if (!target || target.startsWith("/sign-in") || /^\/api\//.test(target)) target = "/";
-  return new Response(null, { status: 303, headers: { Location: `/api/auth/login?return_to=${encodeURIComponent(target)}`, "Cache-Control": "no-store" } });
+  if (!target || target.startsWith("/sign-in") || /^\/(v1|api)\//.test(target)) target = "/";
+  return new Response(null, { status: 303, headers: { Location: `${appsBackendUrl()}/v1/auth/login?return_to=${encodeURIComponent(target)}`, "Cache-Control": "no-store" } });
 }

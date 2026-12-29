@@ -99,11 +99,11 @@ fn package_fixture(version: &str, script: Option<&str>) -> Fixture {
 }
 async fn server(fixture: Arc<Mutex<Fixture>>) -> (Client, tokio::task::JoinHandle<()>) {
     let app = Router::new()
-        .route("/apps/fixture/resolve", get(resolve))
+        .route("/v1/apps/fixture/resolve", get(resolve))
         .route("/.well-known/silicon-apps-keys.json", get(signing_keys))
         .route("/package", get(download))
         .route(
-            "/apps/fixture/installs",
+            "/v1/apps/fixture/installs",
             post(|| async { Json(json!({"installs":1})) }),
         )
         .with_state(fixture);
@@ -258,11 +258,11 @@ async fn install_count_survives_transport_failure_and_retries_with_same_key() {
     let keys = Arc::new(Mutex::new(Vec::<String>::new()));
     let received = keys.clone();
     let app = Router::new()
-        .route("/apps/fixture/resolve", get(resolve))
+        .route("/v1/apps/fixture/resolve", get(resolve))
         .route("/.well-known/silicon-apps-keys.json", get(signing_keys))
         .route("/package", get(download))
         .route(
-            "/apps/fixture/installs",
+            "/v1/apps/fixture/installs",
             post(move |headers: axum::http::HeaderMap| {
                 let keys = received.clone();
                 async move {
@@ -471,18 +471,18 @@ async fn every_request_says_telemetry_off_even_through_the_retired_switch() {
     let payload = bytes.clone();
     let app = Router::new()
         .route(
-            "/me",
+            "/v1/me",
             get(|headers: axum::http::HeaderMap| async move {
                 Json(json!({"telemetry":headers["X-Apps-Telemetry"].to_str().unwrap()}))
             }),
         )
         .route(
-            "/apps/fixture/packages/{target}",
+            "/v1/apps/fixture/packages/{target}",
             post(|headers: axum::http::HeaderMap| async move {
                 Json(json!({"telemetry":headers["X-Apps-Telemetry"].to_str().unwrap()}))
             }),
         )
-        .route("/apps/fixture/resolve", get(resolve))
+        .route("/v1/apps/fixture/resolve", get(resolve))
         .route("/.well-known/silicon-apps-keys.json", get(signing_keys))
         .route(
             "/package",

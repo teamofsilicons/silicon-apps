@@ -7,7 +7,7 @@ async fn malformed_successful_mutation_response_preserves_retry_key() {
     let received = Arc::new(Mutex::new(Vec::new()));
     let keys = received.clone();
     let router = Router::new().route(
-        "/apps",
+        "/v1/apps",
         post(move |headers: HeaderMap| {
             let keys = keys.clone();
             async move {

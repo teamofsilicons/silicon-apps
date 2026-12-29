@@ -23,19 +23,18 @@ The API host runs two services:
 | `caddy` | `:80`, `:443` | `bin/caddy` with `deploy/Caddyfile` as `caddy` |
 
 Caddy answers only for `backend.apps.teamofsilicons.com` and sends every path to
-the API: the event streams (`/events/stream`,
-`/apps/{app_id}/events/stream`) unbuffered, everything else compressed and
+the API: the event streams (`/v1/events/stream`,
+`/v1/apps/{app_id}/events/stream`) unbuffered, everything else compressed and
 with request bodies of at most 180 MB. A path the API does not know is its JSON
 404. No page or redirect is served here. `/install.sh` and `/install.ps1` are,
 for programs that install the CLI. Caddy leaves the store's key
 (`X-Apps-Pages-Key`) out of its logs.
 
-The common Apps and Accounts developer frontend remains in
-`silicon-accounts/developer` and runs on the Accounts host at
-`developers.teamofsilicons.com`. It does not serve store discovery. The
+The common Apps and Accounts developer frontend is the `silicon-developers`
+repository and runs on Vercel at `developers.teamofsilicons.com`. It does not serve store discovery. The
 Accounts service owns sign-in, email delivery and account updates. Register the
-`apps` application against an existing, verified Carbon owner, including both
-callback URLs in the operations guide. Do not create an account or verify an
+`silicon-apps` application against an existing, verified Carbon owner, including
+the callback URL in the operations guide. Do not create an account or verify an
 email as a shortcut to registration. An authenticated owner is also required to
 publish the CLI in the Apps catalog; publishing GitHub archives alone does not
 publish a catalog app.
@@ -70,8 +69,8 @@ The installer reads runtime values with the instance's own role and writes
 root-readable environment files. Complete releases live at
 `/opt/silicon-apps/releases/<revision>`; an atomic `current` link chooses the live
 version. The installer records the exact archive hash and revision in
-`/opt/silicon-apps/deployment.json`. A healthy version endpoint alone is not proof
-that the intended revision was deployed.
+`/opt/silicon-apps/deployment.json`. A healthy `/health` alone is not proof
+that the intended revision was deployed: it names no version.
 
 On the API host the installer, in order:
 
@@ -162,7 +161,7 @@ Mail defaults to the official Accounts integration.
 
 Silicon Apps records no telemetry. The API ignores the retired `APPS_TELEMETRY`,
 `APPS_TELEMETRY_*`, `SPACE_STATION_URL` and `SPACE_STATION_HOME` keys and names
-any still set when it starts (`Ignoring retired settings: …`), so they can be
+any still set when it starts (`Ignoring retired settings`), so they can be
 removed from the secret.
 
 `APPS_HISTORICAL_APP_IDS` is optional. It reserves historical Silicon Accounts
@@ -196,7 +195,7 @@ The installer does not check this value. A malformed one stops the API at
 startup with `invalid_historical_app_ids` and a message naming the entry, the
 health wait of up to five minutes fails, and the installer rolls back to the
 previous release and environment file. A valid one is logged at startup as
-`Historical app IDs, each creatable only by its configured owner: dm.` Once the
+`Historical app IDs, each creatable only by its configured owner`. Once the
 app exists the entry has no further effect. See
 [the operations guide](../docs/operations.md#reserve-a-historical-app-id-for-its-owner).
 
@@ -320,10 +319,9 @@ print('APPS_SIGNING_KEYS set; keys now:', ', '.join(sorted(secret)))
 PY
 ```
 
-The first start of an API with a signing key reads every stored package's
-install script and signs every existing release with the active key, then saves
-the catalog (the journal shows `Release signing: read N package install scripts
-and signed M release packages with apps-2026-10`). Take an on-demand backup
+`apps-server migrate` with a signing key reads every stored package's install
+script and signs every existing release with the active key, then saves the
+catalog (it logs `signed releases` with the counts and the key ID). Take an on-demand backup
 before installing, and note its key; the installer also uploads one after
 stopping the API. After the release, `/.well-known/silicon-apps-keys.json`
 must list `apps-2026-10` as active with the pinned public key, and a fresh
@@ -357,7 +355,7 @@ Before accepting traffic:
   against a local Caddy (`APPS_TEST_CADDY=/path/to/caddy`).
 - Check the store: pages have a nonce CSP, the installers are byte-identical to
   `scripts/` as `text/plain` with `no-cache`, `/developer` and `/docs` answer
-  308, signing in and out works, app pictures load, and `/apps` is a JSON 404
+  308, signing in and out works, app pictures load, and `/v1/apps` is a JSON 404
   that names the backend.
 - Check the common developer frontend and a real Accounts login.
 - Publish via the authenticated author API/CLI, check anonymous public discovery

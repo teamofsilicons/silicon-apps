@@ -10,7 +10,7 @@
  * - the reviews as cards in columns (one on a phone), theirs first (marked You), then newest first: five stars, how
  *   long ago (the date on hover), the words (at most 600 characters), then who wrote it, by id. Six show; the rest are
  *   behind "N more reviews" (a details, so no script).
- * GET /apps/{id}/reviews; a review carries the reviewer's id only, no name or picture. Server-rendered.
+ * GET /v1/apps/{id}/reviews; a review carries the reviewer's id only, no name or picture. Server-rendered.
  */
 import { SquarePen, Star, Triangle } from "lucide-react";
 import { Alert } from "@teamofsilicons/silicon-ui/alert";

@@ -233,6 +233,23 @@ pub struct Config {
     pub revoked_signing_keys: Vec<String>,
 }
 impl Config {
+    /// The store website's origin, as browsers name it.
+    pub fn pages_origin(&self) -> String {
+        url::Url::parse(&self.pages_url)
+            .unwrap()
+            .origin()
+            .ascii_serialization()
+    }
+    /// The `Domain` of the session cookie. This backend sets the cookie, and the
+    /// store's own server reads it too, to draw pages for the visitor. So it
+    /// belongs to the store's host when the backend's host is below that one, as
+    /// `backend.apps.example.com` is below `apps.example.com`. None: the cookie
+    /// stays on one host, which on this computer both share.
+    pub fn session_domain(&self) -> Option<String> {
+        let host = |url: &str| Some(url::Url::parse(url).ok()?.domain()?.to_owned());
+        let (store, backend) = (host(&self.pages_url)?, host(&self.public_url)?);
+        (store != "localhost" && backend.strip_suffix(&store)?.ends_with('.')).then_some(store)
+    }
     /// A loopback public URL means local development: webhook subscriptions
     /// may then deliver to loopback and private addresses over HTTP.
     pub fn local_development(&self) -> bool {

@@ -3,7 +3,7 @@
  * characters, as a plain form that works with no script, folded to one row ("Write a review") until it's opened.
  */
 import { expect, test } from "@playwright/test";
-import { SESSIONS, signIn } from "./helpers";
+import { API, SESSION_COOKIE, SESSIONS, signIn } from "./helpers";
 
 test("Sign in goes through the Apps API to Silicon Accounts and comes back to the same page", async ({ page, request }) => {
   await page.goto("/apps/briefcase");
@@ -13,7 +13,7 @@ test("Sign in goes through the Apps API to Silicon Accounts and comes back to th
 
   const start = await request.get(`/sign-in?return_to=${encodeURIComponent("/apps/briefcase#reviews")}`, { maxRedirects: 0 });
   expect(start.status()).toBe(303);
-  expect(start.headers().location).toBe(`/api/auth/login?return_to=${encodeURIComponent("/apps/briefcase#reviews")}`);
+  expect(start.headers().location).toBe(`${API}/v1/auth/login?return_to=${encodeURIComponent("/apps/briefcase#reviews")}`);
 
   // The API owns PKCE, state and the session cookie, and signs in as the app silicon-apps.
   const login = await request.get(start.headers().location, { maxRedirects: 0 });
@@ -22,12 +22,12 @@ test("Sign in goes through the Apps API to Silicon Accounts and comes back to th
   expect(authorize.pathname).toBe("/authorize");
   expect(authorize.searchParams.get("app_id")).toBe("silicon-apps");
   expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-  expect(authorize.searchParams.get("redirect_uri")).toMatch(/\/auth\/callback$/);
+  expect(authorize.searchParams.get("redirect_uri")).toMatch(/\/v1\/auth\/callback$/);
   expect(login.headers()["set-cookie"]).toMatch(/apps_oauth_state_[A-Za-z0-9_-]+=1;/);
 
   // Only local paths come back: anything else returns to the home page.
   const outside = await request.get(`/sign-in?return_to=${encodeURIComponent("https://example.com/")}`, { maxRedirects: 0 });
-  expect(outside.headers().location).toBe(`/api/auth/login?return_to=${encodeURIComponent("/")}`);
+  expect(outside.headers().location).toBe(`${API}/v1/auth/login?return_to=${encodeURIComponent("/")}`);
 });
 
 test("signed in, the sidebar's account menu shows the account; Sign Out ends the session", async ({ browser, baseURL }) => {
@@ -44,7 +44,7 @@ test("signed in, the sidebar's account menu shows the account; Sign Out ends the
   await menu.getByRole("button", { name: "Sign Out" }).click();
   await expect(page).toHaveURL(/\/apps\/briefcase$/);
   await expect(page.getByRole("complementary", { name: "Sidebar" }).getByRole("link", { name: "Sign in" })).toBeVisible();
-  expect((await context.cookies()).find(cookie => cookie.name === "apps_session")).toBeUndefined();
+  expect((await context.cookies()).find(cookie => cookie.name === SESSION_COOKIE)).toBeUndefined();
   await context.close();
 });
 
@@ -60,13 +60,13 @@ test("a session that can't be checked right now leaves every page open and the c
   }
   // What everybody may see is there, not only the frame.
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Briefcase/);
-  expect((await context.cookies()).find(cookie => cookie.name === "apps_session")?.value).toBe(SESSIONS.stuck);
+  expect((await context.cookies()).find(cookie => cookie.name === SESSION_COOKIE)?.value).toBe(SESSIONS.stuck);
   await context.close();
 });
 
 test("a session the API doesn't know is signed out, without a notice", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ baseURL });
-  await context.addCookies([{ name: "apps_session", value: "e2e-unknown-session", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
+  await context.addCookies([{ name: SESSION_COOKIE, value: "e2e-unknown-session", url: baseURL!, httpOnly: true, sameSite: "Lax" }]);
   const page = await context.newPage();
   const response = await page.goto("/");
   expect(response?.status()).toBe(200);
@@ -75,7 +75,7 @@ test("a session the API doesn't know is signed out, without a notice", async ({ 
 });
 
 test("a sign-out posted from another site is refused", async ({ request }) => {
-  const response = await request.post("/sign-out", { headers: { Origin: "https://example.com", Cookie: `apps_session=${SESSIONS.mira}` }, form: { return_to: "/" } });
+  const response = await request.post(`${API}/v1/auth/logout`, { headers: { Origin: "https://example.com", Cookie: `${SESSION_COOKIE}=${SESSIONS.mira}` }, form: { return_to: "/" } });
   expect(response.status()).toBe(403);
   expect((await response.json()).error.code).toBe("origin_mismatch");
 });

@@ -20,6 +20,7 @@ import { NavItem, NavList } from "@teamofsilicons/silicon-ui/nav-list";
 import { CategoryIcon } from "@/components/parts/category-icon";
 import { BrandGlyph } from "@/components/site/brand";
 import { CATEGORIES } from "@/lib/categories";
+import { appsBackendUrl } from "@/lib/endpoints";
 import { signInHref } from "@/lib/session";
 import { LINKS } from "@/lib/site";
 import type { Account } from "@/lib/types";
@@ -100,7 +101,7 @@ export function Shell({ path, account, unchecked = false, children }: { path: st
         }
         nav={<Sections path={path} />}
         account={account ? (
-          <AccountSlot account={account} path={path} />
+          <AccountSlot account={account} path={path} signOut={`${appsBackendUrl()}/v1/auth/logout`} />
         ) : (
           <ButtonLink href={signInHref(path)} variant="secondary" size="sm" rel="nofollow" className={styles.wide}>Sign In</ButtonLink>
         )}

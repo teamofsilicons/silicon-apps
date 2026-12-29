@@ -8,7 +8,7 @@ import type { Account } from "@/lib/types";
 import { useAppShell } from "@teamofsilicons/silicon-ui/app-shell";
 import { AccountMenu } from "./account-menu";
 
-export function AccountSlot({ account, path }: { account: Account; path: string }) {
+export function AccountSlot({ account, path, signOut }: { account: Account; path: string; signOut: string }) {
   const { place } = useAppShell();
-  return <AccountMenu account={account} path={path} id={place} presentation={place === "menu" ? "list" : "menu"} />;
+  return <AccountMenu account={account} path={path} signOut={signOut} id={place} presentation={place === "menu" ? "list" : "menu"} />;
 }

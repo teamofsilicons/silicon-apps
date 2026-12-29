@@ -12,4 +12,4 @@ sample-package/bin/hello-apps accounts --json
 sample-package/bin/hello-apps login status --json
 ```
 
-Create the `hello-apps` app before uploading. Upload only targets whose isolated runners are configured. A local structural validation does not imply that every target's isolated runtime validation has passed.
+Create the `hello-apps` app before uploading. Linux uploads need a configured isolated runner; macOS uploads need `--confirm-platform-checks` after you ran the three commands there. A local structural validation does not imply that every target's isolated runtime validation has passed.

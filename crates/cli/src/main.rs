@@ -13,7 +13,7 @@ const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 const TELEMETRY_REMOVED: &str =
     "Telemetry was removed from Silicon Apps; there is nothing to turn on or off.";
 
-const HELP: &str = "Silicon Apps is the developer platform, app store and sole app updater.\n\nQUICK START\n  silicon-apps search terminal --min-level L2\n  silicon-apps setup atlas mcp --url https://example.org/mcp\n  silicon-apps install atlas --mcp\n  silicon-apps install briefcase\n  silicon-apps login --slt TOKEN\n  silicon-apps create ring --name Ring\n  silicon-apps setup ring details --tagline \"Voice calls for Carbons and Silicons\" --description-file description.txt\n  silicon-apps validate ./package\n  silicon-apps pack ./package --output ring.tar.gz\n  silicon-apps upload ring --target linux-x86_64 ring.tar.gz\n  silicon-apps upload ring --target windows-x86_64 --confirm-platform-checks ring.tar.gz\n  silicon-apps upload ring --target macos-aarch64 --confirm-platform-checks ring.tar.gz\n  silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package WINDOWS_PACKAGE_ID --package MACOS_PACKAGE_ID\n  silicon-apps promote ring RELEASE_ID --version 1.0.0\n  silicon-apps publish ring\n\nTraverse every branch with --help. `silicon-apps docs` includes the complete guide;\n`silicon-apps docs tree` prints every command and flag. Public browsing and installs need no login.\nUse --json for machine output and --idempotency-key KEY to safely retry a mutation.\n\nState: $SILICON_HOME/.apps or ~/.apps. Every published package must implement\n--help, accounts --json, and login status --json. Linux validation runs in isolated server runners. Windows and macOS uploads require\n--confirm-platform-checks after checking the required commands on that platform. Bundled install scripts run automatically during installation and updates.\n\nSource: https://github.com/teamofsilicons/silicon-apps\nDocs: https://developers.teamofsilicons.com/docs\nRust: https://docs.rs/silicon-apps-client";
+const HELP: &str = "Silicon Apps is the developer platform, app store and sole app updater.\n\nQUICK START\n  silicon-apps search terminal --min-level L2\n  silicon-apps setup atlas mcp --url https://example.org/mcp\n  silicon-apps install atlas --mcp\n  silicon-apps install briefcase\n  silicon-apps login --slt TOKEN\n  silicon-apps create ring --name Ring\n  silicon-apps setup ring details --tagline \"Voice calls for Carbons and Silicons\" --description-file description.txt\n  silicon-apps setup ring interface --api-docs https://example.org/docs\n  silicon-apps validate ./package\n  silicon-apps pack ./package --output ring.tar.gz\n  silicon-apps upload ring --target linux-x86_64 ring.tar.gz\n  silicon-apps upload ring --target windows-x86_64 --confirm-platform-checks ring.tar.gz\n  silicon-apps upload ring --target macos-aarch64 --confirm-platform-checks ring.tar.gz\n  silicon-apps release ring --version 0.1.0 --package LINUX_PACKAGE_ID --package WINDOWS_PACKAGE_ID --package MACOS_PACKAGE_ID\n  silicon-apps promote ring RELEASE_ID --version 1.0.0\n  silicon-apps publish ring\n\nTraverse every branch with --help. `silicon-apps docs` includes the complete guide;\n`silicon-apps docs tree` prints every command and flag. Public browsing and installs need no login.\nUse --json for machine output and --idempotency-key KEY to safely retry a mutation.\n\nState: $SILICON_HOME/.apps or ~/.apps. Every published package must implement\n--help, accounts --json, and login status --json. Linux validation runs in isolated server runners. Windows and macOS uploads require\n--confirm-platform-checks after checking the required commands on that platform. Bundled install scripts run automatically during installation and updates.\n\nSource: https://github.com/teamofsilicons/silicon-apps\nDocs: https://developers.teamofsilicons.com/docs\nRust: https://docs.rs/silicon-apps-client";
 
 #[derive(Parser)]
 #[command(name="silicon-apps",version,about="Create, publish, discover and install Silicon Apps",long_about=HELP,subcommand_required=true,arg_required_else_help=true)]
@@ -952,7 +952,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
             }
             Friendliness::Queue => {
                 client
-                    .request("GET", &["friendliness"], &[], None, None)
+                    .request("GET", &["v1", "friendliness"], &[], None, None)
                     .await?
             }
             Friendliness::Decide {
@@ -964,7 +964,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 client
                     .request(
                         "PUT",
-                        &["friendliness", app],
+                        &["v1", "friendliness", app],
                         &[],
                         Some(json!({"request_id":request_id,"level":level})),
                         key,
@@ -981,7 +981,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 client
                     .request(
                         "GET",
-                        &["apps"],
+                        &["v1", "apps"],
                         &[("mine", "true".into()), ("deleted", "true".into())],
                         None,
                         None,
@@ -1304,14 +1304,14 @@ async fn execute(cli: &Cli) -> Result<Value> {
         Command::Invites { action } => match action {
             Invites::List => {
                 client
-                    .request("GET", &["invites"], &[], None, None)
+                    .request("GET", &["v1", "invites"], &[], None, None)
                     .await?
             }
             Invites::Accept { invite } => {
                 client
                     .request(
                         "POST",
-                        &["invites", invite, "accept"],
+                        &["v1", "invites", invite, "accept"],
                         &[],
                         Some(json!({})),
                         key,
@@ -1322,7 +1322,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 client
                     .request(
                         "POST",
-                        &["invites", invite, "decline"],
+                        &["v1", "invites", invite, "decline"],
                         &[],
                         Some(json!({})),
                         key,
@@ -1435,7 +1435,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
                 .map(|c| vec![("channel", c.clone())])
                 .unwrap_or_default();
             client
-                .request("GET", &["apps", app, "releases"], &query, None, None)
+                .request("GET", &["v1", "apps", app, "releases"], &query, None, None)
                 .await?
         }
         Command::Promote {
@@ -1536,7 +1536,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
             client
                 .request(
                     "GET",
-                    &["apps", app, "history"],
+                    &["v1", "apps", app, "history"],
                     &[("limit", limit.to_string()), ("offset", offset.to_string())],
                     None,
                     None,
@@ -1800,7 +1800,7 @@ async fn execute(cli: &Cli) -> Result<Value> {
         }
         Command::Targets => {
             client
-                .request("GET", &["targets"], &[], None, None)
+                .request("GET", &["v1", "targets"], &[], None, None)
                 .await?
         }
         Command::Report { message, pr } => client.report(message, pr.as_deref(), key).await?,
