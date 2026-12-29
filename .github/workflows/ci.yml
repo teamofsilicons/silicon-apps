@@ -4,9 +4,9 @@ on:
   pull_request:
     branches: [staging]
     paths-ignore: ["docs/**", "**/README.md"]
+  # Without `paths`: staging is what goes to main, so all of it is tested, also what an earlier push changed.
   push:
-    branches: [staging, master]
-    paths-ignore: ["docs/**", "**/README.md"]
+    branches: [staging]
   workflow_dispatch:
 
 permissions:

@@ -24,26 +24,9 @@ on:
       - "deploy/pods/**"
       - ".github/workflows/pod.yml"
       - "!**/*.md"
+  # Without `paths`: staging is what goes to main, so all of it is tested, also what an earlier push changed.
   push:
     branches: [staging]
-    paths:
-      - "crates/server/**"
-      - "crates/storage/**"
-      - "crates/move-data/**"
-      - "crates/package/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "migrations/**"
-      - "vendor/**"
-      - "scripts/install.sh"
-      - "scripts/install.ps1"
-      - "scripts/with-*.sh"
-      - "deploy/pod.yaml"
-      - "deploy/pods/**"
-      - ".github/workflows/pod.yml"
-      - "!**/*.md"
 
 permissions:
   contents: read
