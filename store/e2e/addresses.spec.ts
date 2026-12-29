@@ -24,7 +24,7 @@ test("sign-in opens the page Accounts names and returns to the store's address",
   const target = new URL(response.headers().location);
   expect(target.origin + target.pathname).toBe("https://accounts.example.test/authorize");
   expect(target.searchParams.get("redirect_uri")).toBe(`${baseURL}/v1/auth/callback`);
-  expect(response.headers()["set-cookie"]).toMatch(/^apps_oauth_state_[^;]+; Path=\/v1\/auth; HttpOnly; SameSite=Lax/);
+  expect(response.headers()["set-cookie"]).toMatch(/^(__Host-)?apps_login_[0-9a-f]{16}=[^;]{32,}; Path=\/; HttpOnly; SameSite=Lax/);
 });
 
 test("the API's addresses get a 404 here that names the backend and says how to update, whoever asks", async ({ request, baseURL }) => {
