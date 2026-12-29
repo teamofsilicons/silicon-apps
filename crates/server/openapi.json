@@ -6647,7 +6647,7 @@
       "get": {
         "operationId": "startLogin",
         "summary": "Start browser sign-in",
-        "description": "Redirects to Silicon Accounts with PKCE and a browser-bound state.",
+        "description": "Redirects to Silicon Accounts with PKCE, state and a separate per-attempt browser cookie.",
         "tags": [
           "Auth"
         ],
@@ -6694,7 +6694,7 @@
       "get": {
         "operationId": "finishLogin",
         "summary": "Finish browser sign-in",
-        "description": "Silicon Accounts redirects here. Sets the HttpOnly session cookie and redirects to `return_to` on the store.",
+        "description": "Silicon Accounts redirects here. Sets the HttpOnly session cookie once and redirects to `return_to` on the store; repeating the callback from the same browser redirects without a new session cookie.",
         "tags": [
           "Auth"
         ],

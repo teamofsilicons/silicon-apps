@@ -146,9 +146,14 @@ async fn a_sign_in_started_on_one_copy_is_finished_on_the_other() {
     assert_eq!(started.status, 303, "{}", started.body);
     let set = started.headers["Set-Cookie"].to_str().unwrap();
     let cookie = set.split(';').next().unwrap();
-    let state = cookie
-        .trim_start_matches("apps_oauth_state_")
-        .trim_end_matches("=1");
+    let state = url::Url::parse(started.headers["Location"].to_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    assert!(!cookie.contains(&state));
     let back = format!("/v1/auth/callback?state={state}&code=from-accounts");
     let finished = send(&b, "GET", &back, None, None, None, &[("Cookie", cookie)]).await;
     assert_eq!(finished.status, 303, "{}", finished.body);
@@ -167,9 +172,13 @@ async fn a_sign_in_started_on_one_copy_is_finished_on_the_other() {
         let r = session(app, &signed_in).await;
         assert_eq!(r.body["authenticated"], true, "{}", r.body);
     }
-    // An attempt works once, whichever copy it comes back to.
+    // A finished sign-in hands out no second session cookie, whichever copy it comes back to.
     let again = send(&a, "GET", &back, None, None, None, &[("Cookie", cookie)]).await;
-    assert_eq!(again.status, 400, "{}", again.body);
+    assert_eq!(again.status, 303, "{}", again.body);
+    assert_eq!(again.headers["Location"], "http://127.0.0.1:4311/apps");
+    assert!(again.headers.get_all("Set-Cookie").iter().next().is_none());
+    let other = send(&a, "GET", &back, None, None, None, &[]).await;
+    assert_eq!(other.status, 403, "{}", other.body);
 }
 
 #[tokio::test]
@@ -203,7 +212,16 @@ async fn a_session_is_renewed_once_and_its_end_counts_on_both_copies() {
         .collect();
     assert_eq!(sent, ["first"]);
     let saved: String = one(&first.store, "SELECT refresh_token FROM sessions").await;
-    assert_eq!(saved, "next-1");
+    assert!(saved.starts_with("sealed:v1:") && !saved.contains("next-1"));
+    run(&first.store, "UPDATE sessions SET expires_at=0").await;
+    assert_eq!(session(&a, cookie).await.body["authenticated"], true);
+    let sent: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|form| form["refresh_token"].clone())
+        .collect();
+    assert_eq!(sent, ["first", "next-1"]);
 
     // Nothing in memory keeps a session alive after its row is gone.
     run(&first.store, "DELETE FROM sessions").await;

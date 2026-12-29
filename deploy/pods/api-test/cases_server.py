@@ -104,8 +104,9 @@ def insist(method, path, body, who, key, cut, headers=()):
 def browser_session(who):
     start = call('GET', '/v1/auth/login?return_to=/', expect=303)
     state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(start.headers['Location']).query))['state']
+    cookie_name = '__Host-apps_login_' + hashlib.sha256(state.encode()).hexdigest()[:16]
     code = tell('grant', {'grant': 'authorization_code', 'name': who.name})['secret']
-    back = call('GET', f'/v1/auth/callback?state={state}&code={code}', headers={'Cookie': start.cookie('apps_oauth_state_' + state)}, expect=303)
+    back = call('GET', f'/v1/auth/callback?state={state}&code={code}', headers={'Cookie': start.cookie(cookie_name)}, expect=303)
     return back.cookie('silicon_apps_session')
 
 

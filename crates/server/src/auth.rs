@@ -5,12 +5,14 @@ use crate::{
     model::{APP_ID, CATALOG_AUDIENCE, Identity},
     store::Store,
 };
+use aws_lc_rs::{aead, hkdf};
 use axum::{
     Json,
     body::Bytes,
     http::{HeaderMap, Method},
     response::{IntoResponse, Redirect, Response},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use silicon_accounts_client::{AuthorizeParams, VerifyOptions, types::Jwks, verify_access_token};
 use sqlx::PgConnection;
@@ -19,17 +21,30 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+/// How long a browser has to finish a sign-in it started.
+const SIGN_IN_SECONDS: i64 = 600;
+/// How many unfinished sign-ins, one per tab, a browser keeps at once.
+const MAX_LOGIN_COOKIES: usize = 3;
+/// How long one copy holds an in-flight sign-in while exchanging its code with Accounts.
+const SIGN_IN_CLAIM_MS: i64 = 45_000;
+const SESSION_HASH_PREFIX: &str = "sha256:";
+const SEALED_PREFIX: &str = "sealed:v1:";
+
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
     headers
-        .get("Cookie")?
-        .to_str()
-        .ok()?
-        .split(';')
-        .find_map(|part| {
+        .get_all("Cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|header| header.split(';'))
+        .filter_map(|part| {
             let (k, v) = part.trim().split_once('=')?;
-            (k == name).then(|| v.to_owned())
+            Some((k.trim(), v.trim()))
         })
+}
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    cookies(headers).find_map(|(k, v)| (k == name).then(|| v.to_owned()))
 }
 /// The browser's session. Its value means nothing outside the `sessions` table.
 const SESSION_COOKIE: &str = "silicon_apps_session";
@@ -51,13 +66,22 @@ fn session_cookie(s: &Shared, id: &str, max_age: i64) -> String {
         }
     )
 }
-/// One cookie per sign-in attempt, named for its state, so starting sign-in again (another tab, a second click) never
-/// overwrites an attempt still on its way back from Silicon Accounts. `apps_oauth_state` was the single cookie before;
-/// the callback still accepts it until the last such attempt expires.
-const STATE_COOKIE: &str = "apps_oauth_state";
-fn state_cookie(s: &Shared, name: &str, value: &str, max_age: i64) -> String {
+/// Over HTTPS, `__Host-` keeps sibling hosts under our domain from setting a sign-in cookie.
+fn login_cookie_prefix(s: &Shared) -> &'static str {
+    if s.config.pages_url.starts_with("https:") {
+        "__Host-apps_login_"
+    } else {
+        "apps_login_"
+    }
+}
+/// One cookie per sign-in attempt, named from the digest of its state so two tabs do not
+/// disturb each other and the state itself never appears in the cookie name.
+fn login_cookie_name(s: &Shared, state_hash: &str) -> String {
+    format!("{}{}", login_cookie_prefix(s), &state_hash[..16])
+}
+fn login_cookie(s: &Shared, name: &str, value: &str, max_age: i64) -> String {
     format!(
-        "{name}={value}; Path=/v1/auth; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
+        "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
         if s.config.pages_url.starts_with("https:") {
             "; Secure"
         } else {
@@ -65,8 +89,119 @@ fn state_cookie(s: &Shared, name: &str, value: &str, max_age: i64) -> String {
         }
     )
 }
-fn attempt_cookie(state: &str) -> String {
-    format!("{STATE_COOKIE}_{state}")
+struct KeyLen(usize);
+impl hkdf::KeyType for KeyLen {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
+fn sealing_key(secret: &str) -> Result<aead::RandomizedNonceKey> {
+    let prk =
+        hkdf::Salt::new(hkdf::HKDF_SHA256, b"silicon-apps-signin-v1").extract(secret.as_bytes());
+    let mut key = [0u8; 32];
+    prk.expand(&[b"seal"], KeyLen(32))
+        .and_then(|okm| okm.fill(&mut key))
+        .and_then(|()| aead::RandomizedNonceKey::new(&aead::AES_256_GCM, &key))
+        .map_err(|_| ApiError::unavailable("Browser sign-in sealing key could not be prepared."))
+}
+fn seal(secret: &str, aad: &str, plaintext: &str) -> Result<String> {
+    let key = sealing_key(secret)?;
+    let mut data = plaintext.as_bytes().to_vec();
+    let nonce = key
+        .seal_in_place_append_tag(aead::Aad::from(aad.as_bytes()), &mut data)
+        .map_err(|_| ApiError::unavailable("Sign-in data could not be sealed."))?;
+    let mut packed = Vec::with_capacity(nonce.as_ref().len() + data.len());
+    packed.extend_from_slice(nonce.as_ref());
+    packed.extend_from_slice(&data);
+    Ok(format!("{SEALED_PREFIX}{}", URL_SAFE_NO_PAD.encode(packed)))
+}
+fn unseal_sealed(secret: &str, aad: &str, stored: &str) -> Option<String> {
+    let encoded = stored.strip_prefix(SEALED_PREFIX)?;
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    if bytes.len() < aead::NONCE_LEN + 16 {
+        return None;
+    }
+    let key = sealing_key(secret).ok()?;
+    let nonce = aead::Nonce::try_assume_unique_for_key(&bytes[..aead::NONCE_LEN]).ok()?;
+    let mut data = bytes[aead::NONCE_LEN..].to_vec();
+    let plain = key
+        .open_in_place(nonce, aead::Aad::from(aad.as_bytes()), &mut data)
+        .ok()?;
+    String::from_utf8(plain.to_vec()).ok()
+}
+fn session_hash(raw: &str) -> String {
+    format!(
+        "{SESSION_HASH_PREFIX}{}",
+        crate::store::hash(raw.as_bytes())
+    )
+}
+fn session_aad(session_hash: &str, field: &str) -> String {
+    format!("silicon-apps:sessions:{field}:{session_hash}")
+}
+fn pending_aad(state_hash: &str, field: &str) -> String {
+    format!("silicon-apps:oauth_pending:{field}:{state_hash}")
+}
+/// Opens a sealed session value, or passes through a legacy plaintext value written by an
+/// earlier version. A sealed value that cannot be opened returns None.
+fn unseal_session_field(
+    secret: Option<&str>,
+    hashed_id: &str,
+    field: &str,
+    stored: &str,
+) -> Option<String> {
+    if stored.starts_with(SEALED_PREFIX) {
+        unseal_sealed(secret?, &session_aad(hashed_id, field), stored)
+    } else {
+        Some(stored.to_owned())
+    }
+}
+struct SessionRow {
+    /// Stored primary key: `sha256:<hex>` for new and renewed rows, or the legacy raw cookie id.
+    db_id: String,
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_at: i64,
+    refresh_key: Option<String>,
+}
+async fn load_session<'e, E>(exec: E, raw: &str) -> Result<Option<SessionRow>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let hashed = session_hash(raw);
+    let allow_legacy = !raw.starts_with(SESSION_HASH_PREFIX);
+    let row: Option<(String, String, Option<String>, i64, Option<String>)> = sqlx::query_as(
+        "SELECT id,access_token,refresh_token,expires_at,refresh_key \
+         FROM sessions WHERE id=$1 OR ($2 AND id=$3) \
+         ORDER BY (id=$1) DESC LIMIT 1",
+    )
+    .bind(&hashed)
+    .bind(allow_legacy)
+    .bind(raw)
+    .fetch_optional(exec)
+    .await?;
+    Ok(row.map(
+        |(db_id, access_token, refresh_token, expires_at, refresh_key)| SessionRow {
+            db_id,
+            access_token,
+            refresh_token,
+            expires_at,
+            refresh_key,
+        },
+    ))
+}
+async fn delete_session<'e, E>(exec: E, raw: &str) -> Result<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let hashed = session_hash(raw);
+    let allow_legacy = !raw.starts_with(SESSION_HASH_PREFIX);
+    sqlx::query("DELETE FROM sessions WHERE id=$1 OR ($2 AND id=$3)")
+        .bind(&hashed)
+        .bind(allow_legacy)
+        .bind(raw)
+        .execute(exec)
+        .await?;
+    Ok(())
 }
 pub fn check_csrf(s: &Shared, headers: &HeaderMap) -> Result<()> {
     if session_id(headers).is_none() {
@@ -94,6 +229,7 @@ pub fn check_csrf(s: &Shared, headers: &HeaderMap) -> Result<()> {
 fn is_local_path(origin: &str, path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with("//")
+        && path.len() <= 2_000
         && !path.contains(|c: char| c == '\\' || c.is_control())
         && url::Url::parse(origin).is_ok_and(|site| {
             site.join(path)
@@ -117,8 +253,13 @@ fn request_origin(s: &Shared, headers: &HeaderMap) -> String {
 /// The full address of a page of `origin`. Sign-in ends on this backend's
 /// address, so a path alone would lead to the wrong site.
 fn page(origin: &str, path: &str) -> String {
+    let safe = if is_local_path(origin, path) {
+        path
+    } else {
+        "/"
+    };
     url::Url::parse(origin)
-        .and_then(|site| site.join(path))
+        .and_then(|site| site.join(safe))
         .map_or_else(|_| origin.to_owned(), String::from)
 }
 /// What the Accounts backend says about itself. Its issuer is a name, not an
@@ -159,8 +300,7 @@ pub async fn provider(s: &Shared) -> Result<std::sync::Arc<Provider>> {
 }
 /// One part of a token (0: header, 1: claims), before anything is verified.
 fn token_part(token: &str, part: usize) -> Option<Value> {
-    use base64::Engine;
-    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+    let json = URL_SAFE_NO_PAD
         .decode(token.trim().split('.').nth(part)?)
         .ok()?;
     serde_json::from_slice(&json).ok()
@@ -237,13 +377,14 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
     let secret = s.config.accounts_app_secret.as_deref().ok_or_else(|| {
         ApiError::unavailable("APPS_ACCOUNTS_APP_SECRET is required for browser sign-in.")
     })?;
+    let hashed = session_hash(&id);
     // A sign-in from another Accounts is over: its tokens never leave this server.
-    let saved: Option<(String, i64, Option<String>)> =
-        sqlx::query_as("SELECT access_token,expires_at,refresh_key FROM sessions WHERE id=$1")
-            .bind(&id)
-            .fetch_optional(&s.store.pool)
-            .await?;
-    let Some((access, expiry, operation)) = saved else {
+    let Some(saved) = load_session(&s.store.pool, &id).await? else {
+        return Ok(None);
+    };
+    let Some(access) =
+        unseal_session_field(Some(secret), &hashed, "access_token", &saved.access_token)
+    else {
         return Ok(None);
     };
     if let Some(issuer) = token_issuer(&access)
@@ -251,7 +392,7 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
     {
         return Ok(None);
     }
-    if operation.is_none() && expiry > chrono::Utc::now().timestamp() + 30 {
+    if saved.refresh_key.is_none() && saved.expires_at > chrono::Utc::now().timestamp() + 30 {
         return Ok(Some(access));
     }
     // One renewal at a time, over all copies. All of it uses the connection of
@@ -259,26 +400,30 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
     let mut gate = s.store.gate().await?;
     for _ in 0..8 {
         // Re-read ALL fields after the lock: the old refresh token may already have rotated.
-        let row: Option<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
-            "SELECT access_token,refresh_token,expires_at,refresh_key FROM sessions WHERE id=$1",
-        )
-        .bind(&id)
-        .fetch_optional(&mut *gate)
-        .await?;
-        let Some((access, refresh, expiry, operation)) = row else {
+        let Some(row) = load_session(&mut *gate, &id).await? else {
             return Ok(None);
         };
-        if operation.is_none() && expiry > chrono::Utc::now().timestamp() + 30 {
+        let Some(access) =
+            unseal_session_field(Some(secret), &hashed, "access_token", &row.access_token)
+        else {
+            return Ok(None);
+        };
+        if row.refresh_key.is_none() && row.expires_at > chrono::Utc::now().timestamp() + 30 {
             return Ok(Some(access));
         }
-        let Some(refresh) = refresh else {
+        let Some(stored_refresh) = row.refresh_token else {
             return Ok(None);
         };
-        let Some(operation) = operation else {
+        let Some(refresh) =
+            unseal_session_field(Some(secret), &hashed, "refresh_token", &stored_refresh)
+        else {
+            return Ok(None);
+        };
+        let Some(operation) = row.refresh_key else {
             sqlx::query("UPDATE sessions SET refresh_key=$1 WHERE id=$2 AND refresh_token=$3 AND refresh_key IS NULL")
                 .bind(uuid::Uuid::new_v4().to_string())
-                .bind(&id)
-                .bind(&refresh)
+                .bind(&row.db_id)
+                .bind(&stored_refresh)
                 .execute(&mut *gate)
                 .await?;
             continue;
@@ -294,8 +439,8 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
                 sqlx::query(
                     "DELETE FROM sessions WHERE id=$1 AND refresh_token=$2 AND refresh_key=$3",
                 )
-                .bind(&id)
-                .bind(&refresh)
+                .bind(&row.db_id)
+                .bind(&stored_refresh)
                 .bind(&operation)
                 .execute(&mut *gate)
                 .await?;
@@ -319,13 +464,25 @@ pub async fn bearer(s: &Shared, headers: &HeaderMap) -> Result<Option<String>> {
         let successor = tokens.refresh_token.as_ref().ok_or_else(|| {
             ApiError::unavailable("Accounts did not return the successor refresh token.")
         })?;
+        let sealed_access = seal(
+            secret,
+            &session_aad(&hashed, "access_token"),
+            tokens.access_token.expose(),
+        )?;
+        let sealed_refresh = seal(
+            secret,
+            &session_aad(&hashed, "refresh_token"),
+            successor.expose(),
+        )?;
         // Never recreate a deleted sign-in or overwrite a newer rotation. Save expired recovered results too.
-        sqlx::query("UPDATE sessions SET access_token=$1,refresh_token=$2,expires_at=$3,refresh_key=NULL WHERE id=$4 AND refresh_token=$5 AND refresh_key=$6")
-            .bind(tokens.access_token.expose())
-            .bind(successor.expose())
+        // Also upgrades a legacy unhashed/plaintext row in place to hashed id and sealed tokens.
+        sqlx::query("UPDATE sessions SET id=$1,access_token=$2,refresh_token=$3,expires_at=$4,refresh_key=NULL WHERE id=$5 AND refresh_token=$6 AND refresh_key=$7")
+            .bind(&hashed)
+            .bind(&sealed_access)
+            .bind(&sealed_refresh)
             .bind(expires)
-            .bind(&id)
-            .bind(&refresh)
+            .bind(&row.db_id)
+            .bind(&stored_refresh)
             .bind(&operation)
             .execute(&mut *gate)
             .await?;
@@ -346,11 +503,16 @@ pub(crate) async fn stream_identity(s: &Shared, headers: &HeaderMap) -> Result<O
     let token = if headers.contains_key("Authorization") {
         bearer(s, headers).await?
     } else if let Some(id) = session_id(headers) {
-        sqlx::query_scalar("SELECT access_token FROM sessions WHERE id=$1 AND expires_at>$2")
-            .bind(id)
-            .bind(chrono::Utc::now().timestamp())
-            .fetch_optional(&s.store.pool)
-            .await?
+        let hashed = session_hash(&id);
+        match load_session(&s.store.pool, &id).await? {
+            Some(row) if row.expires_at > chrono::Utc::now().timestamp() => unseal_session_field(
+                s.config.accounts_app_secret.as_deref(),
+                &hashed,
+                "access_token",
+                &row.access_token,
+            ),
+            _ => None,
+        }
     } else {
         None
     };
@@ -630,10 +792,7 @@ async fn sign_out_form(s: &Shared, headers: &HeaderMap, raw: &Bytes) -> Result<R
         {
             let _ = s.accounts.as_app(APP_ID, secret).revoke(&token).await;
         }
-        sqlx::query("DELETE FROM sessions WHERE id=$1")
-            .bind(id)
-            .execute(&s.store.pool)
-            .await?;
+        delete_session(&s.store.pool, &id).await?;
     }
     let store = s.config.pages_origin();
     let back = form
@@ -646,6 +805,203 @@ async fn sign_out_form(s: &Shared, headers: &HeaderMap, raw: &Bytes) -> Result<R
     )
         .into_response())
 }
+fn state_mismatch() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::FORBIDDEN,
+        "oauth_state_mismatch",
+        "Sign-in state does not match this browser.",
+        "Start sign-in again from Silicon Apps.",
+    )
+}
+fn expired_sign_in() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::BAD_REQUEST,
+        "invalid_input",
+        "The sign-in attempt expired or was started before an update.",
+        "Start sign-in again from Silicon Apps.",
+    )
+}
+async fn release_sign_in_claim(s: &Shared, state_hash: &str, claim_until: i64) {
+    let _ =
+        sqlx::query("UPDATE oauth_pending SET claimed_until=0 WHERE state=$1 AND claimed_until=$2")
+            .bind(state_hash)
+            .bind(claim_until)
+            .execute(&s.store.pool)
+            .await;
+}
+async fn exchange_sign_in_code(
+    s: &Shared,
+    secret: &str,
+    code: &str,
+    redirect_uri: &str,
+    verifier: &str,
+    key: &str,
+) -> Result<silicon_accounts_client::TokenResponse> {
+    for attempt in 0..5 {
+        match s
+            .accounts
+            .as_app(APP_ID, secret)
+            .exchange_code_with_key(code, redirect_uri, Some(verifier), key)
+            .await
+        {
+            Ok(tokens) => return Ok(tokens),
+            Err(err) if err.code() == "exchange_in_progress" && attempt < 4 => {
+                tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
+            }
+            Err(err) => return Err(accounts_error(err)),
+        }
+    }
+    unreachable!()
+}
+/// Finishes one browser sign-in across all copies. Only the first request that completes
+/// the exchange hands out a session cookie; reloads and concurrent requests from the same
+/// browser return the page without a cookie.
+async fn finish_sign_in(
+    s: &Shared,
+    secret: &str,
+    state_hash: &str,
+    browser: Option<&str>,
+    code: Option<&str>,
+) -> Result<(String, String, Option<String>)> {
+    for _ in 0..300 {
+        let now = chrono::Utc::now().timestamp();
+        let row: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT verifier,return_to,origin,browser_hash,finished \
+             FROM oauth_pending WHERE state=$1 AND expires_at>$2",
+        )
+        .bind(state_hash)
+        .bind(now)
+        .fetch_optional(&s.store.pool)
+        .await?;
+        let (sealed_verifier, sealed_return_to, origin, browser_hash, finished) =
+            row.ok_or_else(expired_sign_in)?;
+        // Empty if an earlier version started this sign-in before an update.
+        let expected_hash = browser_hash.ok_or_else(expired_sign_in)?;
+        let presented = browser.ok_or_else(state_mismatch)?;
+        let presented_hash = crate::store::hash(presented.as_bytes());
+        if !bool::from(presented_hash.as_bytes().ct_eq(expected_hash.as_bytes())) {
+            return Err(state_mismatch());
+        }
+        let return_to = unseal_sealed(
+            secret,
+            &pending_aad(state_hash, "return_to"),
+            &sealed_return_to,
+        )
+        .ok_or_else(expired_sign_in)?;
+        if finished {
+            return Ok((origin, return_to, None));
+        }
+        let code = code.ok_or_else(|| {
+            ApiError::bad("Sign-in was declined or the callback is missing its code.")
+        })?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let claim_until = now_ms + SIGN_IN_CLAIM_MS;
+        let claimed = sqlx::query(
+            "UPDATE oauth_pending SET claimed_until=$1 \
+             WHERE state=$2 AND NOT finished AND claimed_until<=$3",
+        )
+        .bind(claim_until)
+        .bind(state_hash)
+        .bind(now_ms)
+        .execute(&s.store.pool)
+        .await?
+        .rows_affected()
+            == 1;
+        if !claimed {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        let verifier = match unseal_sealed(
+            secret,
+            &pending_aad(state_hash, "verifier"),
+            &sealed_verifier,
+        ) {
+            Some(v) => v,
+            None => {
+                release_sign_in_claim(s, state_hash, claim_until).await;
+                return Err(expired_sign_in());
+            }
+        };
+        let redirect_uri = format!(
+            "{}/v1/auth/callback",
+            if origin.is_empty() {
+                &s.config.pages_url
+            } else {
+                &origin
+            }
+        );
+        let idempotency_key = format!("apps-code:{state_hash}");
+        let result = async {
+            let tokens = exchange_sign_in_code(
+                s,
+                secret,
+                code,
+                &redirect_uri,
+                &verifier,
+                &idempotency_key,
+            )
+            .await?;
+            identity(s, Some(tokens.access_token.expose())).await?;
+            let id = silicon_accounts_client::random_token(32);
+            let hashed = session_hash(&id);
+            let sealed_access = seal(
+                secret,
+                &session_aad(&hashed, "access_token"),
+                tokens.access_token.expose(),
+            )?;
+            let sealed_refresh = match tokens.refresh_token.as_ref() {
+                Some(refresh) => Some(seal(
+                    secret,
+                    &session_aad(&hashed, "refresh_token"),
+                    refresh.expose(),
+                )?),
+                None => None,
+            };
+            let expires_at = tokens
+                .access_token_expires_at
+                .map(|t| t.unix_timestamp())
+                .unwrap_or_else(|| {
+                    chrono::Utc::now()
+                        .timestamp()
+                        .saturating_add(i64::try_from(tokens.expires_in).unwrap_or(i64::MAX))
+                });
+            let mut tx = s.store.pool.begin().await?;
+            let first = sqlx::query(
+                "UPDATE oauth_pending SET finished=true,verifier='',claimed_until=0 \
+                 WHERE state=$1 AND NOT finished",
+            )
+            .bind(state_hash)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            if first {
+                sqlx::query(
+                    "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES($1,$2,$3,$4)",
+                )
+                .bind(&hashed)
+                .bind(&sealed_access)
+                .bind(&sealed_refresh)
+                .bind(expires_at)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(first.then_some(id))
+        }
+        .await;
+        match result {
+            Ok(new_session) => return Ok((origin, return_to, new_session)),
+            Err(err) => {
+                release_sign_in_claim(s, state_hash, claim_until).await;
+                return Err(err);
+            }
+        }
+    }
+    Err(ApiError::unavailable(
+        "This sign-in is still being completed. Please retry shortly.",
+    ))
+}
 pub async fn handle_auth(
     s: &Shared,
     path: &str,
@@ -656,7 +1012,7 @@ pub async fn handle_auth(
 ) -> Result<Response> {
     let secret = s.config.accounts_app_secret.as_deref();
     if path == "auth/login" && *method == Method::GET {
-        secret.ok_or_else(|| {
+        let secret = secret.ok_or_else(|| {
             ApiError::unavailable("Browser sign-in requires APPS_ACCOUNTS_APP_SECRET.")
         })?;
         let return_to = q.get("return_to").map(String::as_str).unwrap_or("/");
@@ -667,20 +1023,36 @@ pub async fn handle_auth(
             ));
         }
         let state = silicon_accounts_client::random_state();
+        let state_hash = crate::store::hash(state.as_bytes());
+        // Separate from `state`: only ever lives in this browser's cookie, never in an address.
+        let browser = silicon_accounts_client::random_token(32);
+        let browser_hash = crate::store::hash(browser.as_bytes());
         let pkce = silicon_accounts_client::pkce_pair();
         let now = chrono::Utc::now().timestamp();
         sqlx::query("DELETE FROM oauth_pending WHERE expires_at<$1")
             .bind(now)
             .execute(&s.store.pool)
             .await?;
-        sqlx::query("INSERT INTO oauth_pending(state,verifier,return_to,expires_at,origin) VALUES($1,$2,$3,$4,$5)")
-            .bind(&state)
-            .bind(&pkce.verifier)
-            .bind(return_to)
-            .bind(now + 600)
-            .bind(&origin)
-            .execute(&s.store.pool)
-            .await?;
+        sqlx::query(
+            "INSERT INTO oauth_pending(state,verifier,return_to,expires_at,origin,browser_hash) \
+             VALUES($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(&state_hash)
+        .bind(seal(
+            secret,
+            &pending_aad(&state_hash, "verifier"),
+            &pkce.verifier,
+        )?)
+        .bind(seal(
+            secret,
+            &pending_aad(&state_hash, "return_to"),
+            return_to,
+        )?)
+        .bind(now + SIGN_IN_SECONDS)
+        .bind(&origin)
+        .bind(&browser_hash)
+        .execute(&s.store.pool)
+        .await?;
         let params = AuthorizeParams::new(APP_ID, format!("{origin}/v1/auth/callback"))
             .state(&state)
             .pkce(&pkce)
@@ -692,86 +1064,63 @@ pub async fn handle_auth(
             .await
             .map_err(accounts_error)?;
         url.set_query(request.query());
-        return Ok((
-            [(
+        let mut response = Redirect::to(url.as_str()).into_response();
+        let name = login_cookie_name(s, &state_hash);
+        response.headers_mut().append(
+            "Set-Cookie",
+            login_cookie(s, &name, &browser, SIGN_IN_SECONDS)
+                .parse()
+                .unwrap(),
+        );
+        // Browsers send older cookies first; keep the newest MAX_LOGIN_COOKIES.
+        let prefix = login_cookie_prefix(s);
+        let waiting: Vec<&str> = cookies(headers)
+            .map(|(cookie_name, _)| cookie_name)
+            .filter(|cookie_name| cookie_name.starts_with(prefix) && *cookie_name != name)
+            .collect();
+        for oldest in waiting
+            .iter()
+            .take(waiting.len().saturating_sub(MAX_LOGIN_COOKIES - 1))
+        {
+            response.headers_mut().append(
                 "Set-Cookie",
-                state_cookie(s, &attempt_cookie(&state), "1", 600),
-            )],
-            Redirect::to(url.as_str()),
-        )
-            .into_response());
+                login_cookie(s, oldest, "", 0).parse().unwrap(),
+            );
+        }
+        return Ok(response);
     }
     if path == "auth/callback" && *method == Method::GET {
         let state = q
             .get("state")
             .ok_or_else(|| ApiError::bad("The sign-in callback is missing state."))?;
-        let this_browser = cookie(headers, &attempt_cookie(state)).as_deref() == Some("1")
-            || cookie(headers, STATE_COOKIE).as_deref() == Some(state);
-        if !this_browser {
-            return Err(ApiError::new(
-                axum::http::StatusCode::FORBIDDEN,
-                "oauth_state_mismatch",
-                "Sign-in state does not match this browser.",
-                "Start sign-in again from Silicon Apps.",
-            ));
-        }
-        let pending: Option<(String, String, String)> = sqlx::query_as(
-            "DELETE FROM oauth_pending WHERE state=$1 AND expires_at>$2 RETURNING verifier,return_to,origin",
-        )
-        .bind(state)
-        .bind(chrono::Utc::now().timestamp())
-        .fetch_optional(&s.store.pool)
-        .await?;
-        let (verifier, return_to, origin) = pending.ok_or_else(|| {
-            ApiError::bad("The sign-in attempt expired or was already completed.")
-        })?;
-        let code = q.get("code").ok_or_else(|| {
-            ApiError::bad("Sign-in was declined or the callback is missing its code.")
-        })?;
-        let tokens = s
-            .accounts
-            .as_app(
-                APP_ID,
-                secret.ok_or_else(|| {
-                    ApiError::unavailable("APPS_ACCOUNTS_APP_SECRET is required.")
-                })?,
-            )
-            .exchange_code(
-                code,
-                &format!(
-                    "{}/v1/auth/callback",
-                    if origin.is_empty() {
-                        &s.config.pages_url
-                    } else {
-                        &origin
-                    }
-                ),
-                Some(&verifier),
+        let secret = secret
+            .ok_or_else(|| ApiError::unavailable("APPS_ACCOUNTS_APP_SECRET is required."))?
+            .to_owned();
+        let state_hash = crate::store::hash(state.as_bytes());
+        let browser = cookie(headers, &login_cookie_name(s, &state_hash));
+        let code = q.get("code").cloned();
+        let shared = s.clone();
+        // On its own task so a browser disconnecting mid-exchange finishes or releases the claim.
+        let (origin, return_to, new_session) = tokio::spawn(async move {
+            finish_sign_in(
+                &shared,
+                &secret,
+                &state_hash,
+                browser.as_deref(),
+                code.as_deref(),
             )
             .await
-            .map_err(accounts_error)?;
-        identity(s, Some(tokens.access_token.expose())).await?;
-        let id = silicon_accounts_client::random_token(32);
-        sqlx::query(
-            "INSERT INTO sessions(id,access_token,refresh_token,expires_at) VALUES($1,$2,$3,$4)",
-        )
-        .bind(&id)
-        .bind(tokens.access_token.expose())
-        .bind(tokens.refresh_token.as_ref().map(|v| v.expose()))
-        .bind(chrono::Utc::now().timestamp() + tokens.expires_in as i64)
-        .execute(&s.store.pool)
-        .await?;
+        })
+        .await
+        .map_err(|_| ApiError::unavailable("The sign-in could not be completed."))??;
         let store = s.config.pages_origin();
         let origin = if origin.is_empty() { &store } else { &origin };
         let mut response = Redirect::to(&page(origin, &return_to)).into_response();
-        response.headers_mut().append(
-            "Set-Cookie",
-            session_cookie(s, &id, 30 * 24 * 3600).parse().unwrap(),
-        );
-        for name in [attempt_cookie(state), STATE_COOKIE.to_owned()] {
-            response
-                .headers_mut()
-                .append("Set-Cookie", state_cookie(s, &name, "", 0).parse().unwrap());
+        if let Some(id) = new_session {
+            response.headers_mut().append(
+                "Set-Cookie",
+                session_cookie(s, &id, 30 * 24 * 3600).parse().unwrap(),
+            );
         }
         return Ok(response);
     }
@@ -808,10 +1157,7 @@ pub async fn handle_auth(
                 .map_err(accounts_error)?;
         }
         if let Some(id) = session_id {
-            sqlx::query("DELETE FROM sessions WHERE id=$1")
-                .bind(id)
-                .execute(&s.store.pool)
-                .await?;
+            delete_session(&s.store.pool, &id).await?;
         }
         return Ok((
             [("Set-Cookie", session_cookie(s, "", 0))],

@@ -1303,12 +1303,14 @@ async fn browser_refresh_operation_survives_lost_reply_and_server_restart() {
     );
     assert!(keys.lock().unwrap().len() >= 2);
     assert!(keys.lock().unwrap().iter().all(|key| key == &saved));
-    let stored: (String, Option<String>) =
-        sqlx::query_as("SELECT refresh_token,refresh_key FROM sessions WHERE id='browser'")
+    let stored: (String, String, Option<String>) =
+        sqlx::query_as("SELECT id,refresh_token,refresh_key FROM sessions")
             .fetch_one(&restarted.store.pool)
             .await
             .unwrap();
-    assert_eq!(stored, ("sar_next".into(), None));
+    assert_eq!(stored.0, format!("sha256:{}", hash(b"browser")));
+    assert!(stored.1.starts_with("sealed:v1:") && !stored.1.contains("sar_next"));
+    assert_eq!(stored.2, None);
     task.abort();
 }
 

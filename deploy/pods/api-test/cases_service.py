@@ -217,13 +217,19 @@ def sign_in():
         for target in '//evil.example.com', 'https://evil.example.com', '/\\evil.example.com', '/\t/evil.example.com', 'apps':
             call('GET', '/v1/auth/login?return_to=' + quoted(target), expect=400, code='invalid_input')
 
+    def login_cookie(state):
+        return '__Host-apps_login_' + hashlib.sha256(state.encode()).hexdigest()[:16]
+
     route = 'GET /v1/auth/callback'
     with case(route, NORMAL, 'ends the sign-in, and the server knows the person'):
         answer, _, asked = start()
-        attempt = answer.cookie('apps_oauth_state_' + asked['state'])
+        attempt = answer.cookie(login_cookie(asked['state']))
         back = come_back(asked['state'], attempt, expect=303)
         same(back.headers['Location'], PAGES + '/apps?x=1', 'the page after the sign-in')
         session = back.cookie('silicon_apps_session')
+        again = call('GET', f'/v1/auth/callback?state={asked["state"]}&code=x', headers={'Cookie': attempt}, expect=303)
+        same(again.headers['Location'], PAGES + '/apps?x=1', 'the page on a repeat')
+        check(not (again.headers.get_all('Set-Cookie') or []), 'a repeat must not set a session cookie')
         for copy in 0, 1:
             same(get('/v1/me', headers={'Cookie': session}, copy=copy)['uuid'], lea.uuid, 'the person of the session')
         granted = [g for g in arrived('granted') if g['name'] == lea.name][-1]
@@ -234,15 +240,15 @@ def sign_in():
     with case(route, SOMEONE_ELSE, 'refuses the state of another person\'s sign-in'):
         mine, _, my = start()
         _, _, other = start()
-        come_back(other['state'], mine.cookie('apps_oauth_state_' + my['state']), expect=403, code='oauth_state_mismatch')
-    with case(route, WRONG, 'refuses no state, no code, a second use and a code that Accounts refuses'):
+        come_back(other['state'], mine.cookie(login_cookie(my['state'])), expect=403, code='oauth_state_mismatch')
+    with case(route, WRONG, 'refuses no state, no code, an unknown state and a code that Accounts refuses'):
         call('GET', '/v1/auth/callback', expect=400, code='invalid_input')
         answer, _, asked = start()
-        cookie = {'Cookie': answer.cookie('apps_oauth_state_' + asked['state'])}
+        cookie = {'Cookie': answer.cookie(login_cookie(asked['state']))}
         call('GET', f'/v1/auth/callback?state={asked["state"]}', headers=cookie, expect=400, code='invalid_input')
-        call('GET', f'/v1/auth/callback?state={asked["state"]}&code=x', headers=cookie, expect=400, code='invalid_input')
+        call('GET', '/v1/auth/callback?state=unknown&code=x', headers=cookie, expect=400, code='invalid_input')
         answer, _, asked = start()
-        call('GET', f'/v1/auth/callback?state={asked["state"]}&code=wrong', headers={'Cookie': answer.cookie('apps_oauth_state_' + asked['state'])}, expect=400, code='accounts_error')
+        call('GET', f'/v1/auth/callback?state={asked["state"]}&code=wrong', headers={'Cookie': answer.cookie(login_cookie(asked['state']))}, expect=400, code='accounts_error')
 
     with also('a change with the cookie of a browser needs the address of the website'):
         for origin in {}, {'Origin': 'https://evil.example.com'}, {'Origin': BACKEND}:
@@ -250,7 +256,7 @@ def sign_in():
         call('POST', '/v1/platforms', {'target': 'macos-x86_64'}, headers={'Cookie': session, 'Origin': PAGES})
     with also('a browser sign-in that is almost over is renewed once, however many requests come at once'):
         answer, _, asked = start()
-        short_session = come_back(asked['state'], answer.cookie('apps_oauth_state_' + asked['state']), seconds=20, expect=303).cookie('silicon_apps_session')
+        short_session = come_back(asked['state'], answer.cookie(login_cookie(asked['state'])), seconds=20, expect=303).cookie('silicon_apps_session')
         before = len([g for g in arrived('granted') if g['name'] == lea.name and g['grant'] == 'refresh_token'])
         found = together([lambda copy=copy: get('/v1/me', headers={'Cookie': short_session}, copy=copy)['uuid'] for copy in (0, 1) * 4])
         same(found, [lea.uuid] * 8, 'the person of the session')
