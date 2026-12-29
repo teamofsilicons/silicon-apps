@@ -1,4 +1,5 @@
 mod auth;
+mod browser;
 pub mod catalog_presentation;
 pub mod config;
 mod database;
@@ -34,7 +35,7 @@ use error::{ApiError, Result};
 use http_body_util::{BodyExt, Limited};
 use model::*;
 use serde_json::{Value, json};
-use silicon_accounts_client::AccountsClient;
+use silicon_accounts_client::{AccountsClient, types::Jwks};
 use silicon_apps_storage::files::{FileError, Files, OpenFile, media_key, package_key};
 use sqlx::{Connection, PgPool};
 use std::{
@@ -56,6 +57,8 @@ pub struct AppState {
     pub accounts: AccountsClient,
     /// The Accounts sign-in configuration, and when it was read.
     pub accounts_provider: Mutex<Option<(std::time::Instant, Arc<auth::Provider>)>>,
+    /// The keys that sign Accounts' tokens, and until when they may be used.
+    pub accounts_keys: Mutex<Option<(std::time::Instant, Arc<Jwks>)>>,
     pub http: reqwest::Client,
     pub uploads: uploads::Uploads,
     pub identity_cache: Mutex<BTreeMap<String, (std::time::Instant, Identity)>>,
@@ -202,6 +205,7 @@ impl AppState {
             signer,
             runner_probe: Mutex::new(None),
             accounts_provider: Mutex::new(None),
+            accounts_keys: Mutex::new(None),
             ting,
             files: open_files(&config.files).await,
             config,
@@ -339,14 +343,8 @@ fn send_file<const N: usize>(headers: [(&'static str, String); N], file: OpenFil
 }
 pub fn router(state: Shared) -> Router {
     Router::new()
-        .route(
-            "/health",
-            get(|| async {
-                Json(
-                    json!({"status":"ok","service":"silicon-apps","version":env!("CARGO_PKG_VERSION")}),
-                )
-            }),
-        )
+        // The same answer as /healthz, for people and tools. No more: it is public.
+        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/openapi.json", get(discovery::openapi))
         .route("/v1/openapi.json", get(discovery::openapi))
         .route("/.well-known/agent.json", get(discovery::agent_card))
@@ -366,6 +364,10 @@ pub fn router(state: Shared) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             discovery::negotiate,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            browser::allow_store,
         ))
         // For the machine that runs the copies, so without limits.
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))

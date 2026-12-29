@@ -5,6 +5,7 @@ name: Check the pod
 on:
   # Both lists are the same: only what changes the backend. The server does not use crates/client or crates/cli.
   pull_request:
+    branches: [staging]
     paths:
       - "crates/server/**"
       - "crates/storage/**"
@@ -23,26 +24,9 @@ on:
       - "deploy/pods/**"
       - ".github/workflows/pod.yml"
       - "!**/*.md"
+  # Without `paths`: staging is what goes to main, so all of it is tested, also what an earlier push changed.
   push:
-    branches: [main]
-    paths:
-      - "crates/server/**"
-      - "crates/storage/**"
-      - "crates/move-data/**"
-      - "crates/package/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "migrations/**"
-      - "vendor/**"
-      - "scripts/install.sh"
-      - "scripts/install.ps1"
-      - "scripts/with-*.sh"
-      - "deploy/pod.yaml"
-      - "deploy/pods/**"
-      - ".github/workflows/pod.yml"
-      - "!**/*.md"
+    branches: [staging]
 
 permissions:
   contents: read

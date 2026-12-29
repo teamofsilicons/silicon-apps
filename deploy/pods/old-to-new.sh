@@ -55,7 +55,7 @@ point 1 "The old server works, and is killed" old_works
 [ "$failed" = 0 ] || exit 1
 point 2 "migrate, move-data (three times) and migrate" moved
 [ "$failed" = 0 ] || exit 1
-point 3 "Both new copies say what the old server said, and people are still signed in" new_knows
+point 3 "Both new copies say what the old server said, and people sign in once more" new_knows
 point 4 "Old webhooks get new events" client carry_on
 point 5 "move-data does not touch the new server's data" refused
 exit $failed

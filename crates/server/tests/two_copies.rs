@@ -152,14 +152,15 @@ async fn a_sign_in_started_on_one_copy_is_finished_on_the_other() {
     let back = format!("/v1/auth/callback?state={state}&code=from-accounts");
     let finished = send(&b, "GET", &back, None, None, None, &[("Cookie", cookie)]).await;
     assert_eq!(finished.status, 303, "{}", finished.body);
-    assert_eq!(finished.headers["Location"], "/apps");
+    assert_eq!(finished.headers["Location"], "http://127.0.0.1:4311/apps");
     let signed_in = finished
         .headers
         .get_all("Set-Cookie")
         .iter()
         .find_map(|v| {
             let pair = v.to_str().unwrap().split(';').next().unwrap();
-            pair.starts_with("apps_session=").then(|| pair.to_owned())
+            pair.starts_with("silicon_apps_session=")
+                .then(|| pair.to_owned())
         })
         .unwrap();
     for app in [&a, &b] {
@@ -185,7 +186,7 @@ async fn a_session_is_renewed_once_and_its_end_counts_on_both_copies() {
     .await
     .unwrap();
     let (a, b) = (router(first.clone()), router(second));
-    let cookie = "apps_session=browser";
+    let cookie = "silicon_apps_session=browser";
     let (x, y, z) = tokio::join!(
         session(&a, cookie),
         session(&b, cookie),
@@ -587,6 +588,7 @@ async fn a_copy_that_stops_says_so_first_and_ends_its_streams() {
         r.status().as_u16()
     };
     assert_eq!(status("/readyz").await, 200);
+    assert_eq!(status("/health").await, 200);
     assert_eq!(status("/healthz").await, 200);
     let mut stream = Sse::open(&base, "/v1/apps/live-app/events/stream", ALICE, None).await;
     assert!(stream.next(Duration::from_millis(300)).await.is_none());

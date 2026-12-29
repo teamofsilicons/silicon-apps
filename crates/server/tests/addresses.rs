@@ -194,7 +194,7 @@ async fn a_saved_sign_in_from_another_accounts_is_over_and_never_sent() {
             None,
             None,
             None,
-            &[("Cookie", &format!("apps_session={id}"))],
+            &[("Cookie", &format!("silicon_apps_session={id}"))],
         )
         .await
     };

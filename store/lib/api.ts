@@ -1,7 +1,7 @@
 /**
  * The store server's only way to the Apps API. Pages and server actions call it with the visitor's own session: the
- * browser's HttpOnly `apps_session` cookie (set by the API's /v1/auth/callback through this same site) is forwarded and
- * nothing else. Browser JavaScript never sees a token.
+ * HttpOnly session cookie, which the API sets for this host and its own, is forwarded and nothing else. Browser
+ * JavaScript never sees a token.
  *
  * Mutations carry the store's public Origin (the API checks it against APPS_ALLOWED_ORIGINS whenever a session cookie
  * is present) and an Idempotency-Key. Server actions are only reached after Next has checked that the form was posted
@@ -10,9 +10,7 @@
 import { cookies, headers } from "next/headers";
 import { appsBackendUrl, appsUrl } from "./endpoints";
 import type { ApiErrorBody } from "./types";
-import { visitorHeaders } from "./visitor";
-
-export const SESSION_COOKIE = "apps_session";
+import { SESSION_COOKIE, visitorHeaders } from "./visitor";
 
 export class ApiError extends Error {
   readonly status: number;

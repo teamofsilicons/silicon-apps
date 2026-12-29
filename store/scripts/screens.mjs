@@ -32,7 +32,7 @@ const saved = [];
 for (const scheme of ["light", "dark"]) {
   for (const width of [320, 1440]) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: scheme, deviceScaleFactor: width < 600 ? 2 : 1, reducedMotion: "reduce" });
-    if (signedIn) await context.addCookies([{ name: "apps_session", value: "e2e-mira-session", url: base }]);
+    if (signedIn) await context.addCookies([{ name: "silicon_apps_session", value: "e2e-mira-session", url: base }]);
     const page = await context.newPage();
     for (const [name, path] of pages) {
       await page.goto(`${base}${path}`, { waitUntil: "networkidle" });

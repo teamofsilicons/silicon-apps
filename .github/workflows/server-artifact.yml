@@ -90,7 +90,9 @@ jobs:
                           try:
                               with urllib.request.urlopen(origin+'/health', timeout=2) as response:
                                   health = json.load(response)
-                              assert health['version'] == version and health['status'] == 'ok', health
+                              assert health == {'status': 'ok'}, health
+                              with urllib.request.urlopen(origin+'/v1/capabilities', timeout=2) as response:
+                                  assert json.load(response)['version'] == version
                               break
                           except OSError:
                               time.sleep(.5)

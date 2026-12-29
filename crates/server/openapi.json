@@ -81,7 +81,7 @@
       "get": {
         "operationId": "getHealth",
         "summary": "Check the service is up",
-        "description": "Liveness and version. Not rate limited.",
+        "description": "Whether the service is up, and nothing else. Not rate limited.",
         "tags": [
           "Discovery"
         ],
@@ -6694,7 +6694,7 @@
       "get": {
         "operationId": "finishLogin",
         "summary": "Finish browser sign-in",
-        "description": "Silicon Accounts redirects here. Sets the HttpOnly session cookie and redirects to `return_to`.",
+        "description": "Silicon Accounts redirects here. Sets the HttpOnly session cookie and redirects to `return_to` on the store.",
         "tags": [
           "Auth"
         ],
@@ -6890,7 +6890,7 @@
       "post": {
         "operationId": "logout",
         "summary": "Sign out",
-        "description": "Revokes the token and clears the browser session.",
+        "description": "Revokes the token and clears the browser session. Sent as a form (`application/x-www-form-urlencoded`, optional `return_to`), it redirects to that page of the store.",
         "tags": [
           "Auth"
         ],
@@ -6949,6 +6949,17 @@
               },
               "Apps-Version": {
                 "$ref": "#/components/headers/AppsVersion"
+              }
+            }
+          },
+          "303": {
+            "description": "Redirect.",
+            "headers": {
+              "Location": {
+                "description": "Where to go next.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -8008,8 +8019,8 @@
       "sessionCookie": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "apps_session",
-        "description": "The store's HttpOnly browser session. Browser mutations also need an allowed Origin."
+        "name": "silicon_apps_session",
+        "description": "The store's HttpOnly browser session, for the store's host and this one. Only the store's pages may read answers with it across origins. Browser mutations also need an allowed Origin."
       }
     },
     "schemas": {
@@ -8051,19 +8062,12 @@
         "type": "object",
         "properties": {
           "status": {
-            "type": "string"
-          },
-          "service": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
+            "type": "string",
+            "const": "ok"
           }
         },
         "required": [
-          "status",
-          "service",
-          "version"
+          "status"
         ]
       },
       "Identity": {
@@ -8079,6 +8083,13 @@
           },
           "display_name": {
             "type": "string"
+          },
+          "pfp_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the photo, or null."
           },
           "verified_emails": {
             "type": "array",

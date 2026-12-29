@@ -7,7 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 // rechecks access; the browser keeps only the durable Apps event cursor.
 const TYPES = ["app.details_changed", "app.access_changed", "app.published", "release.created", "release.promoted", "release.withdrawn", "author.joined", "author.removed", "review.updated", "review.removed"];
 
-export function LiveEvents({ accountId }: { accountId: string }) {
+export function LiveEvents({ accountId, backend }: { accountId: string; backend: string }) {
   const router = useRouter();
   const pathname = usePathname();
   useEffect(() => {
@@ -29,7 +29,7 @@ export function LiveEvents({ accountId }: { accountId: string }) {
       if (stopped || document.hidden || source) return;
       const query = new URLSearchParams({ transport: "auto", types: TYPES.join(",") });
       if (lastId) query.set("last_event_id", lastId);
-      const connection = new EventSource(`/api/v1/events/stream?${query}`);
+      const connection = new EventSource(`${backend}/v1/events/stream?${query}`, { withCredentials: true });
       source = connection;
       const started = Date.now();
       // Reconcile after registration, including reconnects with no events yet.
@@ -69,6 +69,6 @@ export function LiveEvents({ accountId }: { accountId: string }) {
       document.removeEventListener("input", editing);
       document.removeEventListener("change", editing);
     };
-  }, [accountId, pathname, router]);
+  }, [accountId, backend, pathname, router]);
   return null;
 }

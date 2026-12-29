@@ -17,6 +17,7 @@ import uuid
 STATE = '/tmp/state.json'
 HOOKS = '/tmp/hooks'
 ALICE = 'dev:alice:c:alice'
+OLD_SESSION = 'apps_session'  # the cookie of the old server
 PHOTOGRAPH = '/tmp/photograph.json'
 ONE_COPY = os.environ.get('ONE_COPY') == '1'  # the old server is only one: it gets what is meant for copy 2 too
 REASON = 'This target is left out because the app only exists for the two copies test. ' * 3
@@ -187,7 +188,7 @@ def share():
     status, body, response = request(8082, 'GET', f'/v1/auth/callback?state={state}&code=x', token=None, headers={'Cookie': cookies(response)})
     check(status in (302, 303, 307), f'the way back from sign-in says {status}: {body[:300]!r}')
     session = cookies(response).split(';')[0]
-    check(session.startswith('apps_session='), 'no session was given')
+    check(session.split('=')[0] in ('silicon_apps_session', OLD_SESSION), 'no session was given')
     for port in (8081, 8082):
         check(ok(port, 'GET', '/v1/me', token=None, headers={'Cookie': session})['id'] == 'c:alice', 'the session is not known')
     with open(STATE, 'w') as out:
@@ -384,7 +385,11 @@ def again():
         now = ok(port, 'GET', f'/v1/apps/{state["app"]}/resolve?target=macos-aarch64&channel=development')
         found = list(differences(state['resolved'], now, 'the release'))
         check(not found, '\n  '.join(found[:5]))
-        check(ok(port, 'GET', '/v1/me', token=None, headers={'Cookie': state['session']})['id'] == 'c:alice', 'the person is signed out')
+        if state['session'].startswith(OLD_SESSION + '='):
+            # Everybody signs in once more with the first server that knows only the new cookie.
+            check(request(port, 'GET', '/v1/me', token=None, headers={'Cookie': state['session']})[0] == 401, 'the old session still works')
+        else:
+            check(ok(port, 'GET', '/v1/me', token=None, headers={'Cookie': state['session']})['id'] == 'c:alice', 'the person is signed out')
         ok(port, 'POST', '/v1/apps', {'app_id': f'again-{port}', 'name': 'Again'})
 
 

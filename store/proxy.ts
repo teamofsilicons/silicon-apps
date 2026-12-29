@@ -1,7 +1,7 @@
 /**
  * Next 16 proxy, run before every page and route of the store.
  *
- * - Old store addresses keep working: /store and /store?q= go to / and /search, /store/{app_id} to /apps/{app_id},
+ * - Old store addresses keep working: /store?q=, /search?q= and /apps?q= go to /?q=, /store to /, /store/{app_id} to /apps/{app_id},
  *   /apps/apps to /apps/silicon-apps, /developer/* and /docs/* to the shared developer portal, and so does everything
  *   on that portal's earlier host.
  * - A fresh CSP nonce per request, as on the developer site: script-src 'self' 'nonce-…' 'strict-dynamic'. Next puts
@@ -13,36 +13,36 @@
  *   would only send an empty document for script to fill in, and the store must work without script.
  * - No telemetry: the store sends no page view events, and its quick reads tell the API not to record them
  *   (X-Apps-Telemetry: off).
- * - The four things a page needs from the API in the browser itself come through here, because they use the sign-in
- *   cookie, which belongs to this address: app pictures and videos, live events, and the start and end of signing in.
- *   The backend is told which visitor each request is for (lib/visitor.ts).
- * - Installed programs know only this address and update themselves through it: every other /v1 path, /openapi.json and
- *   the files under /.well-known (the signing keys) are passed on to the backend, and its answer comes back as it is.
- *   They sign in with a token, so the browser's cookie never goes along: no other site can act for a signed-in visitor.
- *   Every other /api path is a 404 that names the backend.
+ * - What a page needs from the API in the browser it asks the backend itself, at its own address: pictures and videos,
+ *   live events, signing in and out. The Content-Security-Policy names that address.
+ * - /v1/auth/callback, where Silicon Accounts sends people back, only redirects to the backend, which ends the sign-in.
+ * - No other address of the API is served or passed on here: /v1, /api, /openapi.json, the agent card and the signing keys
+ *   are a JSON 404 that names the backend. Command lines up to 0.4.1 call this address; they show the answer's hint, which
+ *   says how to update.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { appsBackendUrl, appsUrl, developersUrl, OLD_DEVELOPERS_HOST } from "./lib/endpoints";
-import { PAGES_KEY_HEADER, VISITOR_HEADER, visitorHeaders } from "./lib/visitor";
+import { SESSION_COOKIE, visitorHeaders } from "./lib/visitor";
 
 const isDev = process.env.NODE_ENV === "development";
-/** What browsers read from the API through this site. /v1/auth/callback is the return address Silicon Accounts knows. */
-const BROWSER_PATH = /^(?:\/api(\/v1\/(?:events\/stream|auth\/login|apps\/[^/]+\/media\/[^/]+))|(\/v1\/auth\/callback))$/;
-/** What installed programs call at this address. /.well-known/security.txt is this site's own page. */
-const PROGRAM_PATH = /^\/(?:v1(?:\/|$)|openapi\.json$|\.well-known\/(?!security\.txt$))/;
+/** The return address Silicon Accounts knows. */
+const SIGN_IN_RETURN = "/v1/auth/callback";
+/** What the API answers at its own address. */
+const API_PATH = /^\/(?:(?:api|v1)(?:\/|$)|openapi\.json$|\.well-known\/(?:agent|agent-card|silicon-apps-keys)\.json$)/;
 
 function contentSecurityPolicy(nonce: string): string {
+  const backend = new URL(appsBackendUrl()).origin;
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' https: data: blob:",
-    "media-src 'self' https: blob:",
+    `img-src 'self' ${backend} https: data: blob:`,
+    `media-src 'self' ${backend} https: blob:`,
     "font-src 'self' data:",
-    "connect-src 'self'",
+    `connect-src 'self' ${backend}`,
     "object-src 'none'",
     "frame-ancestors 'none'",
-    "form-action 'self'",
+    `form-action 'self' ${backend}`,
     "base-uri 'none'",
     "manifest-src 'self'",
   ].join("; ");
@@ -110,8 +110,8 @@ async function hidden(request: NextRequest): Promise<boolean> {
   }
   if (!/^[A-Za-z0-9_.:-]{1,100}$/.test(id)) return true;
   const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "silicon-apps-store" };
-  const session = request.cookies.get("apps_session")?.value;
-  if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) headers.Cookie = `apps_session=${session}`;
+  const session = request.cookies.get(SESSION_COOKIE)?.value;
+  if (session && /^[A-Za-z0-9_-]{8,200}$/.test(session)) headers.Cookie = `${SESSION_COOKIE}=${session}`;
   Object.assign(headers, visitorHeaders(request.headers), { "X-Apps-Telemetry": "off" });
   try {
     const path = app ? `/v1/apps/${encodeURIComponent(id)}` : `/v1/authors/${encodeURIComponent(id)}?limit=1`;
@@ -130,22 +130,11 @@ export async function proxy(request: NextRequest) {
     return (pathname.startsWith("/developer") && legacy(request)) || NextResponse.redirect(`${developersUrl()}${pathname}${search}`, 308);
   }
 
-  const browserPath = BROWSER_PATH.exec(pathname);
-  if (browserPath && (request.method === "GET" || request.method === "HEAD")) {
-    const headers = new Headers(request.headers);
-    // Only this server may say who a request is for, and a browser's sign-in is its cookie.
-    for (const name of [PAGES_KEY_HEADER, VISITOR_HEADER, "Authorization"]) headers.delete(name);
-    for (const [name, value] of Object.entries(visitorHeaders(request.headers))) headers.set(name, value);
-    return NextResponse.rewrite(new URL(`${appsBackendUrl()}${browserPath[1] ?? browserPath[2]}${search}`), { request: { headers } });
+  if (pathname === SIGN_IN_RETURN) {
+    return new NextResponse(null, { status: 307, headers: { Location: `${appsBackendUrl()}${pathname}${search}`, "Cache-Control": "no-store" } });
   }
-  if (PROGRAM_PATH.test(pathname)) {
-    const headers = new Headers(request.headers);
-    for (const name of [PAGES_KEY_HEADER, VISITOR_HEADER, "Cookie"]) headers.delete(name);
-    for (const [name, value] of Object.entries(visitorHeaders(request.headers))) headers.set(name, value);
-    return NextResponse.rewrite(new URL(`${appsBackendUrl()}${pathname}${search}`), { request: { headers } });
-  }
-  if (/^\/api(\/|$)/.test(pathname)) {
-    return NextResponse.json({ error: { code: "not_found", message: `The Silicon Apps API is at ${appsBackendUrl()}.`, hint: "Update silicon-apps, or call that address." } }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  if (API_PATH.test(pathname)) {
+    return NextResponse.json({ error: { code: "not_found", message: `The Silicon Apps API is at ${appsBackendUrl()}.`, hint: `Update silicon-apps with the installer at ${appsUrl()}/install.sh (Windows: ${appsUrl()}/install.ps1), or call that address.` } }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
   const moved = legacy(request);
@@ -155,7 +144,8 @@ export async function proxy(request: NextRequest) {
   const csp = contentSecurityPolicy(nonce);
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
-  requestHeaders.set("x-store-path", `${pathname}${search}`);
+  // When a page refreshes itself, Next.js puts its own _rsc last. It is no part of the page's address.
+  requestHeaders.set("x-store-path", `${pathname}${search.replace(/[?&]_rsc=[^&]*$/, "")}`);
   requestHeaders.set("Content-Security-Policy", csp);
 
   // An unmatched address renders the root not-found page in full, with a 404; the visitor keeps the URL they asked for.

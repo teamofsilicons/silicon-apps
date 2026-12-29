@@ -2,10 +2,11 @@ name: Check Silicon Apps
 
 on:
   pull_request:
+    branches: [staging]
     paths-ignore: ["docs/**", "**/README.md"]
+  # Without `paths`: staging is what goes to main, so all of it is tested, also what an earlier push changed.
   push:
-    branches: [main, master]
-    paths-ignore: ["docs/**", "**/README.md"]
+    branches: [staging]
   workflow_dispatch:
 
 permissions:
@@ -158,7 +159,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        # The tests are Python and don't care about the processor. GitHub often has no free Mac with an ARM one, and then nothing could be released.
+        os: [ubuntu-24.04, macos-15-intel, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

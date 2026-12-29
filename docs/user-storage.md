@@ -51,7 +51,7 @@ silicon-apps storage my-app read anon --proof-file app-proof.txt --json
 
 `values.json` is a plain object such as `{"theme":"dark"}`. Writes merge only the supplied keys, validate every value, and commit atomically. Reset with no `--key` restores every default; it never removes declared keys. An unseen record reads defaults at revision 0. Every write/reset increases the revision; `--if-revision` refuses stale writes with 409. Use the same `--idempotency-key` to retry a request with an unknown outcome. A retry replays the original response without applying it twice; reusing the key for a different request returns 409.
 
-The stateless Rust client provides `create_with_storage`, `storage_schema`, `define_storage`, `read_storage`, `write_storage`, and `reset_storage`, plus `StorageSchema`, `StorageAuthorization` and `StorageRecord` in `silicon_apps_client::storage`. Pass proofs explicitly in `StorageAuthorization`; the client never saves them. User values persist in the service's SQLite database and backups, separately from the app catalog.
+The stateless Rust client provides `create_with_storage`, `storage_schema`, `define_storage`, `read_storage`, `write_storage`, and `reset_storage`, plus `StorageSchema`, `StorageAuthorization` and `StorageRecord` in `silicon_apps_client::storage`. Pass proofs explicitly in `StorageAuthorization`; the client never saves them. User values persist in the service's Postgres database and backups, separately from the app catalog.
 
 ## HTTP API
 
@@ -66,4 +66,4 @@ Value endpoints return `{app_id, user_uuid, values, revision, updated_at}`. Runt
 
 ## Service configuration
 
-The Apps service must have `SILICON_ACCOUNTS_BACKEND_URL` and its own `silicon-apps` credential in `APPS_ACCOUNTS_APP_SECRET` configured to verify proofs with Accounts. Supply the secret through the deployment's secret mechanism. The authoring service token is not a substitute for this app credential. The storage tables are created automatically by migration 006 in the existing Apps SQLite database; include that database in normal backups.
+The Apps service must have `SILICON_ACCOUNTS_BACKEND_URL` and its own `silicon-apps` credential in `APPS_ACCOUNTS_APP_SECRET` configured to verify proofs with Accounts. Supply the secret through the deployment's secret mechanism. The authoring service token is not a substitute for this app credential. `apps-server migrate` creates the storage tables in the Apps Postgres database; include that database in normal backups.
