@@ -2,6 +2,8 @@ name: Build native CLI package artifacts
 
 # Archives stay reviewable workflow artifacts until the release is explicitly published.
 on:
+  push:
+    branches: [staging]
   workflow_dispatch:
     inputs:
       stage_release:
@@ -31,9 +33,21 @@ permissions:
   contents: read
   actions: read
 
+concurrency: # of the builds for staging only the newest counts
+  group: packages-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # Is there a new version? Then a push to staging builds it, and main publishes exactly these files (deploy/packages.toml).
+  plan:
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/packages.yml@main
+    with:
+      step: plan
+      by_hand: ${{ github.event_name != 'push' || github.ref_type == 'tag' }}
+
   build:
-    if: ${{ !inputs.stage_release && inputs.systems != 'linux' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.build == 'true' && !inputs.stage_release && inputs.systems != 'linux' }}
     name: Package ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -134,7 +148,8 @@ jobs:
   # A program only starts where glibc is at least as new as what it was built with. Ubuntu 22.04 makes programs that start
   # with glibc 2.34 or newer: also on Debian 12, Ubuntu 22.04 and Amazon Linux 2023. verify-release.py refuses anything newer.
   linux:
-    if: ${{ !inputs.stage_release }}
+    needs: plan
+    if: ${{ needs.plan.outputs.build == 'true' && !inputs.stage_release }}
     name: Package ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -257,6 +272,13 @@ jobs:
               echo "$target starts on $image"
             done
           done
+
+  keep:
+    if: github.ref == 'refs/heads/staging'
+    needs: [plan, build, linux, older-linux]
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/packages.yml@main
+    with:
+      step: record
 
   stage:
     if: ${{ inputs.stage_release }}

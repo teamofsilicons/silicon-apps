@@ -1,0 +1,22 @@
+# What this project publishes for people's computers. DEPLOYS.md in teamofsilicons/silicon-infrastructure explains it ("Packages").
+app = "silicon-apps"
+crate = "silicon-apps-cli" # whose version the packages carry
+targets = [
+    "linux-x86_64", "linux-aarch64", "linux-i686", "linux-armv7hf", "macos-aarch64",
+    "macos-x86_64", "windows-x86_64", "windows-aarch64", "windows-i686",
+]
+# A change here needs a new version of the package, and notes for people.
+code = [
+    "crates/cli",
+    "crates/client",
+    "crates/package",
+    ":(exclude,glob)crates/*/tests/**",
+    ":(exclude,glob)crates/*/*.md",
+]
+crates = ["silicon-apps-package", "silicon-apps-client", "silicon-apps-cli"] # on crates.io, in this order
+
+[github] # scripts/install.sh gets the newest version there
+tag = "v{version}"
+title = "Silicon Apps {version}"
+files = ["apps-*"]
+add = ["scripts/install.sh", "scripts/install.ps1"]
