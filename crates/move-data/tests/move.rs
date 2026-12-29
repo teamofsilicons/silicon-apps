@@ -1124,7 +1124,7 @@ async fn the_list_of_tables_is_complete() {
         .iter()
         .filter(|(table, column)| !known(table, column))
         .map(|(table, column)| match table.as_str() {
-            "catalog" | "outbox" => format!("{table}.{column}"),
+            "catalog" | "oauth_pending" | "outbox" => format!("{table}.{column}"),
             _ => table.clone(),
         })
         .collect();
@@ -1134,6 +1134,9 @@ async fn the_list_of_tables_is_complete() {
             "_sqlx_migrations",
             "catalog.revision",
             "data_moves",
+            "oauth_pending.browser_hash",
+            "oauth_pending.claimed_until",
+            "oauth_pending.finished",
             "open_streams",
             "outbox.claimed_until_ms",
             "rate_limits"

@@ -124,10 +124,13 @@ async fn sign_in(app: &Router, return_to: &str, host: &str) -> Response {
     // Only the backend reads this one, so it stays there.
     assert!(!attempt.contains("Domain"), "{attempt}");
     let pair = attempt.split(';').next().unwrap();
-    let state = pair
-        .trim_start_matches("apps_oauth_state_")
-        .trim_end_matches("=1");
     let accounts = url::Url::parse(started.headers["Location"].to_str().unwrap()).unwrap();
+    let state = accounts
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1;
+    assert!(!pair.contains(state.as_ref()), "{attempt}");
     let back = accounts
         .query_pairs()
         .find(|(k, _)| k == "redirect_uri")

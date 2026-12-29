@@ -395,9 +395,9 @@ op("GET","/v1/reports/{report_id}/screenshot","getReportScreenshot","Get a repor
 
 # Auth
 redirect = {"303":{"description":"Redirect.","headers":{"Location":{"description":"Where to go next.","schema":{"type":"string"}}}}}
-op("GET","/v1/auth/login","startLogin","Start browser sign-in","Auth","Redirects to Silicon Accounts with PKCE and a browser-bound state.",redirect,security=PUBLIC,
+op("GET","/v1/auth/login","startLogin","Start browser sign-in","Auth","Redirects to Silicon Accounts with PKCE, state and a separate per-attempt browser cookie.",redirect,security=PUBLIC,
    parameters_=[{"name":"return_to","in":"query","required":False,"description":"A local path to return to.","schema":{"type":"string","default":"/"}}],errors=("BadRequest","RateLimited","Unavailable"))
-op("GET","/v1/auth/callback","finishLogin","Finish browser sign-in","Auth","Silicon Accounts redirects here. Sets the HttpOnly session cookie and redirects to `return_to` on the store.",redirect,security=PUBLIC,
+op("GET","/v1/auth/callback","finishLogin","Finish browser sign-in","Auth","Silicon Accounts redirects here. Sets the HttpOnly session cookie once and redirects to `return_to` on the store; repeating the callback from the same browser redirects without a new session cookie.",redirect,security=PUBLIC,
    parameters_=[{"name":"state","in":"query","required":True,"description":"The sign-in state.","schema":{"type":"string"}},{"name":"code","in":"query","required":False,"description":"The authorization code.","schema":{"type":"string"}}],errors=("BadRequest","Forbidden","RateLimited","Unavailable"))
 op("POST","/v1/auth/exchange","exchangeToken","Exchange a single-use token","Auth","Exchange a single-use token from `silicon-accounts login --app silicon-apps` for Apps tokens. No browser needed. Do not retry a consumed token; Idempotency-Key is not used here.",
    {"200":ok(ref("TokenResponse"))},security=PUBLIC,body=json_body(obj({"slt":S},["slt"])),errors=("BadRequest","Unauthorized","RateLimited","Unavailable"))

@@ -3093,6 +3093,7 @@ dependencies = [
 name = "silicon-apps-server"
 version = "0.2.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -3115,6 +3116,7 @@ dependencies = [
  "silicon-publishing-policy",
  "silicon-ting-client",
  "sqlx",
+ "subtle",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
